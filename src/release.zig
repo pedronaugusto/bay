@@ -536,6 +536,23 @@ fn annotate(c: Context, tag: Tag, commit: []const u8) ![]const u8 {
     return must(c, &.{ "hash-object", "-t", "tag", "-w", file });
 }
 
+/// The run a tag's message names on its `Gated-by:` line, or null.
+pub fn gatedBy(message: []const u8) ?[]const u8 {
+    var lines = std.mem.tokenizeAny(u8, message, "\r\n");
+    while (lines.next()) |line| if (std.mem.startsWith(u8, line, "Gated-by: ")) {
+        const page = std.mem.trim(u8, line["Gated-by: ".len..], " \t");
+        if (page.len != 0) return page;
+    };
+    return null;
+}
+
+test "a tag's Gated-by line names its run, and a tag without one names none" {
+    try std.testing.expectEqualStrings("https://github.com/o/r/actions/runs/5", gatedBy("v1.0.0\n\nGated-by: https://github.com/o/r/actions/runs/5\n").?);
+    try std.testing.expect(gatedBy("v1.0.0\n") == null);
+    try std.testing.expect(gatedBy("v1.0.0\n\nGated-by: \n") == null);
+    try std.testing.expect(gatedBy("") == null);
+}
+
 /// The GitHub Release of a version's tag: the section the CHANGELOG released it with as its
 /// notes, and, where the build has a `dist` step, the programs it makes from the release
 /// commit and their SHA256SUMS. A remote off github.com has none. GitHub makes the release
@@ -549,7 +566,9 @@ fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.Semant
         return;
     }
     const log = try read(c, "CHANGELOG.md") orelse "";
-    const notes = changelog.released(log, version) orelse try say.fail(c.io, "CHANGELOG.md has no section for {s}: the GitHub Release takes its notes from it", .{tag});
+    const section_notes = changelog.released(log, version) orelse try say.fail(c.io, "CHANGELOG.md has no section for {s}: the GitHub Release takes its notes from it", .{tag});
+    const message = (try git(c, &.{ "for-each-ref", "--format=%(contents)", try c.a.print("refs/tags/{s}", .{tag}) })).out;
+    const notes = if (gatedBy(message)) |run_page| try c.a.print("{s}\n\nGated by the release tier on GitHub: {s}", .{ section_notes, run_page }) else section_notes;
     const assets = try programs(c, tag);
     var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
     defer client.deinit();
