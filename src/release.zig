@@ -1063,10 +1063,12 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, gate_machines: []const machines.
 /// of the members it depends on (`bay tidy`, §8), its normal dependencies'
 /// re-pins named under `### Changed` and committed; then it is released when
 /// its section has entries, or, with development pins alone, gated and pushed
-/// with no tag. A member that fails stops the members that depend on it.
+/// with no tag. A member that fails stops the members that depend on it. Every member says
+/// it is the family's (`"policy": "family"` in its ci/preflight.json), or nothing rides.
 pub fn train(c: Context, options: Options) !u8 {
     const directories = try workspace.all(c.io, c.a, c.package) orelse try say.fail(c.io, "no {s} here or in any directory above", .{workspace.file_name});
     const cars = try each.train(c.io, c.a, directories);
+    try familyPolicy(c, cars);
     if (options.dry_run) return trainPlan(c, cars);
     // One train in a workspace at a time: a second would gate the same members at once.
     var held = try lock.hold(c.io, c.a, c.environ, .train, (try workspace.fileOf(c.io, c.a, c.package)).?); // safe: `all` found it above
@@ -1096,6 +1098,43 @@ pub fn train(c: Context, options: Options) !u8 {
         if (outcome == .failed or outcome == .skipped) failed = true;
     }
     return if (failed) 1 else 0;
+}
+
+/// A train's members are the family's packages, and each says so itself: `"policy": "family"`
+/// in its `ci/preflight.json`, the one key preflight's configuration and build both read. A
+/// member without it would be gated with a stranger's defaults, unseen, so the train is refused
+/// first, each such member named. bay never writes the key.
+fn familyPolicy(c: Context, cars: []const each.Car) !void {
+    var missing: std.ArrayList([]const u8) = .empty;
+    var wrong: std.ArrayList([]const u8) = .empty;
+    for (cars) |car| switch (try policyOf(c, car.directory)) {
+        .family => {},
+        .none => try missing.append(c.a, car.name),
+        .other => |said| try wrong.append(c.a, try c.a.print("{s} (\"{s}\")", .{ car.name, said })),
+        .unreadable => try wrong.append(c.a, try c.a.print("{s} (ci/preflight.json is no JSON bay can read)", .{car.name})),
+    };
+    if (wrong.items.len != 0)
+        try say.fail(c.io, "the train releases the family's packages, and the one policy is \"family\": {s} name{s} another in ci/preflight.json", .{ try listed(c.a, wrong.items), if (wrong.items.len == 1) "s" else "" });
+    if (missing.items.len != 0)
+        try say.fail(c.io, "the train releases the family's packages, and {s} {s} no \"policy\": \"family\" in ci/preflight.json: add it to each, so preflight gates {s} as the family's", .{ try listed(c.a, missing.items), if (missing.items.len == 1) "has" else "have", if (missing.items.len == 1) "it" else "them" });
+}
+
+const Policy = union(enum) { family, none, other: []const u8, unreadable };
+
+fn policyOf(c: Context, directory: []const u8) !Policy {
+    var dir = try Io.Dir.cwd().openDir(c.io, directory, .{});
+    defer dir.close(c.io);
+    const text = if (intake.readFile(c.io, dir, "ci/preflight.json", c.a, .fromRaw(1 << 20))) |taken| taken.readForParse() else |err| switch (err) {
+        error.FileNotFound => return .none,
+        else => return err,
+    };
+    const Config = struct { policy: ?[]const u8 = null };
+    const config = std.json.parseFromSliceLeaky(Config, c.a, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .unreadable,
+    };
+    const policy = config.policy orelse return .none;
+    return if (std.mem.eql(u8, policy, "family")) .family else .{ .other = policy };
 }
 
 const Done = enum { released, pushed, nothing, failed, skipped };

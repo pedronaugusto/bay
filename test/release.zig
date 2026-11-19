@@ -5,8 +5,10 @@
 //! two branches adding lines under one group rebased with no conflict; a
 //! release interrupted after its commit and after its push, finished or
 //! refused, never a tag on a commit no gate passed; a machine gating beside
-//! this one; and a workspace's train of three members in order, none of which
-//! releases alone.
+//! this one; a workspace's train of three members in order, none of which
+//! releases alone and each of which says it is the family's; a release only to
+//! the remote's default branch; the GitHub Release; and the release tier passed
+//! on GitHub before the tag, green and red, against a scripted API.
 const std = @import("std");
 const Io = std.Io;
 const fixture = @import("fixture.zig");
@@ -555,6 +557,15 @@ test "a release stopped after its commit or its push is finished, and never tags
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.4"));
 }
 
+/// `policy` as the package's policy in its ci/preflight.json, committed and pushed.
+fn familyPolicy(w: *World, dir: []const u8, policy: []const u8) !void {
+    try w.f.tmp.dir.createDirPath(w.f.io, try std.fs.path.join(w.f.a, &.{ dir, "ci" }));
+    try w.f.write(dir, "ci/preflight.json", try w.f.a.print("{{\n  \"policy\": \"{s}\",\n  \"glint\": {{}}\n}}\n", .{policy}));
+    try w.git(dir, &.{ "add", "." });
+    try w.git(dir, &.{ "commit", "--quiet", "-m", "Policy" });
+    try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
+}
+
 /// The remote of `lib` refuses every push while its pre-receive hook is there.
 fn refusePushes(w: *World, hook: []const u8) !void {
     try w.f.write(".", hook, "#!/bin/sh\nexit 1\n");
@@ -655,6 +666,22 @@ test "a workspace's train releases its members in order, each pinned at the rele
     try w.git("a", &.{ "commit", "--quiet", "-m", "Develop with c" });
     try w.git("a", &.{ "push", "--quiet", "origin", "main" });
     try w.f.write(".", "bay.work", ".{ .members = .{ \"c\", \"b\", \"a\" } }\n");
+    // Each member says it is the family's, in its own ci/preflight.json; one that does not, or
+    // names another policy, refuses the train before anything moves, its dry run too.
+    for ([_][]const u8{ "b", "c" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "", "the train releases the family's packages, and a has no \"policy\": \"family\" in ci/preflight.json: add it to each, so preflight gates it as the family's" },
+        .{ "famliy", "the train releases the family's packages, and the one policy is \"family\": a (\"famliy\") names another in ci/preflight.json" },
+    }) |case| {
+        const policy, const said = case;
+        if (policy.len != 0) try familyPolicy(&w, "a", policy);
+        for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
+            const off = try w.f.bay(".", args);
+            try std.testing.expect(refused(off));
+            try std.testing.expect(contains(off.stderr, said));
+        }
+    }
+    try familyPolicy(&w, "a", "family");
     try w.change("a", "### Fixed\n\n- A fix.\n");
     // The plan, changing nothing: each release, the pins that make it, the closing pass.
     const heads = [_][]const u8{ try w.head("a"), try w.head("b"), try w.head("c") };
