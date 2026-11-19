@@ -150,7 +150,8 @@ fn request(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
         .location = .{ .url = url },
         .method = method,
         .payload = payload,
-        .headers = .{ .content_type = .{ .override = content_type }, .user_agent = .{ .override = "bay" }, .authorization = .{ .override = try a.print("Bearer {s}", .{api.token}) } },
+        // With no token, GitHub answers what it shows anyone: a public repository's runs and releases.
+        .headers = .{ .content_type = .{ .override = content_type }, .user_agent = .{ .override = "bay" }, .authorization = if (api.token.len == 0) .omit else .{ .override = try a.print("Bearer {s}", .{api.token}) } },
         .extra_headers = &headers,
         // A redirect is answered, not followed: the token goes only to the host asked.
         .redirect_behavior = .unhandled,
@@ -167,6 +168,8 @@ fn request(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
 pub const Run = struct {
     id: u64,
     head_sha: []const u8,
+    /// The branch it ran on: a release's candidate, `release/vX.Y.Z`.
+    head_branch: ?[]const u8 = null,
     /// `queued`, `in_progress`, `completed` (and GitHub's waiting states).
     status: []const u8,
     /// Set once completed: `success`, `failure`, `cancelled`, `timed_out`, and the rest.
@@ -246,18 +249,17 @@ pub fn jobs(api: Api, repository: []const u8, id: u64, problem: *Problem) Error!
     return listing.jobs;
 }
 
-/// The commits GitHub holds for each tag of `repository` is git's to say; what bay asks of
-/// GitHub for an audit is whether a release is published at a tag, and its body.
-pub fn releaseAt(api: Api, repository: []const u8, tag: []const u8, problem: *Problem) Error!?struct { body: []const u8, author: []const u8 } {
+/// The notes of the GitHub Release published at `tag`, or null where there is none.
+pub fn releaseNotes(api: Api, repository: []const u8, tag: []const u8, problem: *Problem) Error!?[]const u8 {
     const a = api.a;
     const url = try a.print("{s}/repos/{s}/releases/tags/{s}", .{ api.base, repository, tag });
     const answer = try request(api, .GET, url, null, "application/json", problem);
     if (answer.status == .not_found) return null;
     if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
-    const Held = struct { body: ?[]const u8 = null, author: struct { login: []const u8 = "" } = .{} };
+    const Held = struct { body: ?[]const u8 = null };
     const held = std.json.parseFromSliceLeaky(Held, a, answer.body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return fail(a, problem, "{s} answered a release bay cannot read", .{url}),
     };
-    return .{ .body = held.body orelse "", .author = held.author.login };
+    return held.body orelse "";
 }

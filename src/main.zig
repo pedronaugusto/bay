@@ -47,7 +47,7 @@ pub const Cli = struct {
         tree: Tree,
         outdated,
         licenses: Developed,
-        audit,
+        audit: Audit,
         vendor: Vendor,
         list,
         locate: Developed,
@@ -83,7 +83,6 @@ pub const Cli = struct {
             .tidy = .{ .help = "Pin each package at the version selection picks: the highest any manifest in the graph asks for (Go's MVS); in a workspace, each member at its release" },
             .outdated = .{ .help = "Packages the builds use with a newer release, or at a version their newest release retracts" },
             .vendor = .{ .help = "Every package the graph reads and the builds take on this host, into zig-pkg, for building offline; with --all-hosts, every package any host's build may ask for" },
-            .audit = .{ .help = "Each package the builds select checked against its repository's published security advisories and its own retractions; fails on any finding. GITHUB_TOKEN, when set, is sent to GitHub" },
             .list = .{ .help = "Both lists, with their pins" },
             .fetch = .{ .help = "Fetch what both builds take on this host: their dependencies, and the lazy ones their configuration asks for" },
             .init = .{ .help = "Make the package here one bay develops, adding only what is missing; zig init first where there is no package" },
@@ -159,6 +158,16 @@ const Release = struct {
             .no_push = .{ .help = "Commit and gate, and push nothing: the gated commit is held here for a later bay release to push without gating it again" },
             .gate_bundle = .{ .hidden = true, .value_name = "DIRECTORY", .help = "A machine's side of a release: the commit on stdin, gated in a repository at DIRECTORY" },
             .package = .{ .hidden = true, .help = "With --gate-bundle, the package's directory in the repository" },
+        },
+    };
+};
+
+const Audit = struct {
+    command: ?union(enum) { releases } = null,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Each package the builds select checked against its repository's published security advisories and its own retractions; fails on any finding. GITHUB_TOKEN, when set, is sent to GitHub",
+        .commands = .{
+            .releases = .{ .help = "Each release tag of the package's repository on GitHub checked as bay release makes it: an annotated tag whose Gated-by run of the release tier was green on its commit, and the GitHub Release that names that run; fails on any tag that falls short. The tags before the first such release are named once, as history" },
         },
     };
 };
@@ -325,6 +334,11 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
                 else => unreachable, // unreachable: the outer arm took only these two
             };
         },
+        // Read from git and GitHub alone: no Zig is installed for it.
+        .audit => |args| if (args.command != null) {
+            const ok = try release.audit(.{ .io = io, .a = a, .environ = environ, .package = try findPackage(io, a) });
+            return if (ok) 0 else 1;
+        },
         else => {},
     }
     const package = try findPackage(io, a);
@@ -341,7 +355,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         .outdated => graphCommand(env, .outdated),
         .licenses => |args| licensesCommand(env, args.dev),
         .vendor => |args| vendorCommand(env, args.all_hosts),
-        .audit => auditCommand(env),
+        .audit => auditCommand(env), // `bay audit releases` was answered above
         .fetch => fetchAll(env),
         .build => |args| zigBuild(env, .package, &.{}, args.args),
         .dev => |args| zigBuild(env, .development, &.{}, args.args),

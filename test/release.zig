@@ -802,13 +802,18 @@ const FakeGitHub = struct {
 
     /// `bay release` in `dir` with this API and `token`, the replies answered in turn.
     fn release(f: *FakeGitHub, w: *World, dir: []const u8, token: []const u8, replies: []const Reply) !std.process.RunResult {
+        return f.bay(w, dir, &.{"release"}, token, replies);
+    }
+
+    /// bay's `command` in `dir` with this API and `token`, the replies answered in turn.
+    fn bay(f: *FakeGitHub, w: *World, dir: []const u8, command: []const []const u8, token: []const u8, replies: []const Reply) !std.process.RunResult {
         f.replies = replies;
         f.seen = .empty;
         try w.f.env.put("GITHUB_API_URL", try f.url(w.f.a));
         try w.f.env.put("GITHUB_TOKEN", token);
         defer _ = w.f.env.swapRemove("GITHUB_TOKEN");
         const thread = try std.Thread.spawn(.{}, serve, .{ f, w.f.io, w.f.a });
-        const result = w.releaseIn(dir, &.{});
+        const result = w.f.bay(dir, command);
         // `serve` ends before the server it accepts on is closed.
         try f.stop(w.f.io);
         thread.join();
@@ -994,4 +999,70 @@ test "a release whose workflow runs a release tier passes it on GitHub before it
     try std.testing.expectEqualStrings("", try w.remoteAt("h", "refs/tags/v1.1.1"));
     try std.testing.expectEqualStrings("", try w.remoteAt("h", "refs/heads/release/v1.1.1"));
     try std.testing.expectEqualStrings("", try w.gateRecord("h", "v1.1.1"));
+}
+
+test "bay audit releases names each tag since the first gated release that bay release did not make, and the ones before it once" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    // v1.0.0, a plain tag from before the rule; v1.1.0 as bay release makes it; v1.2.0 pushed by
+    // hand; v1.3.0 annotated with a run that went red and a GitHub Release made by hand.
+    try w.package("h", "1.0.0", "");
+    const home = try w.path("ssh-home");
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "h.git" }) });
+    try w.f.env.put("SSH_HOME", home);
+    try w.git("h", &.{ "remote", "set-url", "origin", "git@github.com:o/h.git" });
+    const runs = "https://github.com/o/h/actions/runs/";
+    var commits: [3][]const u8 = undefined;
+    for ([_][]const u8{ "v1.1.0", "v1.2.0", "v1.3.0" }, [_]?[]const u8{ "5", null, "6" }, &commits) |tag, run, *commit| {
+        try w.change("h", "### Fixed\n\n- A fix.\n");
+        commit.* = try w.head("h");
+        if (run) |id| {
+            try w.git("h", &.{ "tag", "--annotate", tag, "--message", try a.print("{s}\n\nGated-by: {s}{s}", .{ tag, runs, id }) });
+        } else try w.git("h", &.{ "tag", tag });
+    }
+    try w.git("h", &.{ "push", "--quiet", "--set-upstream", "origin", "main", "--tags" });
+    // Audited from a clone that holds no tag: their messages are fetched, no ref made.
+    try w.git(".", &.{ "clone", "--quiet", "--no-tags", "git@github.com:o/h.git", "fresh" });
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    const audited = try fake.bay(&w, "fresh", &.{ "audit", "releases" }, "t", &.{
+        .{ .status = .ok, .body = try a.print("{{\"id\":5,\"head_sha\":\"{s}\",\"head_branch\":\"release/v1.1.0\",\"status\":\"completed\",\"conclusion\":\"success\"}}", .{commits[0]}) },
+        .{ .status = .ok, .body = "{\"body\":\"### Fixed\\n\\n- A fix.\\n\\nGated by the release tier on GitHub: https://github.com/o/h/actions/runs/5\"}" },
+        .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" },
+        .{ .status = .ok, .body = try a.print("{{\"id\":6,\"head_sha\":\"{s}\",\"head_branch\":\"main\",\"status\":\"completed\",\"conclusion\":\"failure\"}}", .{commits[1]}) },
+        .{ .status = .ok, .body = "{\"body\":\"By hand.\"}" },
+    });
+    try std.testing.expect(refused(audited));
+    const seen = fake.seen.items;
+    try std.testing.expectEqual(5, seen.len);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs/5", seen[0].target);
+    try std.testing.expectEqualStrings("/repos/o/h/releases/tags/v1.1.0", seen[1].target);
+    try std.testing.expectEqualStrings("/repos/o/h/releases/tags/v1.2.0", seen[2].target);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs/6", seen[3].target);
+    try std.testing.expectEqualStrings("/repos/o/h/releases/tags/v1.3.0", seen[4].target);
+    const said = audited.stdout;
+    try std.testing.expect(contains(said, "history: v1.0.0 came before the first release gated on GitHub, v1.1.0\n"));
+    try std.testing.expect(std.mem.find(u8, said, "v1.1.0:") == null);
+    try std.testing.expect(contains(said, "v1.2.0: a lightweight tag, which names no run; no GitHub Release\n"));
+    try std.testing.expect(contains(said, try a.print("v1.3.0: its run {s}6 ended failure, not green; its run {s}6 ran on {s}, not on the tagged {s}; its run {s}6 ran on main, not on release/v1.3.0; a GitHub Release whose notes name no Gated-by run, which bay release did not make\n", .{ runs, runs, commits[1][0..12], commits[2][0..12], runs })));
+    try std.testing.expect(contains(said, "o/h: 2 of 3 releases since are not as bay release makes them\n"));
+    try std.testing.expectEqualStrings("", try w.out("fresh", &.{ "tag", "--list" }));
+
+    // A repository whose tags all came before the rule passes, with nothing asked of GitHub.
+    try w.package("old", "0.1.0", "");
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "old.git" }) });
+    try w.git("old", &.{ "remote", "set-url", "origin", "git@github.com:o/old.git" });
+    try w.git("old", &.{ "push", "--quiet", "origin", "main", "--tags" });
+    const before = try fake.bay(&w, "old", &.{ "audit", "releases" }, "t", &.{});
+    try std.testing.expect(succeeded(before));
+    try std.testing.expect(contains(before.stdout, "o/old: no release gated on GitHub yet, so its 1 release tag is history\n"));
+    try std.testing.expectEqual(0, fake.seen.items.len);
+    // A remote off github.com is refused: the audit reads what GitHub holds for its tags.
+    try w.package("elsewhere", "0.1.0", "");
+    const off = try w.f.bay("elsewhere", &.{ "audit", "releases" });
+    try std.testing.expect(refused(off));
+    try std.testing.expect(contains(off.stderr, "no repository on github.com"));
 }

@@ -553,6 +553,156 @@ test "a tag's Gated-by line names its run, and a tag without one names none" {
     try std.testing.expect(gatedBy("") == null);
 }
 
+/// `bay audit releases`: whether each release tag of the package's repository on GitHub is one
+/// `bay release` made. A release made so is an annotated tag whose `Gated-by:` names a run of the
+/// release tier, green, on that tag's commit and candidate branch, and a GitHub Release whose
+/// notes name the same run. The tags before the first release gated on GitHub came before the
+/// rule: they are named once, as history. Each later tag that falls short is named with what
+/// it lacks. True when none does.
+pub fn audit(c: Context) !bool {
+    const remote = try auditedRemote(c);
+    const url = try must(c, &.{ "remote", "get-url", remote });
+    const repository = github.slug(url) orelse try say.fail(c.io, "{s} is {s}, no repository on github.com: the audit reads the runs and releases GitHub holds for its tags", .{ remote, url });
+    const releases = try releaseTags(c, remote);
+    var first: ?usize = null;
+    for (releases, 0..) |*one, n| {
+        if (one.annotated) one.gated_by = gatedBy(try tagMessage(c, remote, one.*));
+        if (first == null and one.gated_by != null) first = n;
+    }
+    const start = first orelse {
+        try say.out(c.io, "{s}: no release gated on GitHub yet, so its {d} release tag{s} history\n", .{ repository, releases.len, if (releases.len == 1) " is" else "s are" });
+        return true;
+    };
+    if (start != 0) {
+        const names = try c.a.alloc([]const u8, start);
+        for (names, releases[0..start]) |*name, one| name.* = one.name;
+        try say.out(c.io, "history: {s} came before the first release gated on GitHub, {s}\n", .{ try listed(c.a, names), releases[start].name });
+    }
+    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
+    defer client.deinit();
+    const base = c.environ.get("GITHUB_API_URL") orelse "";
+    const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = try githubToken(c) };
+    var short: usize = 0;
+    for (releases[start..]) |one| {
+        const lacks = try lacking(c, api, repository, one);
+        if (lacks.len == 0) continue;
+        short += 1;
+        try say.out(c.io, "{s}: {s}\n", .{ one.name, try std.mem.join(c.a, "; ", lacks) });
+    }
+    const under = releases.len - start;
+    if (short == 0)
+        try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag gated green on GitHub, with the GitHub Release bay made\n", .{ repository, under, if (under == 1) "" else "s" })
+    else
+        try say.out(c.io, "{s}: {d} of {d} releases since are not as bay release makes them\n", .{ repository, short, under });
+    return short == 0;
+}
+
+/// The remote an audit reads: the branch's upstream, else the one remote, else origin.
+fn auditedRemote(c: Context) ![]const u8 {
+    const branch = (try git(c, &.{ "symbolic-ref", "--short", "-q", "HEAD" })).out;
+    if (branch.len != 0) {
+        const remote = (try git(c, &.{ "config", "--get", try c.a.print("branch.{s}.remote", .{branch}) })).out;
+        if (remote.len != 0 and !std.mem.eql(u8, remote, ".")) return remote;
+    }
+    const remotes = try must(c, &.{"remote"});
+    if (remotes.len == 0) try say.fail(c.io, "there is no remote: the audit reads the release tags of the package's repository", .{});
+    if (std.mem.findScalar(u8, remotes, '\n') == null) return remotes;
+    var names = std.mem.tokenizeAny(u8, remotes, "\r\n");
+    while (names.next()) |name| if (std.mem.eql(u8, name, "origin")) return name;
+    try say.fail(c.io, "more than one remote, and none is the branch's upstream or origin: check out a branch with an upstream", .{});
+}
+
+/// A release tag on the remote: `vX.Y.Z`, the object it names, and the commit under it.
+const ReleaseTag = struct {
+    name: []const u8,
+    version: std.SemanticVersion,
+    object: []const u8,
+    commit: []const u8,
+    annotated: bool = false,
+    gated_by: ?[]const u8 = null,
+
+    fn before(_: void, x: ReleaseTag, y: ReleaseTag) bool {
+        return x.version.order(y.version) == .lt;
+    }
+};
+
+/// The remote's release tags, oldest version first.
+fn releaseTags(c: Context, remote: []const u8) ![]ReleaseTag {
+    const listing = try must(c, &.{ "ls-remote", "--tags", remote });
+    var tags: std.ArrayList(ReleaseTag) = .empty;
+    var at: std.StringHashMapUnmanaged(usize) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, listing, '\n');
+    while (lines.next()) |raw| {
+        const line_text = std.mem.trimEnd(u8, raw, "\r");
+        const tab = std.mem.findScalar(u8, line_text, '\t') orelse continue;
+        const sha = line_text[0..tab];
+        var name = line_text[tab + 1 ..];
+        if (!std.mem.startsWith(u8, name, "refs/tags/v")) continue;
+        name = name["refs/tags/".len..];
+        const peeled = std.mem.endsWith(u8, name, "^{}");
+        if (peeled) name = name[0 .. name.len - "^{}".len];
+        const version = changelog.parseVersion(name[1..]) orelse continue;
+        if (at.get(name)) |n| {
+            // The peeled line names the commit under an annotated tag.
+            if (peeled) {
+                tags.items[n].commit = sha;
+                tags.items[n].annotated = true;
+            }
+            continue;
+        }
+        try at.put(c.a, name, tags.items.len);
+        try tags.append(c.a, .{ .name = name, .version = version, .object = sha, .commit = sha, .annotated = peeled });
+    }
+    std.mem.sort(ReleaseTag, tags.items, {}, ReleaseTag.before);
+    return tags.items;
+}
+
+/// An annotated tag's object as git prints it, fetched from the remote where this clone does
+/// not hold it; no ref here moves.
+fn tagMessage(c: Context, remote: []const u8, tag: ReleaseTag) ![]const u8 {
+    const held = try git(c, &.{ "cat-file", "tag", tag.object });
+    if (held.ok) return held.out;
+    _ = try must(c, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, try c.a.print("refs/tags/{s}", .{tag.name}) });
+    return must(c, &.{ "cat-file", "tag", tag.object });
+}
+
+/// What a release tag under the rule lacks, each said; empty where it has all.
+fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag) ![]const []const u8 {
+    var lacks: std.ArrayList([]const u8) = .empty;
+    var problem: github.Problem = .{};
+    if (!tag.annotated) {
+        try lacks.append(c.a, "a lightweight tag, which names no run");
+    } else if (tag.gated_by == null) try lacks.append(c.a, "no Gated-by line: no run of the release tier passed it");
+    if (tag.gated_by) |page| {
+        const runs = try c.a.print("https://github.com/{s}/actions/runs/", .{repository});
+        const id = if (std.mem.startsWith(u8, page, runs)) std.fmt.parseInt(u64, page[runs.len..], 10) catch null else null;
+        if (id) |run_id| {
+            if (github.run(api, repository, run_id, &problem)) |ran| {
+                const candidate = try c.a.print("release/{s}", .{tag.name});
+                if (ran.conclusion == null or !std.mem.eql(u8, ran.conclusion.?, "success"))
+                    try lacks.append(c.a, try c.a.print("its run {s} ended {s}, not green", .{ page, ran.conclusion orelse ran.status }));
+                if (!std.mem.eql(u8, ran.head_sha, tag.commit))
+                    try lacks.append(c.a, try c.a.print("its run {s} ran on {s}, not on the tagged {s}", .{ page, ran.head_sha[0..@min(12, ran.head_sha.len)], tag.commit[0..12] }));
+                if (ran.head_branch == null or !std.mem.eql(u8, ran.head_branch.?, candidate))
+                    try lacks.append(c.a, try c.a.print("its run {s} ran on {s}, not on {s}", .{ page, ran.head_branch orelse "no branch", candidate }));
+            } else |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.GitHub => try lacks.append(c.a, try c.a.print("its run {s} could not be read: {s}", .{ page, problem.what })),
+            }
+        } else try lacks.append(c.a, try c.a.print("its Gated-by names {s}, no run of {s}", .{ page, repository }));
+    }
+    if (github.releaseNotes(api, repository, tag.name, &problem)) |found| {
+        if (found == null) {
+            try lacks.append(c.a, "no GitHub Release");
+        } else if (tag.gated_by) |page| if (std.mem.find(u8, found.?, page) == null)
+            try lacks.append(c.a, "a GitHub Release whose notes name no Gated-by run, which bay release did not make");
+    } else |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.GitHub => try lacks.append(c.a, try c.a.print("its GitHub Release could not be read: {s}", .{problem.what})),
+    }
+    return lacks.items;
+}
+
 /// The GitHub Release of a version's tag: the section the CHANGELOG released it with as its
 /// notes, and, where the build has a `dist` step, the programs it makes from the release
 /// commit and their SHA256SUMS. A remote off github.com has none. GitHub makes the release
