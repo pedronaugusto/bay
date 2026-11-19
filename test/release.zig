@@ -537,6 +537,7 @@ test "a release stopped after its commit or its push is finished, and never tags
     try std.testing.expect(succeeded(confirmed));
     try std.testing.expect(contains(confirmed.stderr, "v0.1.3 is on origin at"));
     try std.testing.expectEqualStrings(third, try w.out("lib", &.{ "rev-parse", "v0.1.3^{commit}" }));
+    try std.testing.expectEqualStrings("tag", try w.out("lib", &.{ "cat-file", "-t", "v0.1.3" }));
     // A stopped release under later commits is refused, naming it; so is a tag made here and never pushed.
     try w.change("lib", "### Fixed\n\n- A third fix.\n");
     try refusePushes(&w, hook);

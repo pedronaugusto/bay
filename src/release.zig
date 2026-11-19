@@ -311,9 +311,10 @@ fn releaseOne(c: Context, options: Options) !Outcome {
     const current_tag = try tagName(c, current);
     const current_here = try localTag(c, current_tag);
     const current_there = tags.get(current_tag);
-    // A release the remote has at HEAD whose read-back this clone never saw.
+    // A release the remote has at HEAD whose read-back this clone never saw: its tag, the one
+    // the remote holds (annotated, with its Gated-by), fetched here.
     if (current_there) |sha| if (current_here == null and std.mem.eql(u8, sha, head)) {
-        _ = try must(c, &.{ "tag", current_tag, head });
+        _ = try must(c, &.{ "fetch", "--quiet", "--no-tags", up.remote, try c.a.print("refs/tags/{s}:refs/tags/{s}", .{ current_tag, current_tag }) });
         try say.note(c.io, "{s} is on {s} at {s}: tagged here too", .{ current_tag, up.remote, head[0..12] });
     };
     if (current_here != null and current_there == null)
