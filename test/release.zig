@@ -1066,3 +1066,64 @@ test "bay audit releases names each tag since the first gated release that bay r
     try std.testing.expect(refused(off));
     try std.testing.expect(contains(off.stderr, "no repository on github.com"));
 }
+
+test "bay pin moves a package onto a dependency's release: pushed with no tag alone, released with the entries before it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("dep", "0.1.0", "");
+    try w.package("lib", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("dep")}) })));
+    try w.git("lib", &.{ "add", "." });
+    try w.git("lib", &.{ "commit", "--quiet", "-m", "Pin" });
+    try w.git("lib", &.{ "push", "--quiet", "origin", "main" });
+    for ([_][]const u8{ "0.1.1", "0.1.2" }) |_| {
+        try w.change("dep", "### Fixed\n\n- A fix.\n");
+        try std.testing.expect(succeeded(try w.releaseIn("dep", &.{})));
+    }
+    const start = try w.head("lib");
+    // Refused before anything is written: a name it does not pin, no version, a version with no tag.
+    for ([_]struct { []const []const u8, []const u8 }{
+        .{ &.{ "pin", "nope", "0.1.1" }, "nope is not a dependency of lib" },
+        .{ &.{ "pin", "dep", "one" }, "one is no version" },
+        .{ &.{ "pin", "dep", "0.9.0" }, "bay add failed in " },
+    }) |case| {
+        const args, const said = case;
+        const off = try w.f.bay("lib", args);
+        try std.testing.expect(refused(off));
+        try std.testing.expect(contains(off.stderr, said));
+        try std.testing.expectEqualStrings(start, try w.head("lib"));
+        try std.testing.expectEqualStrings("", try w.out("lib", &.{ "status", "--porcelain" }));
+    }
+    // A re-pin alone: named, committed, gated, pushed with no tag.
+    const dry = try w.f.bay("lib", &.{ "pin", "--dry-run", "dep", "v0.1.1" });
+    try std.testing.expect(succeeded(dry));
+    try std.testing.expect(contains(dry.stdout, "pin dep at v0.1.1 and tidy; name the re-pin under ### Changed and commit it; then gate it and push it with no tag"));
+    try std.testing.expectEqualStrings(start, try w.head("lib"));
+    const alone = try w.f.bay("lib", &.{ "pin", "dep", "0.1.1" });
+    try std.testing.expect(succeeded(alone));
+    const pinned = try w.head("lib");
+    try std.testing.expectEqualStrings("Pin dep 0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
+    try std.testing.expect(contains(try w.read("lib", "build.zig.zon"), "?ref=v0.1.1#"));
+    try std.testing.expect(contains(try w.read("lib", "CHANGELOG.md"), "## [Unreleased]\n\n### Changed\n\n- Pins dep 0.1.1.\n"));
+    try std.testing.expectEqual(1, try w.gated(pinned));
+    try std.testing.expectEqualStrings(pinned, try w.remoteAt("lib", "refs/heads/main"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
+    // Pinned there already: nothing moves.
+    const again = try w.f.bay("lib", &.{ "pin", "dep", "0.1.1" });
+    try std.testing.expect(succeeded(again));
+    try std.testing.expect(contains(again.stderr, "dep is pinned at v0.1.1 already: nothing moved"));
+    try std.testing.expectEqualStrings(pinned, try w.head("lib"));
+    // With entries of its own waiting, the re-pin is released with them.
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    const released = try w.f.bay("lib", &.{ "pin", "dep", "0.1.2" });
+    try std.testing.expect(succeeded(released));
+    const commit = try w.head("lib");
+    try std.testing.expectEqualStrings("Release v0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
+    try std.testing.expectEqualStrings("Pin dep 0.1.2", try w.out("lib", &.{ "log", "-1", "--format=%s", "HEAD^" }));
+    try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/tags/v0.1.1"));
+    const log = try w.read("lib", "CHANGELOG.md");
+    try std.testing.expect(contains(log, "- Pins dep 0.1.2.\n"));
+    try std.testing.expect(contains(log, "### Fixed\n\n- A fix.\n"));
+}

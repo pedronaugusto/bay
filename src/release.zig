@@ -57,6 +57,9 @@ pub const Options = struct {
     /// Commit and gate, and push nothing: the gated commit waits, recorded, for a later
     /// `bay release` (another person's, it may be) to push it without gating it again.
     no_push: bool = false,
+    /// With `push_unreleased`, push the commits with no tag whatever the section holds: a
+    /// re-pin by `bay pin` alone, its entry left for the next release.
+    no_tag: bool = false,
 };
 
 pub const Outcome = union(enum) {
@@ -260,18 +263,23 @@ const Plan = struct {
 /// trees in place of what the package pins, so the gate would pass on code no release
 /// holds: refused. A train's members are gated in their workspace, as it is made for.
 pub fn run(c: Context, options: Options) !Outcome {
-    const others = try workspace.members(c.io, c.a, c.package);
-    if (others.len != 0) {
-        const names = try c.a.alloc([]const u8, others.len);
-        for (names, others) |*name, member| name.* = std.fs.path.basename(member);
-        const file = (try workspace.fileOf(c.io, c.a, c.package)).?; // safe: a workspace has other members only when its file is found
-        try say.fail(c.io, "{s} holds this package with {s}: their trees would stand in for the pins, so the gate would not be the release's; release the workspace with bay --workspace release, or this package from a clone outside it", .{ file, try listed(c.a, names) });
-    }
+    try alone(c);
     return releaseOne(c, options);
 }
 
-/// The package released, its pins resolved as wherever it stands resolves them.
-fn releaseOne(c: Context, options: Options) !Outcome {
+fn alone(c: Context) !void {
+    const others = try workspace.members(c.io, c.a, c.package);
+    if (others.len == 0) return;
+    const names = try c.a.alloc([]const u8, others.len);
+    for (names, others) |*name, member| name.* = std.fs.path.basename(member);
+    const file = (try workspace.fileOf(c.io, c.a, c.package)).?; // safe: a workspace has other members only when its file is found
+    try say.fail(c.io, "{s} holds this package with {s}: their trees would stand in for the pins, so the gate would not be the release's; release the workspace with bay --workspace release, or this package from a clone outside it", .{ file, try listed(c.a, names) });
+}
+
+/// Where a release goes, once the refusals that come before anything is made have passed: the
+/// remote's default branch, from a clean tree that is not behind it; and whether the remote
+/// has the branch yet.
+fn releasable(c: Context) !struct { Upstream, bool } {
     const up = try upstream(c);
     const default = try defaultBranch(c, up.remote);
     if (!std.mem.eql(u8, up.merge, default))
@@ -282,6 +290,12 @@ fn releaseOne(c: Context, options: Options) !Outcome {
     const remote_has_branch = (try git(c, &.{ "rev-parse", "-q", "--verify", up.tracking })).ok;
     if (remote_has_branch and !(try git(c, &.{ "merge-base", "--is-ancestor", up.tracking, "HEAD" })).ok)
         try say.fail(c.io, "{s} is behind {s}: bring it up to date, then release", .{ up.branch, up.tracking["refs/remotes/".len..] });
+    return .{ up, remote_has_branch };
+}
+
+/// The package released, its pins resolved as wherever it stands resolves them.
+fn releaseOne(c: Context, options: Options) !Outcome {
+    const up, const remote_has_branch = try releasable(c);
     const head = try must(c, &.{ "rev-parse", "HEAD" });
     const manifest_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
@@ -316,13 +330,15 @@ fn releaseOne(c: Context, options: Options) !Outcome {
         }
         const unreleased = try section(c, log);
         const change = unreleased.change();
-        if (change == .none) {
+        if (change == .none or options.no_tag) {
             if (options.push_unreleased and remote_has_branch and !std.mem.eql(u8, head, try must(c, &.{ "rev-parse", up.tracking }))) {
                 return pushUnreleased(c, up, head, options);
             }
             // A release this clone pushed, or another's, at HEAD: its GitHub Release finished.
             if (newest != null and current_there != null and std.mem.eql(u8, current_there.?, head) and !options.dry_run) try publishRelease(c, up, current_tag, current, .resumed);
-            try say.note(c.io, "nothing to release: CHANGELOG.md's [Unreleased] lists nothing", .{});
+            if (change == .none) {
+                try say.note(c.io, "nothing to release: CHANGELOG.md's [Unreleased] lists nothing", .{});
+            } else try say.note(c.io, "nothing pushed: {s} holds every commit here, and [Unreleased] waits for the next release", .{up.onto});
             return .nothing;
         }
         // The first release is the version the manifest names: nothing came before it.
@@ -1322,6 +1338,12 @@ fn ride(c: Context, car: each.Car, when: enum { always, when_repinned }, version
 fn repinned(c: Context) !bool {
     const before_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     try bayIn(c, &.{"tidy"});
+    return committed(c, before_text);
+}
+
+/// What moved since the manifest was `before_text`, its normal dependencies' re-pins named in
+/// the CHANGELOG, committed; whether anything moved.
+fn committed(c: Context, before_text: [:0]const u8) !bool {
     const after_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     // The tree was clean (a release refuses one that is not): what changed is the tidy's.
     if ((try must(c, &.{ "status", "--porcelain" })).len == 0) return false;
@@ -1342,6 +1364,57 @@ fn repinned(c: Context) !bool {
     const message = if (all.len == 0) "What the build makes from the pins, made again" else try c.a.print("Pin {s}", .{try listed(c.a, all)});
     _ = try must(c, &.{ "commit", "--quiet", "-m", message });
     return true;
+}
+
+/// `bay pin <dependency> <version>`: one package moved onto a release of one of its
+/// dependencies, as the train moves a member: pinned at the tag `v<version>` and tidied, the
+/// re-pin named under `### Changed` and committed, then gated and pushed. It is released when
+/// its [Unreleased] section held entries before the re-pin; a re-pin alone is pushed with no
+/// tag, its entry waiting for the next release. The refusals of a release come first, before
+/// anything is written.
+pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, options: Options) !Outcome {
+    try alone(c);
+    _ = try releasable(c);
+    const bare = if (std.mem.startsWith(u8, version_text, "v")) version_text[1..] else version_text;
+    const version = changelog.parseVersion(bare) orelse try say.fail(c.io, "{s} is no version: a pin moves to a release, major.minor.patch", .{version_text});
+    const tag = try tagName(c, version);
+    const before_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
+    const parsed = manifest.parse(c.a, before_text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
+    };
+    const dependency = found: for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev }) |list| {
+        for (list) |one| if (std.mem.eql(u8, one.name, name)) break :found one;
+    } else try say.fail(c.io, "{s} is not a dependency of {s}", .{ name, parsed.name });
+    const url = switch (dependency.source) {
+        .remote => |remote| remote.url,
+        .path => |path| try say.fail(c.io, "{s} is the directory {s}, which has no releases to pin", .{ name, path }),
+    };
+    if (dependency.prebuilt != null) try say.fail(c.io, "{s} is a prebuilt: bay update {s} <url> moves it to another archive", .{ name, name });
+    const log = try read(c, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md: a re-pin is named in it", .{});
+    const held_entries = !(try section(c, log)).empty();
+    if (options.dry_run) {
+        try say.out(c.io, "pin {s} at {s} and tidy; name the re-pin under ### Changed and commit it; then {s}\n", .{ name, tag, if (held_entries) "release it, as bay release does" else "gate it and push it with no tag, the entry waiting for the next release" });
+        return .nothing;
+    }
+    const source = try c.a.print("{s}#{s}", .{ url[0 .. std.mem.findAny(u8, url, "?#") orelse url.len], tag });
+    // A pin bay could not move leaves the tree as it was.
+    const changed = pinAt(c, name, source, before_text) catch |err| {
+        _ = try git(c, &.{ "checkout", "--quiet", "--", "." });
+        _ = try git(c, &.{ "clean", "--quiet", "-fd" });
+        return err;
+    };
+    if (!changed) {
+        try say.note(c.io, "{s} is pinned at {s} already: nothing moved", .{ name, tag });
+        return .nothing;
+    }
+    return releaseOne(c, .{ .push_unreleased = true, .no_tag = !held_entries });
+}
+
+fn pinAt(c: Context, name: []const u8, source: []const u8, before_text: [:0]const u8) !bool {
+    try bayIn(c, &.{ "add", "--no-tidy", "--name", name, source });
+    try bayIn(c, &.{"tidy"});
+    return committed(c, before_text);
 }
 
 /// What `bay <args>` writes to its output, run in the package; a failure says so.

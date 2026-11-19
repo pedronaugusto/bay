@@ -57,6 +57,7 @@ pub const Cli = struct {
         install: install.Args,
         uninstall: install.Uninstall,
         release: Release,
+        pin: Pin,
         version,
         completions: Completions,
         man: Man,
@@ -158,6 +159,20 @@ const Release = struct {
             .no_push = .{ .help = "Commit and gate, and push nothing: the gated commit is held here for a later bay release to push without gating it again" },
             .gate_bundle = .{ .hidden = true, .value_name = "DIRECTORY", .help = "A machine's side of a release: the commit on stdin, gated in a repository at DIRECTORY" },
             .package = .{ .hidden = true, .help = "With --gate-bundle, the package's directory in the repository" },
+        },
+    };
+};
+
+const Pin = struct {
+    dry_run: bool = false,
+    name: []const u8,
+    version: []const u8,
+    pub const spec: ensign.Spec(@This()) = .{
+        .about = "Move the package onto a release of one of its dependencies, as a workspace's train moves a member: pinned at the tag and tidied, the re-pin named under ### Changed in the CHANGELOG and committed, then gated and pushed. Released when its [Unreleased] section already held entries; a re-pin alone is pushed with no tag, its entry waiting for the next release",
+        .options = .{
+            .dry_run = .{ .help = "Say what would be done; change nothing" },
+            .name = .{ .positional = true, .value_name = "DEPENDENCY", .help = "The dependency to move" },
+            .version = .{ .positional = true, .value_name = "VERSION", .help = "The release to pin it at, 1.2.0 or v1.2.0" },
         },
     };
 };
@@ -304,6 +319,14 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
     const command = cli.command.?; // safe: main answered a command line without one
     if (cli.jobs != null and !cli.workspace) try say.fail(io, "--jobs is for --workspace", .{});
     if (command == .release) return releaseCommand(io, a, environ, cli, command.release);
+    if (command == .pin) {
+        if (cli.workspace) try say.fail(io, "bay pin moves one package: a workspace's members move onto each other's releases with bay --workspace release", .{});
+        // Gated with the Zig the manifest names, as a release is.
+        _ = environ.swapRemove("ZIG");
+        const args = command.pin;
+        _ = try release.pinAtRelease(.{ .io = io, .a = a, .environ = environ, .package = try findPackage(io, a) }, args.name, args.version, .{ .dry_run = args.dry_run });
+        return 0;
+    }
     // Each member runs this bay with the same command, --locked kept.
     if (cli.workspace) {
         var member = cli;
@@ -360,7 +383,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         .build => |args| zigBuild(env, .package, &.{}, args.args),
         .dev => |args| zigBuild(env, .development, &.{}, args.args),
         .step => |args| step(env, args.name, args.args),
-        .init, .new, .install, .uninstall, .man, .version, .completions, .release => unreachable, // unreachable: answered above
+        .init, .new, .install, .uninstall, .man, .version, .completions, .release, .pin => unreachable, // unreachable: answered above
     };
 }
 
