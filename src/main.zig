@@ -153,7 +153,7 @@ const Release = struct {
     gate_bundle: ?[]const u8 = null,
     package: []const u8 = ".",
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Release the package: the version its CHANGELOG's [Unreleased] section makes, committed, gated here and on the machines in bay's machines.zon, then the branch and its tag pushed at once over SSH; on GitHub, its release published with the section as its notes and, where the build has a dist step, the programs it makes and their SHA256SUMS. GITHUB_TOKEN authorizes the release",
+        .about = "Release the package: the version its CHANGELOG's [Unreleased] section makes, committed, gated here and on the machines in bay's machines.zon and, where its ci.yml runs a release tier, on GitHub at release/vX.Y.Z, then the default branch and its annotated tag pushed at once over SSH; on GitHub, its release published with the section as its notes and, where the build has a dist step, the programs it makes and their SHA256SUMS. GITHUB_TOKEN, else gh's login, authorizes GitHub",
         .options = .{
             .dry_run = .{ .help = "Print the version, the section as it will be written and the plan; change nothing" },
             .no_push = .{ .help = "Commit and gate, and push nothing: the gated commit is held here for a later bay release to push without gating it again" },
@@ -1233,6 +1233,9 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
         .{ .given = &.{ "add", "--dev", "--name", "tool", "../tool" }, .member = &.{ "add", "--dev", "--name=tool", "../tool" } },
         .{ .given = &.{ "remove", "shakedown" }, .member = &.{ "remove", "shakedown" } },
         .{ .given = &.{ "install", "--update" }, .member = &.{ "install", "--update" } },
+        .{ .given = &.{"audit"}, .member = &.{"audit"} },
+        .{ .given = &.{ "--workspace", "audit", "releases" }, .member = &.{ "audit", "releases" } },
+        .{ .given = &.{ "pin", "--dry-run", "dep", "1.2.0" }, .member = &.{ "pin", "--dry-run", "dep", "1.2.0" } },
     };
     for (cases) |case| {
         var cli = switch (try ensign.parse(Cli, a, case.given, .{})) {
