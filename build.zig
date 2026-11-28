@@ -122,10 +122,10 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     check.dependOn(&killed.step);
     options.addOptionPath("killed", killed.getEmittedBin());
     const host = b.graph.host.result;
-    // Each a binary of its own, which a job runs beside the others: a train's tests build
-    // every member's tree with Zig, a build runner each, and run one after another inside
-    // their binary (the release tests were twelve minutes of one on a Mac).
-    for ([_][]const u8{ "test/resolution.zig", "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/prebuilt.zig" }) |root| {
+    // Each a binary of its own, which a job runs beside the others: the tests build packages
+    // with Zig, a build runner each, and run one after another inside their binary (the
+    // release tests were twelve minutes of one on a Mac, the resolution tests six).
+    for ([_][]const u8{ "test/resolution.zig", "test/workspace.zig", "test/install.zig", "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/prebuilt.zig" }) |root| {
         const end_to_end = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = package.path(root),
             .target = target,
