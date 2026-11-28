@@ -1,0 +1,402 @@
+//! `bay release` of a workspace's train end to end: its members released in order, each
+//! pinned at the release before it; a development pin the member's origin does not hold
+//! refused; each member built on the pins the train moved it to, before anything moves and
+//! only again when its inputs changed; a member's maintenance line released from its
+//! line's branch; and the version commits landed and proved on GitHub at once, each
+//! tagged as its run is green.
+const std = @import("std");
+const fixture = @import("fixture.zig");
+const refused = fixture.refused;
+const succeeded = fixture.succeeded;
+const release_world = @import("release_world.zig");
+const World = release_world.World;
+const contains = release_world.contains;
+const today = release_world.today;
+const familyPolicy = release_world.familyPolicy;
+const FakeGitHub = release_world.FakeGitHub;
+const onGitHub = release_world.onGitHub;
+
+test "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // a; b ships a at 0.1.0. a's default branch moves on to 0.2.0, which b does not take.
+    try w.package("a", "0.1.0", "");
+    try w.package("b", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("a")}) })));
+    try w.git("b", &.{ "add", "." });
+    try w.git("b", &.{ "commit", "--quiet", "-m", "Pin" });
+    try w.git("b", &.{ "push", "--quiet", "origin", "main" });
+    try familyPolicy(&w, "b", "family");
+    try w.change("a", "### Breaking\n\n- A new line.\n");
+    try std.testing.expect(succeeded(try w.releaseIn("a", &.{})));
+    const a_main = try w.remoteAt("a", "refs/heads/main");
+    // a's 0.1 line takes a fix on its branch, made from its last tag.
+    try w.git("a", &.{ "checkout", "--quiet", "-b", "line/0.1", "v0.1.0" });
+    try w.f.tmp.dir.createDirPath(w.f.io, "a/ci");
+    try w.f.write("a", "ci/preflight.json", "{\n  \"policy\": \"family\",\n  \"glint\": {}\n}\n");
+    try w.git("a", &.{ "add", "." });
+    try w.git("a", &.{ "commit", "--quiet", "-m", "Policy" });
+    try w.git("a", &.{ "push", "--quiet", "--set-upstream", "origin", "line/0.1" });
+    try w.change("a", "### Fixed\n\n- A fix on the old line.\n");
+    try w.git("a", &.{ "push", "--quiet" });
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"b\", \"a\" } }\n");
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    if (!succeeded(train)) std.debug.print("{s}\n", .{train.stderr});
+    try std.testing.expect(succeeded(train));
+    try std.testing.expect(contains(train.stdout, "1. a 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n"));
+    try std.testing.expect(contains(train.stdout, "landed on origin/line/0.1"));
+    // a's patch landed and tagged on its line's branch; its default branch is as it was.
+    try std.testing.expectEqualStrings(try w.head("a"), try w.remoteAt("a", "refs/heads/line/0.1"));
+    try std.testing.expectEqualStrings(try w.head("a"), try w.out("a", &.{ "rev-parse", "v0.1.1^{commit}" }));
+    try std.testing.expectEqualStrings(a_main, try w.remoteAt("a", "refs/heads/main"));
+    // b pins a at the patch, its own release on its default branch.
+    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), "?ref=v0.1.1#"));
+    try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/heads/main"));
+    try std.testing.expectEqualStrings(try w.head("b"), try w.out("b", &.{ "rev-parse", "v0.1.1^{commit}" }));
+}
+
+test "a workspace's train releases its members in order, each pinned at the release before it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // a; b ships a; c ships b. Only a has changed.
+    try w.package("a", "0.1.0", "");
+    for ([_][]const u8{ "b", "c" }, [_][]const u8{ "a", "b" }) |dir, dependency| {
+        try w.package(dir, "0.1.0", "");
+        try std.testing.expect(succeeded(try w.f.bay(dir, &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl(dependency)}) })));
+        // The pins and what the build makes from them, committed together.
+        try w.git(dir, &.{ "add", "." });
+        try w.git(dir, &.{ "commit", "--quiet", "-m", "Pin" });
+        try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
+    }
+    // a is developed with c, which ships b, which ships a: that pin would close a ring, so a
+    // goes first and pins c's new release once c has one.
+    try std.testing.expect(succeeded(try w.f.bay("a", &.{ "add", "--dev", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("c")}) })));
+    try w.git("a", &.{ "add", "." });
+    try w.git("a", &.{ "commit", "--quiet", "-m", "Develop with c" });
+    try w.git("a", &.{ "push", "--quiet", "origin", "main" });
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"c\", \"b\", \"a\" } }\n");
+    // Each member says it is the family's, in its own ci/preflight.json; one that does not, or
+    // names another policy, refuses the train before anything moves, its dry run too.
+    for ([_][]const u8{ "b", "c" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "", "the train releases the family's packages, and a has no \"policy\": \"family\" in ci/preflight.json: add it to each, so preflight gates it as the family's" },
+        .{ "famliy", "the train releases the family's packages, and the one policy is \"family\": a (\"famliy\") names another in ci/preflight.json" },
+    }) |case| {
+        const policy, const said = case;
+        if (policy.len != 0) try familyPolicy(&w, "a", policy);
+        for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
+            const off = try w.f.bay(".", args);
+            try std.testing.expect(refused(off));
+            try std.testing.expect(contains(off.stderr, said));
+        }
+    }
+    try familyPolicy(&w, "a", "family");
+    try w.change("a", "### Fixed\n\n- A fix.\n");
+    const heads = [_][]const u8{ try w.head("a"), try w.head("b"), try w.head("c") };
+    // One member released alone would gate with the others' trees in place of its pins.
+    const alone = try w.releaseIn("a", &.{});
+    try std.testing.expect(refused(alone));
+    try std.testing.expect(contains(alone.stderr, "bay.work holds this package with c and b: their trees would stand in for the pins"));
+    try std.testing.expectEqualStrings(heads[0], try w.head("a"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("a", "refs/tags/v0.1.1"));
+    // The train's first step is its plan: each release, the pins that make it, the closing pass.
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(succeeded(train));
+    const plan = train;
+    for ([_][]const u8{
+        "1. a 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n",
+        "2. b 0.1.0 -> 0.1.1 (fix): pins a 0.1.1\n",
+        "3. c 0.1.0 -> 0.1.1 (fix): pins b 0.1.1\n",
+        "then a develops with c 0.1.1, checked here and pushed with no tag\n",
+        // Each car's steps, after its tidy run as a dry run.
+        "   then: pinned at the version commits of the batch members it depends on; v0.1.1 written from its section and committed; configured and built here (bay fetch, bay check) and landed on origin/main; gated here before it lands, and tagged, after the batch members it pins are tagged\n",
+    }) |line| if (!contains(plan.stdout, line)) {
+        std.debug.print("expected the line:\n{s}in the plan:\n{s}\n", .{ line, plan.stdout });
+        return error.TestUnexpectedResult;
+    };
+    // Each member's tidy, run as the train runs it, runs the generate step that would follow,
+    // and a's again for its closing re-pin.
+    try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, plan.stderr, "then the package build's `generate` step would run, and runs clean with those pins"));
+    // In order: a, then b pinning it, then c pinning b; each released and pushed with its tag.
+    const said = train.stderr;
+    try std.testing.expect(std.mem.find(u8, said, "released a v0.1.1").? < std.mem.find(u8, said, "released b v0.1.1").?);
+    try std.testing.expect(std.mem.find(u8, said, "released b v0.1.1").? < std.mem.find(u8, said, "released c v0.1.1").?);
+    for ([_][]const u8{ "b", "c" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
+    for ([_][]const u8{ "b", "c" }, [_][]const u8{ "a", "b" }) |dir, dependency| {
+        try std.testing.expect(contains(try w.read(dir, "build.zig.zon"), "?ref=v0.1.1#"));
+        // What follows from the pins made again with them, in the re-pin's commit.
+        try std.testing.expectEqualStrings(try w.out(dir, &.{ "show", "HEAD^:build.zig.zon" }), try w.out(dir, &.{ "show", "HEAD^:pins.txt" }));
+        try std.testing.expect(contains(try w.read(dir, "CHANGELOG.md"), try w.f.a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins {s} 0.1.1.\n", .{ try today(w.f.a), dependency })));
+        try std.testing.expectEqualStrings("Release v0.1.1", try w.out(dir, &.{ "log", "-1", "--format=%s" }));
+        try std.testing.expectEqualStrings(try w.f.a.print("Pin {s} 0.1.1", .{dependency}), try w.out(dir, &.{ "log", "-1", "--format=%s", "HEAD^" }));
+    }
+    // Each gated on what its release publishes. a went first, developed with c, which ships b,
+    // which ships a: its release was gated with c and b at its pins (c v0.1.0), not their trees.
+    const a_release = try w.remoteAt("a", "refs/tags/v0.1.1");
+    for ([_][]const u8{ "b", "c" }) |dir| try std.testing.expect(contains(try w.gatedPinned(a_release), try w.real(dir)));
+    // b ships a, released before it: gated on a's new tag, its tree, and c, not yet released, at its pin.
+    const b_pinned = try w.gatedPinned(try w.remoteAt("b", "refs/tags/v0.1.1"));
+    try std.testing.expect(std.mem.find(u8, b_pinned, try w.real("a")) == null);
+    try std.testing.expect(contains(b_pinned, try w.real("c")));
+    // c, last, on both releases.
+    try std.testing.expectEqualStrings("", try w.gatedPinned(try w.remoteAt("c", "refs/tags/v0.1.1")));
+    // a's development pin moved after c's tag: gated and pushed, a release of nothing.
+    try std.testing.expectEqualStrings("Pin c 0.1.1", try w.out("a", &.{ "log", "-1", "--format=%s" }));
+    try std.testing.expectEqualStrings(try w.head("a"), try w.remoteAt("a", "refs/heads/main"));
+    try std.testing.expectEqualStrings(try w.out("a", &.{ "rev-parse", "HEAD^" }), try w.remoteAt("a", "refs/tags/v0.1.1"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("a", "refs/tags/v0.1.2"));
+    try std.testing.expectEqual(1, std.mem.count(u8, try w.read("a", "build.zig.zon"), "?ref=v0.1.1#"));
+    try std.testing.expectEqual(1, try w.gated(try w.head("a")));
+    try std.testing.expectEqualStrings("", try w.gatedPinned(try w.head("a")));
+}
+
+test "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // tool releases nothing in the train, so user's gate builds it at user's pin: a commit pushed
+    // once to a branch since deleted, which the hosted gate could not fetch.
+    try w.package("tool", "0.1.0", "");
+    try w.git("tool", &.{ "checkout", "--quiet", "-b", "aside" });
+    try w.f.write("tool", "aside.txt", "aside\n");
+    try w.git("tool", &.{ "add", "aside.txt" });
+    try w.git("tool", &.{ "commit", "--quiet", "-m", "Aside" });
+    const aside = try w.head("tool");
+    try w.git("tool", &.{ "push", "--quiet", "origin", "aside" });
+    try w.git("tool", &.{ "checkout", "--quiet", "main" });
+    try w.package("user", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--dev", try w.f.a.print("{s}#{s}", .{ try w.pinUrl("tool"), aside }) })));
+    try w.git("tool", &.{ "push", "--quiet", "origin", "--delete", "aside" });
+    try w.git("user", &.{ "add", "." });
+    try w.git("user", &.{ "commit", "--quiet", "-m", "Develop with tool aside" });
+    try w.git("user", &.{ "push", "--quiet", "origin", "main" });
+    for ([_][]const u8{ "tool", "user" }) |dir| try familyPolicy(&w, dir, "family");
+    try w.change("user", "### Fixed\n\n- A fix.\n");
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"tool\", \"user\" } }\n");
+    const head = try w.head("user");
+    for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
+        const refusal = try w.f.bay(".", args);
+        try std.testing.expect(refused(refusal));
+        try std.testing.expect(contains(refusal.stderr, try w.f.a.print("user develops with tool at {s}, which no branch or tag of {s}'s origin holds", .{ aside[0..12], try w.real("tool") })));
+        try std.testing.expectEqualStrings(head, try w.head("user"));
+        try std.testing.expectEqualStrings("", try w.remoteAt("user", "refs/tags/v0.1.1"));
+    }
+}
+
+test "a train builds a member pinned below a released member at the pins it writes, before anything moves" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // lib pins core 0.1.0; core is released as 0.1.1 after it, and mid pins that. In the
+    // workspace core is 0.1.1, its tree that release: lib's pin is below it until the train
+    // re-pins lib, so lib built where it stands would hold core twice.
+    try w.package("core", "0.1.0", "");
+    try w.package("lib", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("core")}) })));
+    try w.git("lib", &.{ "add", "." });
+    try w.git("lib", &.{ "commit", "--quiet", "-m", "Pin core" });
+    try w.git("lib", &.{ "push", "--quiet", "origin", "main" });
+    try w.change("core", "### Added\n\n- More.\n");
+    try std.testing.expect(succeeded(try w.releaseIn("core", &.{})));
+    try w.package("mid", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("mid", &.{ "add", try w.f.a.print("{s}#v0.1.1", .{try w.pinUrl("core")}) })));
+    try w.git("mid", &.{ "add", "." });
+    try w.git("mid", &.{ "commit", "--quiet", "-m", "Pin core" });
+    try w.git("mid", &.{ "push", "--quiet", "origin", "main" });
+    for ([_][]const u8{ "mid", "lib" }) |dir| try w.change(dir, "### Fixed\n\n- A fix.\n");
+    for ([_][]const u8{ "core", "mid", "lib" }) |dir| try familyPolicy(&w, dir, "family");
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"mid\", \"lib\" } }\n");
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    if (!succeeded(train)) {
+        std.debug.print("the train refused:\n{s}\n", .{train.stderr});
+        return error.TestUnexpectedResult;
+    }
+    try std.testing.expect(contains(train.stderr, "its release commit, at 0.1.1, builds (made in a copy: bay fetch, bay check)"));
+    for ([_][]const u8{ "mid", "lib" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
+    try std.testing.expect(contains(try w.read("lib", "build.zig.zon"), "?ref=v0.1.1#"));
+}
+
+test "a train builds each member on the pins it moved it to, and one that does not build goes no further" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // y ships x 0.1.0, and does not compile against x 0.1.1, the release the train makes.
+    try w.package("x", "0.1.0", "");
+    try w.package("y", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("y", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("x")}) })));
+    try w.f.write("y", "check.zig", "comptime {\n    if (@import(\"std\").mem.find(u8, @embedFile(\"build.zig.zon\"), \"?ref=v0.1.1#\") != null) @compileError(\"x 0.1.1 changed what y calls\");\n}\n");
+    try w.git("y", &.{ "add", "." });
+    try w.git("y", &.{ "commit", "--quiet", "-m", "Pin x" });
+    try w.git("y", &.{ "push", "--quiet", "origin", "main" });
+    for ([_][]const u8{ "x", "y" }) |dir| {
+        try w.change(dir, "### Fixed\n\n- A fix.\n");
+        try familyPolicy(&w, dir, "family");
+    }
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"x\", \"y\" } }\n");
+    const head = try w.head("y");
+    const remote_main = try w.remoteAt("y", "refs/heads/main");
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(refused(train));
+    try std.testing.expect(contains(train.stderr, "does not build here (bay fetch, bay check): nothing was landed or tagged"));
+    try std.testing.expect(contains(train.stderr, try w.f.a.print("y: nothing of it landed, and it is back at {s}", .{head[0..12]})));
+    try std.testing.expect(contains(train.stderr, "x 0.1.1 changed what y calls"));
+    // x went out; y is as it was, here and on its remote, and was never gated: it failed
+    // its build here, before it could land.
+    try std.testing.expectEqualStrings(try w.head("x"), try w.remoteAt("x", "refs/tags/v0.1.1"));
+    try std.testing.expectEqualStrings(head, try w.head("y"));
+    try std.testing.expectEqualStrings("", try w.out("y", &.{ "status", "--porcelain" }));
+    try std.testing.expectEqualStrings(remote_main, try w.remoteAt("y", "refs/heads/main"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("y", "refs/tags/v0.1.1"));
+    try std.testing.expectEqual(0, try w.gated(head));
+}
+
+test "a train run again builds only the release commits whose inputs changed since its plan built them, and forgets them once it releases everything" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // app ships core and does not build until it is fixed; core builds from the start.
+    try w.package("core", "0.1.0", "");
+    try w.package("app", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("app", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("core")}) })));
+    try w.f.write("app", "check.zig", "comptime {\n    @compileError(\"app is not fixed yet\");\n}\n");
+    try w.git("app", &.{ "add", "." });
+    try w.git("app", &.{ "commit", "--quiet", "-m", "Pin core" });
+    try w.git("app", &.{ "push", "--quiet", "origin", "main" });
+    for ([_][]const u8{ "core", "app" }) |dir| {
+        try w.change(dir, "### Fixed\n\n- A fix.\n");
+        try familyPolicy(&w, dir, "family");
+    }
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"app\" } }\n");
+    const stopped = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(refused(stopped));
+    try std.testing.expect(contains(stopped.stderr, "app is not fixed yet"));
+    try std.testing.expect(contains(stopped.stderr, "the plan stops above: nothing moved"));
+    try std.testing.expectEqual(1, std.mem.count(u8, stopped.stderr, "builds (made in a copy"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("core", "refs/tags/v0.1.1"));
+    // app fixed: core's release commit, its inputs as they were, is not built again.
+    try w.f.write("app", "check.zig", "comptime {}\n");
+    try w.git("app", &.{ "add", "." });
+    try w.git("app", &.{ "commit", "--quiet", "-m", "Fix app" });
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    if (!succeeded(train)) {
+        std.debug.print("the train refused:\n{s}\n", .{train.stderr});
+        return error.TestUnexpectedResult;
+    }
+    try std.testing.expectEqual(1, std.mem.count(u8, train.stderr, "its release commit, at 0.1.1, built before at these inputs"));
+    try std.testing.expectEqual(1, std.mem.count(u8, train.stderr, "its release commit, at 0.1.1, builds (made in a copy"));
+    for ([_][]const u8{ "core", "app" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
+    try std.testing.expectError(error.FileNotFound, w.f.tmp.dir.access(w.f.io, ".zig-cache/bay/train-proven", .{}));
+}
+
+test "a train lands each version commit pinned at those before it, proves the heads on GitHub at once, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents waiting until its fix" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    // b ships core; both on GitHub, both the family's.
+    try w.package("core", "0.1.0", "");
+    const bare_core = try onGitHub(&w, "core");
+    try w.package("b", "0.1.0", "");
+    const bare_b = try onGitHub(&w, "b");
+    const core_url = try std.mem.replaceOwned(u8, a, bare_core, "\\", "/");
+    try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try a.print("git+file://{s}{s}#v0.1.0", .{ if (core_url[0] == '/') "" else "/", core_url }) })));
+    try w.git("b", &.{ "add", "." });
+    try w.git("b", &.{ "commit", "--quiet", "-m", "Pin core" });
+    try w.git("b", &.{ "push", "--quiet", "origin", "main" });
+    for ([_][]const u8{ "core", "b" }) |dir| {
+        try familyPolicy(&w, dir, "family");
+        try w.change(dir, "### Fixed\n\n- A fix.\n");
+    }
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    const core_head = try std.fs.path.join(a, &.{ bare_core, "refs", "heads", "release", "v0.1.1" });
+    const b_head = try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "release", "v0.1.1" });
+    const listing = "{\"workflow_runs\":[{\"id\":ID,\"head_sha\":\"{head}\",\"status\":\"queued\",\"created_at\":\"2999-01-01T00:00:00Z\",\"html_url\":\"https://github.com/o/R/actions/runs/ID\"}]}";
+    const ended = "{\"id\":ID,\"head_sha\":\"{head}\",\"status\":\"completed\",\"conclusion\":\"END\",\"html_url\":\"https://github.com/o/R/actions/runs/ID\"}";
+    const Run = struct {
+        fn of(al: std.mem.Allocator, text: []const u8, repository: []const u8, id: []const u8, end: []const u8) ![]const u8 {
+            return std.mem.replaceOwned(u8, al, try std.mem.replaceOwned(u8, al, try std.mem.replaceOwned(u8, al, text, "ID", id), "/R/", try al.print("/{s}/", .{repository})), "END", end);
+        }
+    };
+    const jobs_green = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"success\"}]}";
+    const jobs_red = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"failure\"}]}";
+
+    // core's run red, b's green: core's version commit landed and untagged, and b, which pins
+    // it, proved and untagged, waiting on it.
+    const first = try fake.bay(&w, ".", &.{ "--workspace", "release" }, "t", &.{
+        .{ .status = .no_content, .body = "" },
+        .{ .status = .no_content, .body = "" },
+        .{ .status = .ok, .body = try Run.of(a, listing, "core", "11", ""), .head = core_head },
+        .{ .status = .ok, .body = try Run.of(a, ended, "core", "11", "failure"), .head = core_head },
+        .{ .status = .ok, .body = jobs_red },
+        .{ .status = .ok, .body = try Run.of(a, listing, "b", "12", ""), .head = b_head },
+        .{ .status = .ok, .body = try Run.of(a, ended, "b", "12", "success"), .head = b_head },
+        .{ .status = .ok, .body = jobs_green },
+    });
+    try std.testing.expect(refused(first));
+    const seen = fake.seen.items;
+    try std.testing.expectEqual(8, seen.len);
+    // Both runs dispatched before either is looked at: the batch's runs go at once.
+    try std.testing.expectEqualStrings("/repos/o/core/actions/workflows/ci.yml/dispatches", seen[0].target);
+    try std.testing.expectEqualStrings("/repos/o/b/actions/workflows/ci.yml/dispatches", seen[1].target);
+    const core_landed = try w.head("core");
+    const b_landed = try w.head("b");
+    // b's version commit pins core's, as core's tag will name it.
+    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_landed})));
+    try std.testing.expect(contains(try w.read("b", "CHANGELOG.md"), try a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins core 0.1.1.\n", .{try today(a)})));
+    for ([_][]const u8{ "core", "b" }, [_][]const u8{ core_landed, b_landed }) |dir, landed| {
+        try std.testing.expectEqualStrings("Release v0.1.1", try w.out(dir, &.{ "log", "-1", "--format=%s" }));
+        try std.testing.expectEqualStrings(landed, try w.remoteAt(dir, "refs/heads/main"));
+        try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/tags/v0.1.1"));
+        try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/heads/release/v0.1.1"));
+    }
+    try std.testing.expect(contains(first.stderr, "b: not tagged, as it pins core's version commit, which is not"));
+    try std.testing.expect(contains(first.stderr, "core: red"));
+    try std.testing.expect(contains(first.stderr, "b: waiting"));
+
+    // core's fix lands on it, its line in its own section; the train takes both releases up: b
+    // pinned at core's new head, the same version, named once in its CHANGELOG; each tagged as
+    // its run is green: core while b's run goes on, b after it.
+    const log = try w.read("core", "CHANGELOG.md");
+    try w.f.write("core", "CHANGELOG.md", try std.mem.replaceOwned(u8, a, log, "- A fix.\n", "- A fix.\n- Its fix.\n"));
+    try w.git("core", &.{ "commit", "--quiet", "-am", "Its fix" });
+    const second = try fake.bay(&w, ".", &.{ "--workspace", "release" }, "t", &.{
+        .{ .status = .no_content, .body = "" },
+        .{ .status = .no_content, .body = "" },
+        .{ .status = .ok, .body = try Run.of(a, listing, "core", "21", ""), .head = core_head },
+        .{ .status = .ok, .body = try Run.of(a, ended, "core", "21", "success"), .head = core_head },
+        .{ .status = .ok, .body = jobs_green },
+        .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" },
+        .{ .status = .created, .body = "{\"id\":1,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/core/releases/tag/v0.1.1\"}" },
+        .{ .status = .ok, .body = try Run.of(a, listing, "b", "22", ""), .head = b_head },
+        .{ .status = .ok, .body = try Run.of(a, ended, "b", "22", "success"), .head = b_head },
+        .{ .status = .ok, .body = jobs_green },
+        .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" },
+        .{ .status = .created, .body = "{\"id\":2,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/b/releases/tag/v0.1.1\"}" },
+    });
+    if (!succeeded(second)) std.debug.print("{s}\n", .{second.stderr});
+    try std.testing.expect(succeeded(second));
+    // core's GitHub Release, which follows its tag, was asked for before b's run was looked for.
+    try std.testing.expect(std.mem.startsWith(u8, fake.seen.items[5].target, "/repos/o/core/releases"));
+    try std.testing.expect(std.mem.startsWith(u8, fake.seen.items[7].target, "/repos/o/b/actions/runs"));
+    try std.testing.expect(std.mem.find(u8, second.stderr, "released core v0.1.1").? < std.mem.find(u8, second.stderr, "b v0.1.1: its full run is https").?);
+    const core_tagged = try w.head("core");
+    try std.testing.expectEqualStrings("Its fix", try w.out("core", &.{ "log", "-1", "--format=%s" }));
+    try std.testing.expectEqualStrings(core_tagged, try w.remoteAt("core", "refs/tags/v0.1.1"));
+    try std.testing.expectEqualStrings("Pin core 0.1.1", try w.out("b", &.{ "log", "-1", "--format=%s" }));
+    try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
+    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_tagged})));
+    try std.testing.expectEqual(1, std.mem.count(u8, try w.read("b", "CHANGELOG.md"), "Pins core 0.1.1."));
+    try std.testing.expect(std.mem.find(u8, second.stderr, "released core v0.1.1").? < std.mem.find(u8, second.stderr, "released b v0.1.1").?);
+    try std.testing.expectEqualStrings(try a.print("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/22", .{}), try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
+}
