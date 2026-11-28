@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Pins aegis 0.5.0, ensign c2c13f5, airlock b789b8b, hold a758df0 and warp cf071a1, each on aegis 0.5.0.
 - `bay release` proves a release by the full run of the very head it tags. Where the package's `ci.yml` dispatches a full tier, the version commit is configured and built here (`bay fetch`, then its `check` step) and lands on the default branch as any change does. Its full run is then dispatched at that commit on `release/vX.Y.Z` and waited on, and only a green run tags it: an annotated tag on that commit whose `Proved-by:` names the run. The release commit used to wait on `release/vX.Y.Z` for its release tier before it reached main, and a package's local gate ran there too. A package with no full tier on GitHub is still gated here and on the machines in `machines.zon`, then landed and tagged.
 - The full tier is the one the package's `ci.yml` offers: `full`, or `release` as preflight named it before 0.20.0, read from the workflow its preflight generated, never assumed.
 - A version the CHANGELOG releases and no tag names is a release under way: `bay release` takes it up at HEAD, landing, proving and tagging that head, and never cuts it again. A fix for a red run lands on the version commit with its line in that version's section; an entry under `[Unreleased]` meanwhile is refused. The full run found for a commit is recorded in bay's data directory, so a release stopped while it waits takes the same run up again.

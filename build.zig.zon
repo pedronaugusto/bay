@@ -6,28 +6,28 @@
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.4.0#4739dccd71cfc16b0c15bc27e2d7dca76de9bc21",
-            .hash = "aegis-0.4.0-rsxouv1KDgCdGc-mhY-qBfyE70ar4OQiGGKHKndirWnQ",
+            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.0#a5e31b494b9a1eda241e9c9dc2b2920a486fe0fe",
+            .hash = "aegis-0.5.0-rsxourRYDgBBm4yeSU1kWElAmUuEXC6qoeZPs_FVLRUs",
         },
 
         .ensign = .{
-            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.0#b2eff8e12477646cb5080d4dc9046b9db01d4f6f",
-            .hash = "ensign-0.4.0-6eMTDzG9BQACQVy33mHglI09ENzUhYe8tWeRizNKAPky",
+            .url = "git+https://github.com/pedronaugusto/ensign#c2c13f50f088ffef2a7051104140c691bc386ac8",
+            .hash = "ensign-0.4.0-6eMTD0q-BQC5EAcXlfCq2XammPiEm6YzTcFUZmVvw2RF",
         },
 
         .airlock = .{
-            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.7.0#8019c0e6ed24aa620c62420a98da958a950e5083",
-            .hash = "airlock-0.7.0-rfvu6DswCQCgrhtw84hj7IvHgC00KxSqBU5VIftlxjlL",
+            .url = "git+https://github.com/pedronaugusto/airlock#b789b8bc1bb713e0f6415e79ca372d997025f222",
+            .hash = "airlock-0.7.0-rfvu6FJHCQCIz2081j6R68Fj9HbQLzMndWNMqtEfC9HY",
         },
 
         .hold = .{
-            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.0#a54a7a0fc1b2174f08bfd4a5f7d552544feb623a",
-            .hash = "hold-0.2.0-jtBieigABgDsXcTNNe2ITqcdzAapWYuGXOIJL8iwBWIC",
+            .url = "git+https://github.com/pedronaugusto/hold#a758df00889d2c94262409c1f10ad22f053a374c",
+            .hash = "hold-0.2.0-jtBienwABgAbEDglwcRzRyWibfV3tgtNDcmfc_Nlnj3t",
         },
 
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.0#79bfe0cf2ac210a796f9848a1019cc4f2fd73376",
-            .hash = "warp-0.5.0-JASxFfRQMQAIthnbVsia4RT3GfU5N9lDoThHa549XcR-",
+            .url = "git+https://github.com/pedronaugusto/warp#cf071a1c916add8b3d1c39256325e3d1acd6b4f6",
+            .hash = "warp-0.5.0-JASxFaFcMQCJpopmDRt9VPcQNYTdC-DCcP7m9Nw9Ywl8",
         },
     },
     .dev_dependencies = .{
