@@ -114,7 +114,8 @@ else reads them, and `bay audit releases` checks that it was so.
   Deprecated move the minor; the rest the last number. An empty section releases nothing. preflight's gate checks the
   section against its API diff since the last tag, so a disagreement is a refusal, never a silent bump.
 - **Steps.** Refuse a dirty tree, a branch behind its remote, a release to anything but the remote's default branch
-  (releases are one line), a push URL that is not SSH, a version already tagged, or a pin at no release. Write
+  or the maintenance branch of the line the version is on (`line/0.8`, `line/2`: made from the line's last tag, it
+  takes that line's patches only, and its release is tagged there and is not GitHub's latest), a push URL that is not SSH, a version already tagged, or a pin at no release. Write
   `## [X.Y.Z] - date` and `.version`, commit `Release vX.Y.Z`: the version commit.
 - **The proof: the full run of the head the tag names.** A package on github.com whose `ci.yml` (preflight's)
   dispatches a full tier (`full`, `release` before preflight 0.20.0, read from the generated workflow, never assumed)
@@ -149,7 +150,7 @@ else reads them, and `bay audit releases` checks that it was so.
   record, and that user can push with git anyway.
 - **The train**, `bay --workspace release`: the family as one batch. Refused first: a member without
   `"policy": "family"` in its `ci/preflight.json` (the key preflight's configuration and build both read; bay never
-  writes it), off its default branch, dirty or behind; then the family is built once in the workspace at the commits it
+  writes it), off its default branch or its line's maintenance branch, dirty or behind; then the family is built once in the workspace at the commits it
   releases (the dry run's plan: each member's release commit made in a copy, pinned as the train pins it, and built in the member's Zig cache; one built before at the same inputs, its tree, the trees of the members it builds with, its Zig and bay, is not built again, until a train releases every member). In dependency order each member is pinned at the version commits of the batch members it depends on, as
   their tags will pin them (`?ref=vX.Y.Z#<commit>`: Zig fetches the commit and never reads the ref, so the pin
   fetches before the tag exists and is byte for byte the tag's pin after), tidied to the releases there are (one

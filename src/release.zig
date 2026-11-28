@@ -128,7 +128,35 @@ const Upstream = struct {
     onto: []const u8,
     /// The branch had no upstream: the push makes this its upstream, as `git push -u` does.
     set: bool,
+    /// The branch is an older line's (`maintenanceBranch`), not the remote's default: it
+    /// releases that line's patches, and its release is not the repository's latest.
+    maintenance: bool = false,
 };
+
+/// The branch a line's patches are released from once the default branch has moved past it:
+/// `line/0.8` for 0.8.x below 1.0, where a new minor is a new line, and `line/2` for 2.x.y.
+/// Never a tag's name, which is `v` and a whole version.
+fn maintenanceBranch(a: std.mem.Allocator, version: std.SemanticVersion) ![]const u8 {
+    return if (version.major == 0) a.print("line/0.{d}", .{version.minor}) else a.print("line/{d}", .{version.major});
+}
+
+/// A maintenance line takes its own patches: a change that makes another release is the
+/// default branch's, and refused here.
+fn patchOnly(c: Context, up: Upstream, current: std.SemanticVersion, version: std.SemanticVersion) !void {
+    if (version.major == current.major and version.minor == current.minor) return;
+    const default = try defaultBranch(c, up.remote);
+    try say.fail(c.io, "{s} is {s}'s maintenance line, which takes patch releases: [Unreleased] makes {f}, a release of another line, made from {s}'s default branch, {s}", .{ up.branch, (try maintenanceBranch(c.a, current))["line/".len..], version, up.remote, default["refs/heads/".len..] });
+}
+
+test "a line's branch is its minor below 1.0 and its major from 1.0" {
+    const a = std.testing.allocator;
+    const zero = try maintenanceBranch(a, .{ .major = 0, .minor = 8, .patch = 3 });
+    defer a.free(zero);
+    try std.testing.expectEqualStrings("line/0.8", zero);
+    const two = try maintenanceBranch(a, .{ .major = 2, .minor = 4, .patch = 1 });
+    defer a.free(two);
+    try std.testing.expectEqualStrings("line/2", two);
+}
 
 fn upstream(c: Context) !Upstream {
     const branch = (try git(c, &.{ "symbolic-ref", "--short", "-q", "HEAD" })).out;
@@ -302,13 +330,24 @@ fn alone(c: Context) !void {
 }
 
 /// Where a release goes, once the refusals that come before anything is made have passed: the
-/// remote's default branch, from a clean tree that is not behind it; and whether the remote
-/// has the branch yet.
+/// remote's default branch, or the maintenance branch of the line the manifest's version is on
+/// (`maintenanceBranch`), from a clean tree that is not behind it; and whether the remote has
+/// the branch yet.
 fn releasable(c: Context) !struct { Upstream, bool } {
-    const up = try upstream(c);
+    var up = try upstream(c);
     const default = try defaultBranch(c, up.remote);
-    if (!std.mem.eql(u8, up.merge, default))
-        try say.fail(c.io, "{s} would go to {s}, and a release goes only to {s}'s default branch, {s}: releases are one line, made from it", .{ up.branch, up.onto, up.remote, default["refs/heads/".len..] });
+    if (!std.mem.eql(u8, up.merge, default)) {
+        const manifest_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
+        const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
+        };
+        const version = changelog.parseVersion(parsed.version) orelse try say.fail(c.io, "build.zig.zon's .version \"{s}\" is not major.minor.patch", .{parsed.version});
+        const line = try maintenanceBranch(c.a, version);
+        if (!std.mem.eql(u8, up.merge, try c.a.print("refs/heads/{s}", .{line})))
+            try say.fail(c.io, "{s} would go to {s}, and a release goes only to {s}'s default branch, {s}, or to the maintenance line of the version it is on, {s}", .{ up.branch, up.onto, up.remote, default["refs/heads/".len..], line });
+        up.maintenance = true;
+    }
     if ((try must(c, &.{ "status", "--porcelain" })).len != 0) try say.fail(c.io, "the tree has changes: a release tags a commit as it is, so commit them or put them away first", .{});
     // The remote's tags are read from it (`ls-remote`), never fetched here: a refused release changes nothing.
     _ = try must(c, &.{ "fetch", "--quiet", "--no-tags", up.remote });
@@ -408,6 +447,7 @@ fn land(c: Context, options: Options, batch: []const Released) !Landing {
             return .nothing;
         }
         const version = nextVersion(current, change, history);
+        if (up.maintenance) try patchOnly(c, up, current, version);
         const tag = try tagName(c, version);
         if (tags.get(tag)) |sha| try say.fail(c.io, "{s} is on {s} already, at {s}: a tag never moves; build.zig.zon's .version is behind the releases", .{ tag, up.remote, sha[0..12] });
         if (try localTag(c, tag)) |sha| try say.fail(c.io, "{s} is tagged here already, at {s}: a tag never moves; build.zig.zon's .version is behind the releases", .{ tag, sha[0..12] });
@@ -903,7 +943,7 @@ fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.Semant
     defer client.deinit();
     const base = c.environ.get("GITHUB_API_URL") orelse "";
     var problem: github.Problem = .{};
-    const page = github.publish(.{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token }, repository, tag, notes, assets, &problem) catch |err| switch (err) {
+    const page = github.publish(.{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token }, repository, tag, notes, !up.maintenance, assets, &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try say.fail(c.io, "{s} is tagged and pushed, and its GitHub Release is not finished: {s}; bay release at {s} finishes it", .{ tag, problem.what, tag }),
     };

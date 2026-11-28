@@ -94,18 +94,18 @@ pub const Problem = struct { what: []const u8 = "" };
 
 /// The release for `tag` in `repository`, made with `notes` where GitHub holds
 /// none, and given each of `assets` it does not hold yet: a run that stopped
-/// part way is finished, never made twice. Returns the release's page.
-pub fn publish(api: Api, repository: []const u8, tag: []const u8, notes: []const u8, assets: []const Asset, problem: *Problem) Error![]const u8 {
+/// part way is finished, never made twice. A release that is not `latest` (a
+/// patch on an older line) leaves the repository's latest release as it is.
+/// Returns the release's page.
+pub fn publish(api: Api, repository: []const u8, tag: []const u8, notes: []const u8, latest: bool, assets: []const Asset, problem: *Problem) Error![]const u8 {
     const a = api.a;
     const at_tag = try a.print("{s}/repos/{s}/releases/tags/{s}", .{ api.base, repository, tag });
     const release: Release = found: {
         const held = try request(api, .GET, at_tag, null, "application/json", problem);
         if (held.status == .ok) break :found try parse(a, held.body, at_tag, problem);
         if (held.status != .not_found) return fail(a, problem, "{s} answered {d}: {s}", .{ at_tag, @backingInt(held.status), held.body });
-        var body: Io.Writer.Allocating = .init(a);
-        std.json.Stringify.value(.{ .tag_name = tag, .name = tag, .body = notes }, .{}, &body.writer) catch return error.OutOfMemory;
         const releases = try a.print("{s}/repos/{s}/releases", .{ api.base, repository });
-        const made = try request(api, .POST, releases, body.written(), "application/json", problem);
+        const made = try request(api, .POST, releases, try releaseBody(a, tag, notes, latest), "application/json", problem);
         if (made.status != .created) return fail(a, problem, "{s} answered {d}: {s}", .{ releases, @backingInt(made.status), made.body });
         break :found try parse(a, made.body, releases, problem);
     };
@@ -122,6 +122,21 @@ pub fn publish(api: Api, repository: []const u8, tag: []const u8, notes: []const
         if (sent.status != .created) return fail(a, problem, "uploading {s} answered {d}: {s}", .{ asset.name, @backingInt(sent.status), sent.body });
     }
     return release.html_url;
+}
+
+/// The new release GitHub is asked to make: its tag, named by it, with `notes`, and whether it
+/// becomes the repository's latest (GitHub makes a new release the latest unless told not to).
+fn releaseBody(a: std.mem.Allocator, tag: []const u8, notes: []const u8, latest: bool) Error![]const u8 {
+    var body: Io.Writer.Allocating = .init(a);
+    std.json.Stringify.value(.{ .tag_name = tag, .name = tag, .body = notes, .make_latest = if (latest) "true" else "false" }, .{}, &body.writer) catch return error.OutOfMemory;
+    return body.written();
+}
+
+test "a release on an older line asks GitHub to keep the latest release, and one on the default branch to be it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("{\"tag_name\":\"v0.8.1\",\"name\":\"v0.8.1\",\"body\":\"Fixed.\",\"make_latest\":\"false\"}", try releaseBody(arena.allocator(), "v0.8.1", "Fixed.", false));
+    try std.testing.expectEqualStrings("{\"tag_name\":\"v0.9.0\",\"name\":\"v0.9.0\",\"body\":\"New.\",\"make_latest\":\"true\"}", try releaseBody(arena.allocator(), "v0.9.0", "New.", true));
 }
 
 /// A name of letters, digits, `.`, `-` and `_`: one that needs no escaping in a

@@ -303,7 +303,7 @@ test "a release goes only to the remote's default branch, which a branch with no
     for ([_][]const []const u8{ &.{"--dry-run"}, &.{} }) |args| {
         const off = try w.releaseIn("lib", args);
         try std.testing.expect(refused(off));
-        try std.testing.expect(contains(off.stderr, "line-0.1 would go to origin/line-0.1, and a release goes only to origin's default branch, main"));
+        try std.testing.expect(contains(off.stderr, "line-0.1 would go to origin/line-0.1, and a release goes only to origin's default branch, main, or to the maintenance line of the version it is on, line/0.1"));
         try std.testing.expectEqualStrings(start, try w.head("lib"));
         try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/heads/line-0.1"));
         try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
@@ -332,6 +332,50 @@ test "a release goes only to the remote's default branch, which a branch with no
     try std.testing.expect(succeeded(again));
     try std.testing.expect(std.mem.find(u8, again.stderr, "as its upstream now") == null);
     try std.testing.expectEqualStrings(try w.head("lib"), try w.remoteAt("lib", "refs/tags/v0.1.2"));
+}
+
+test "a maintenance line releases its patches from its own branch, made from its last tag, and never a new line or onto main" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("lib", "0.1.0", "");
+    // The default branch moves on to a new line, 0.2.
+    try w.change("lib", "### Breaking\n\n- A new line.\n");
+    try std.testing.expect(succeeded(try w.releaseIn("lib", &.{})));
+    const main_at = try w.remoteAt("lib", "refs/heads/main");
+    // 0.1's line: its branch, made from its last tag.
+    try w.git("lib", &.{ "checkout", "--quiet", "-b", "line/0.1", "v0.1.0" });
+    try w.git("lib", &.{ "push", "--quiet", "--set-upstream", "origin", "line/0.1" });
+    const line_start = try w.head("lib");
+    // A change the line cannot take, a new line's, is refused there, its dry run too.
+    try w.change("lib", "### Breaking\n\n- Not a patch.\n");
+    for ([_][]const []const u8{ &.{"--dry-run"}, &.{} }) |args| {
+        const breaking = try w.releaseIn("lib", args);
+        try std.testing.expect(refused(breaking));
+        try std.testing.expect(contains(breaking.stderr, "line/0.1 is 0.1's maintenance line, which takes patch releases: [Unreleased] makes 0.2.0, a release of another line, made from origin's default branch, main"));
+        try std.testing.expectEqualStrings(line_start, try w.remoteAt("lib", "refs/heads/line/0.1"));
+    }
+    try w.git("lib", &.{ "reset", "--quiet", "--hard", line_start });
+    // A fix is the line's next patch: landed and tagged on the line's branch, main untouched.
+    try w.change("lib", "### Fixed\n\n- A fix on the old line.\n");
+    const dry = try w.releaseIn("lib", &.{"--dry-run"});
+    try std.testing.expect(succeeded(dry));
+    try std.testing.expect(contains(dry.stdout, "land it on origin/line/0.1"));
+    const released = try w.releaseIn("lib", &.{});
+    try std.testing.expect(succeeded(released));
+    const commit = try w.head("lib");
+    try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/heads/line/0.1"));
+    try std.testing.expectEqualStrings(commit, try w.out("lib", &.{ "rev-parse", "v0.1.1^{commit}" }));
+    try std.testing.expect((try w.remoteAt("lib", "refs/tags/v0.1.1")).len != 0);
+    try std.testing.expectEqualStrings(main_at, try w.remoteAt("lib", "refs/heads/main"));
+    // A branch named for a line its version is not on is no line of its.
+    try w.git("lib", &.{ "checkout", "--quiet", "-b", "line/0.3" });
+    try w.git("lib", &.{ "push", "--quiet", "--set-upstream", "origin", "line/0.3" });
+    try w.change("lib", "### Fixed\n\n- Another.\n");
+    const other = try w.releaseIn("lib", &.{});
+    try std.testing.expect(refused(other));
+    try std.testing.expect(contains(other.stderr, "line/0.3 would go to origin/line/0.3, and a release goes only to origin's default branch, main, or to the maintenance line of the version it is on, line/0.1"));
 }
 
 test "the version is the section's largest change, and a dry run changes nothing" {
@@ -722,6 +766,47 @@ test "a machine gates the release beside this one, and its red stops it" {
     try std.testing.expect(contains(red.stderr, "gate-broken.log)"));
     try std.testing.expectEqualStrings(start, try w.head("lib"));
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.2"));
+}
+
+test "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // a; b ships a at 0.1.0. a's default branch moves on to 0.2.0, which b does not take.
+    try w.package("a", "0.1.0", "");
+    try w.package("b", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("a")}) })));
+    try w.git("b", &.{ "add", "." });
+    try w.git("b", &.{ "commit", "--quiet", "-m", "Pin" });
+    try w.git("b", &.{ "push", "--quiet", "origin", "main" });
+    try familyPolicy(&w, "b", "family");
+    try w.change("a", "### Breaking\n\n- A new line.\n");
+    try std.testing.expect(succeeded(try w.releaseIn("a", &.{})));
+    const a_main = try w.remoteAt("a", "refs/heads/main");
+    // a's 0.1 line takes a fix on its branch, made from its last tag.
+    try w.git("a", &.{ "checkout", "--quiet", "-b", "line/0.1", "v0.1.0" });
+    try w.f.tmp.dir.createDirPath(w.f.io, "a/ci");
+    try w.f.write("a", "ci/preflight.json", "{\n  \"policy\": \"family\",\n  \"glint\": {}\n}\n");
+    try w.git("a", &.{ "add", "." });
+    try w.git("a", &.{ "commit", "--quiet", "-m", "Policy" });
+    try w.git("a", &.{ "push", "--quiet", "--set-upstream", "origin", "line/0.1" });
+    try w.change("a", "### Fixed\n\n- A fix on the old line.\n");
+    try w.git("a", &.{ "push", "--quiet" });
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"b\", \"a\" } }\n");
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    if (!succeeded(train)) std.debug.print("{s}\n", .{train.stderr});
+    try std.testing.expect(succeeded(train));
+    try std.testing.expect(contains(train.stdout, "1. a 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n"));
+    try std.testing.expect(contains(train.stdout, "landed on origin/line/0.1"));
+    // a's patch landed and tagged on its line's branch; its default branch is as it was.
+    try std.testing.expectEqualStrings(try w.head("a"), try w.remoteAt("a", "refs/heads/line/0.1"));
+    try std.testing.expectEqualStrings(try w.head("a"), try w.out("a", &.{ "rev-parse", "v0.1.1^{commit}" }));
+    try std.testing.expectEqualStrings(a_main, try w.remoteAt("a", "refs/heads/main"));
+    // b pins a at the patch, its own release on its default branch.
+    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), "?ref=v0.1.1#"));
+    try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/heads/main"));
+    try std.testing.expectEqualStrings(try w.head("b"), try w.out("b", &.{ "rev-parse", "v0.1.1^{commit}" }));
 }
 
 test "a workspace's train releases its members in order, each pinned at the release before it" {
@@ -1287,7 +1372,7 @@ test "a release on GitHub is published with its section as notes and the dist st
     try std.testing.expectEqualStrings("Bearer t", seen[0].authorization);
     try std.testing.expectEqual(std.http.Method.POST, seen[1].method);
     try std.testing.expectEqualStrings("/repos/o/p/releases", seen[1].target);
-    try std.testing.expectEqualStrings("{\"tag_name\":\"v1.1.0\",\"name\":\"v1.1.0\",\"body\":\"### Added\\n\\n- A step.\"}", seen[1].body);
+    try std.testing.expectEqualStrings("{\"tag_name\":\"v1.1.0\",\"name\":\"v1.1.0\",\"body\":\"### Added\\n\\n- A step.\",\"make_latest\":\"true\"}", seen[1].body);
     try std.testing.expectEqualStrings("/upload?name=p-program", seen[2].target);
     try std.testing.expectEqualStrings(program, seen[2].body);
     try std.testing.expectEqualStrings("/upload?name=SHA256SUMS", seen[3].target);

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- A maintenance line: a patch released on an older line while the default branch has moved past it. `bay release`, and a train's member, release from the branch of the line the manifest's version is on, `line/0.8` for 0.8.x below 1.0 and `line/2` for 2.x.y, made from the line's last tag: a change there that makes another release is refused, the version commit lands and is tagged on that branch, never the default one, its full run proves it on `release/vX.Y.Z` as any release's does, and its GitHub Release leaves the repository's latest as it is. A release went only to the default branch, so an older line could take no fix once a new one was under way there.
+
 ### Changed
 
 - `bay release` proves a release by the full run of the very head it tags. Where the package's `ci.yml` dispatches a full tier, the version commit is configured and built here (`bay fetch`, then its `check` step) and lands on the default branch as any change does. Its full run is then dispatched at that commit on `release/vX.Y.Z` and waited on, and only a green run tags it: an annotated tag on that commit whose `Proved-by:` names the run. The release commit used to wait on `release/vX.Y.Z` for its release tier before it reached main, and a package's local gate ran there too. A package with no full tier on GitHub is still gated here and on the machines in `machines.zon`, then landed and tagged.
