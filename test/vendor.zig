@@ -1,0 +1,249 @@
+//! bay end to end over where packages come from: a vendored project built with no cache
+//! and no network, every host's packages vendored, an archive under one top directory, lazy
+//! pins with no manifest never fetched to resolve, an upstream with no manifest known by its
+//! tags, and overrides by directory and by revision. Each test works in a directory of its
+//! own, as resolution.zig's do.
+const std = @import("std");
+const Io = std.Io;
+const options = @import("options");
+const fixture = @import("fixture.zig");
+const Fixture = fixture.Fixture;
+const succeeded = fixture.succeeded;
+const resolution_world = @import("resolution_world.zig");
+const shared = resolution_world.shared;
+const main_ab = resolution_world.main_ab;
+const diamond = resolution_world.diamond;
+const writeImage = resolution_world.writeImage;
+const imageWithoutLink = resolution_world.imageWithoutLink;
+const developedWithImage = resolution_world.developedWithImage;
+const overridden = resolution_world.overridden;
+
+test "a vendored package resolves and builds with its packages in no cache and no remote" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try diamond(&f);
+    // A development tool too: the development build reads the same zig-pkg.
+    try f.package("tl", "tl", "0.1.0", "", &.{}, "pub const tool = true;");
+    const pins = try std.mem.concat(f.a, u8, &.{ try f.pin("a", "a"), try f.pin("b", "b") });
+    try f.application("app", pins, &.{ "a", "b" }, main_ab);
+    const manifest = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 20));
+    const close = std.mem.findLast(u8, manifest, "}").?; // safe: the fixture's manifest ends in a brace
+    try f.write("app", "build.zig.zon", try f.a.print("{s}, .dev_dependencies = .{{ {s} }} }}\n", .{ std.mem.trimEnd(u8, manifest[0..close], " "), try f.pin("tl", "tl") }));
+    const build = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig", f.a, .limited(1 << 20));
+    try f.write("app", "build.zig", try f.a.print("{s}pub fn dev(b: *std.Build, tools: type) void {{\n    _ = tools;\n    _ = b.step(\"tool\", \"\");\n}}\n", .{build}));
+    try std.testing.expect(succeeded(try f.bay("app", &.{"vendor"})));
+    try f.tmp.dir.deleteTree(f.io, "app/.zig-cache");
+    // The cache keeps what Zig compiled, which is no package: each package vendored
+    // is taken out of it, extracted or archived.
+    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    var vendored = try f.tmp.dir.openDir(f.io, "app/zig-pkg", .{ .iterate = true });
+    defer vendored.close(f.io);
+    var count: usize = 0;
+    var entries = vendored.iterate();
+    while (try entries.next(f.io)) |entry| {
+        count += 1;
+        try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, entry.name }));
+        try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{entry.name}) }));
+    }
+    try std.testing.expect(count >= 3);
+    // No remote: the fixtures' URLs are files that are no longer there.
+    for ([_][]const u8{ "a", "b", "c1", "c2", "tl" }) |dir| try f.tmp.dir.deleteTree(f.io, dir);
+    const built = try f.bay("app", &.{ "build", "run" });
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "total 3") != null);
+    // The development build, with its tool, configures from zig-pkg alone.
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "dev", "-l" })));
+}
+
+test "a package archived under one top directory, with a package nested by path, is fetched as Zig builds it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    // As a forge serves a commit: the package's files under one directory, here `t-1.0`,
+    // with a package of its own inside taken by a relative path, as ghostty takes its pkg/.
+    try f.package("t-1.0/sub", "sub", "0.1.0", "", &.{}, "pub const n = 1;");
+    try f.package("t-1.0", "t", "1.0.0", ".sub = .{ .path = \"sub\" },", &.{"sub"}, "pub const version = \"1.0.0\"; pub const n = @import(\"sub\").n;");
+    var archive_file = try f.tmp.dir.createFile(f.io, "t.tar", .{});
+    var buffer: [4096]u8 = undefined;
+    var file_writer = archive_file.writer(f.io, &buffer);
+    var archive: std.tar.Writer = .{ .underlying_writer = &file_writer.interface };
+    try archive.setRoot("t-1.0");
+    for ([_][]const u8{ "build.zig", "build.zig.zon", "src/root.zig", "sub/build.zig", "sub/build.zig.zon", "sub/src/root.zig" }) |name| {
+        try archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ "t-1.0", name }), f.a, .limited(1 << 16)), .{});
+    }
+    try archive.finishPedantically();
+    try file_writer.interface.flush();
+    archive_file.close(f.io);
+    // The hash Zig gives the package is its files', the directory's as the archive's.
+    // Taken in the tests' cache, whose build runner is built already (a cache of its
+    // own builds it again, past the watchdog on a hosted runner); the package is then
+    // taken out of the cache, so bay fetches it.
+    const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "t-1.0" }) }, .environ_map = &f.env });
+    try std.testing.expect(succeeded(hashed));
+    const hash = std.mem.trim(u8, hashed.stdout, "\r\n");
+    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    const pin = try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" })), hash });
+    try f.application("app", pin, &.{"t"}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"t {s}\\n\", .{@import(\"t\").version}); }");
+    const built = try f.bay("app", &.{ "build", "run" });
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "t 1.0.0") != null);
+}
+
+test "a lazy pin with no manifest is not fetched to resolve, as it pins nothing to select" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    // Files with no build.zig.zon, as a machine image is (preflight pins Alpine's root
+    // file system lazily for its riscv64 machine): Zig names such a hash N-V-. Its archive
+    // is gone and so is Zig's copy, so a fetch fails; a build that never asks for it must
+    // not need it. Before, resolution fetched every pin it reached, so any host that could
+    // not unpack such an archive (Windows refuses its symlinks without the privilege)
+    // could build nothing that reached it.
+    try f.tmp.dir.createDirPath(f.io, "image/etc");
+    try f.write("image", "etc/os-release", "NAME=image\n");
+    const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "image" }) }, .environ_map = &f.env });
+    try std.testing.expect(succeeded(hashed));
+    const hash = std.mem.trim(u8, hashed.stdout, "\r\n");
+    try std.testing.expect(std.mem.startsWith(u8, hash, "N-V-"));
+    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    const pin = try f.a.print(".image = .{{ .url = \"{s}\", .hash = \"{s}\", .lazy = true }},", .{ try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "image.tar.gz" })), hash });
+    try f.application("app", pin, &.{}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"built without the image\\n\", .{}); }");
+    const built = try f.bay("app", &.{ "build", "run" });
+    if (!succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "built without the image") != null);
+}
+
+test "an upstream with no manifest is known by its key and tag: outdated compares its tags, licenses and tree name it, audit says what it cannot read" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    // Headers in a repository with no build.zig.zon, released by tag, as a C library is.
+    // Before, Zig's hash alone named it (`N-V-…`), and outdated said every package was at
+    // its newest release.
+    try f.tmp.dir.createDirPath(f.io, "headers/include");
+    try f.write("headers", "include/h.h", "#define H 1\n");
+    try f.write("headers", "LICENSE", "MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software\n");
+    for ([_][]const []const u8{ &.{ "git", "init", "--quiet", "--initial-branch=main" }, &.{ "git", "add", "." }, &.{ "git", "commit", "--quiet", "-m", "1.0.0" }, &.{ "git", "tag", "v1.0.0" } }) |argv|
+        try std.testing.expect(succeeded(try f.run("headers", argv)));
+    // Files whose URL names no tag: what bay cannot compare it names.
+    try f.tmp.dir.createDirPath(f.io, "blob");
+    try f.write("blob", "data.txt", "blob\n");
+    try f.application("app", try f.pin("blob", "blob"), &.{}, "pub fn main() void {}");
+    const url = try f.a.print("git+file://{s}{s}", .{ if (f.root[0] == '/') "" else "/", try std.mem.replaceOwned(u8, f.a, try std.fs.path.join(f.a, &.{ f.root, "headers" }), "\\", "/") });
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", "--name", "headers", try f.a.print("{s}#v1.0.0", .{url}) })));
+    // A release after it, and a pre-release, which is none.
+    for ([_][]const u8{ "v1.1.0", "v1.2.0-rc1" }) |tag| {
+        try f.write("headers", "include/h.h", try f.a.print("#define H \"{s}\"\n", .{tag}));
+        for ([_][]const []const u8{ &.{ "git", "commit", "--quiet", "-am", tag }, &.{ "git", "tag", tag } }) |argv|
+            try std.testing.expect(succeeded(try f.run("headers", argv)));
+    }
+    const outdated = try f.bay("app", &.{"outdated"});
+    try std.testing.expect(succeeded(outdated));
+    try std.testing.expect(std.mem.find(u8, outdated.stdout, "headers v1.0.0 -> v1.1.0 (an upstream with no manifest)") != null);
+    // A series retrofit applies over it, kept in patches/<key>: outdated counts it.
+    try f.tmp.dir.createDirPath(f.io, "app/patches/headers");
+    for ([_][]const u8{ "0001-a.patch", "0002-b.patch" }) |name| try f.write("app/patches/headers", name, "--- a/include/h.h\n+++ b/include/h.h\n");
+    try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"outdated"})).stdout, "headers v1.0.0 + 2 patches -> v1.1.0 (an upstream with no manifest; retrofit applies its patches to the new tag only if each still applies exactly)") != null);
+    try std.testing.expect(std.mem.find(u8, outdated.stderr, "not checked: blob (its URL names no tag)") != null);
+    try std.testing.expect(std.mem.find(u8, outdated.stderr, "every package is at its newest release") == null);
+    const licenses = try f.bay("app", &.{"licenses"});
+    try std.testing.expect(succeeded(licenses));
+    try std.testing.expect(std.mem.find(u8, licenses.stdout, "headers v1.0.0  MIT\n") != null);
+    try std.testing.expect(std.mem.find(u8, licenses.stdout, "blob  no license found\n") != null);
+    try std.testing.expect(std.mem.find(u8, licenses.stdout, "N-V-") == null);
+    const tree = try f.bay("app", &.{"tree"});
+    try std.testing.expect(succeeded(tree));
+    try std.testing.expect(std.mem.find(u8, tree.stdout, "  headers v1.0.0 N-V-") != null);
+    // Neither is on GitHub, whose advisories bay reads, and one has no version to match.
+    const audit = try f.bay("app", &.{"audit"});
+    try std.testing.expect(succeeded(audit));
+    try std.testing.expect(std.mem.find(u8, audit.stderr, "not read for headers") != null);
+    try std.testing.expect(std.mem.find(u8, audit.stderr, "no version to match advisories against: blob (its URL names no tag)") != null);
+}
+
+test "a dependency's lazy pin with no manifest is never fetched: the development build configures, fetches and vendors without it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    // A host whose builds never ask for the image must never unpack it; its pin fails
+    // every fetch, so one would show.
+    const image_hash = try imageWithoutLink(&f);
+    const t_hash = try developedWithImage(&f, image_hash);
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "dev", "-l" })));
+    try std.testing.expect(succeeded(try f.bay("app", &.{"fetch"})));
+    try std.testing.expect(succeeded(try f.bay("app", &.{"vendor"})));
+    // What the builds take is vendored, `t` among it; the image they never ask for is not.
+    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", t_hash }), .{});
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{}));
+}
+
+test "bay vendor --all-hosts vendors what a build on any host may ask for, or refuses by name a link this account may not make" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    // Where this account can make the image's link, Zig hashes it and every host's bundle
+    // holds it; where it cannot, nothing can unpack the image here, and its pin is one
+    // no fetch satisfies.
+    try writeImage(&f, "image.tar");
+    const probed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "image.tar" }) }, .environ_map = &f.env });
+    const links = succeeded(probed);
+    if (!links) try std.testing.expect(std.mem.find(u8, probed.stderr, "unable to create symlink from 'bin/sh' to 'busybox': PermissionDenied") != null);
+    const image_hash = if (links) std.mem.trim(u8, probed.stdout, "\r\n") else try imageWithoutLink(&f);
+    const t_hash = try developedWithImage(&f, image_hash);
+    // This host's packages: `t`, and not the image its builds never ask for.
+    const this_host = try f.bay("app", &.{"vendor"});
+    if (!succeeded(this_host)) std.debug.print("{s}\n", .{this_host.stderr});
+    try std.testing.expect(succeeded(this_host));
+    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", t_hash }), .{});
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{}));
+    const all_hosts = try f.bay("app", &.{ "vendor", "--all-hosts" });
+    if (links) {
+        if (!succeeded(all_hosts)) std.debug.print("{s}\n", .{all_hosts.stderr});
+        try std.testing.expect(succeeded(all_hosts));
+        try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{});
+    } else {
+        // Refused by the package's name and the link's, with the right it needs, and not
+        // buried under Zig's note for every link.
+        try std.testing.expect(!succeeded(all_hosts));
+        try std.testing.expect(std.mem.find(u8, all_hosts.stderr, "t, with every package below it, lazy ones included, holds a link this account may not make, from 'bin/sh' to 'busybox'") != null);
+        try std.testing.expect(std.mem.find(u8, all_hosts.stderr, "SeCreateSymbolicLinkPrivilege") != null);
+        try std.testing.expect(std.mem.find(u8, all_hosts.stderr, "unable to create symlink") == null);
+    }
+}
+
+test "an override with a directory builds the local checkout wherever the graph pins the package" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const manifest = try overridden(&f);
+    try f.package("local", "c", "0.1.1", "", &.{}, "pub const version = \"local\"; " ++ shared);
+    try f.write("app", "build.zig.zon", try f.a.print("{s}, .overrides = .{{ .c = .{{ .path = \"../local\" }} }} }}\n", .{manifest}));
+    const local = try f.bay("app", &.{ "build", "run" });
+    try std.testing.expect(succeeded(local));
+    try std.testing.expect(std.mem.find(u8, local.stderr, "a sees local, b sees local") != null);
+}
+
+test "an override with a revision builds it, below what the graph pins, because the package says so" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const manifest = try overridden(&f);
+    try f.write("app", "build.zig.zon", try f.a.print("{s}, .overrides = .{{ {s} }} }}\n", .{ manifest, try f.pin("c", "c1") }));
+    const older = try f.bay("app", &.{ "build", "run" });
+    try std.testing.expect(succeeded(older));
+    try std.testing.expect(std.mem.find(u8, older.stderr, "a sees 0.1.0, b sees 0.1.0") != null);
+}

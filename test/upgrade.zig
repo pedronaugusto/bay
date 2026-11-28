@@ -1,0 +1,212 @@
+//! bay end to end over pins that move: a repository Zig cannot fetch, fetched with git to
+//! the hash Zig gives it and again when Zig's copy is gone; a release line followed by update,
+//! a new line and a retracted version named; a re-pin making again what the development build
+//! makes; upgrade across lines; several URLs pinned and tidied once. Each test works in a
+//! directory of its own, as resolution.zig's do.
+const std = @import("std");
+const Io = std.Io;
+const fixture = @import("fixture.zig");
+const Fixture = fixture.Fixture;
+const refused = fixture.refused;
+const succeeded = fixture.succeeded;
+const resolution_world = @import("resolution_world.zig");
+const gitRepository = resolution_world.gitRepository;
+const releaseLib = resolution_world.releaseLib;
+const gitUrl = resolution_world.gitUrl;
+const tagRelease = resolution_world.tagRelease;
+const pair = resolution_world.pair;
+const manifestOf = resolution_world.manifestOf;
+
+test "a repository Zig cannot fetch is fetched with git, to the hash Zig gives its tree" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    const pinned = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 16));
+    try std.testing.expect(std.mem.find(u8, pinned, repository.expected) != null);
+    try std.testing.expect(std.mem.find(u8, pinned, "?ref=v0.1.0#") != null);
+    try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{ "build", "run" })).stderr, "lib 0.1.0") != null);
+}
+
+test "a repository's release line is followed by update, a new line and a retracted version are named" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    // A release on the line is taken by update, unless the newest release retracts it;
+    // a new line is not taken.
+    try releaseLib(&f, &.{ "0.1.1", "0.1.2", "0.2.0" }, "0.1.2");
+    try std.testing.expect(succeeded(try f.bay("app", &.{"update"})));
+    try std.testing.expect(std.mem.find(u8, try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 16)), "?ref=v0.1.1#") != null);
+    const outdated = try f.bay("app", &.{"outdated"});
+    try std.testing.expect(succeeded(outdated));
+    try std.testing.expect(std.mem.find(u8, outdated.stdout, "lib 0.1.1 -> 0.2.0 (tag v0.2.0, a new line)") != null);
+    // A version the newest release retracts is said to be, once a build uses it.
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#v0.1.2", .{repository.url}) })));
+    try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"outdated"})).stdout, "lib 0.1.2 is retracted by its release 0.2.0") != null);
+}
+
+test "a re-pin makes again what the development build makes from the pins, a tidy after an untidied write too, and --locked makes nothing" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    // The app developed with lib, its development build's `generate` writing a file from
+    // the pins, as preflight's writes the CI caller naming the preflight pinned.
+    try f.write("app", "gen.zig",
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !void {
+        \\    const pins = try std.Io.Dir.cwd().readFileAlloc(init.io, "build.zig.zon", init.arena.allocator(), .limited(1 << 16));
+        \\    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = "pins.txt", .data = pins });
+        \\}
+        \\
+    );
+    try f.write("app", "build.zig",
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    _ = b;
+        \\}
+        \\pub fn dev(b: *std.Build, tools: type) void {
+        \\    _ = tools;
+        \\    const package = b.dependency("app", .{}).builder;
+        \\    const exe = b.addExecutable(.{ .name = "gen", .root_module = b.createModule(.{ .root_source_file = package.path("gen.zig"), .target = b.graph.host }) });
+        \\    const run = b.addRunArtifact(exe);
+        \\    run.setCwd(package.path("."));
+        \\    run.has_side_effects = true;
+        \\    b.step("generate", "Make what follows from the pins").dependOn(&run.step);
+        \\}
+        \\
+    );
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "remove", "lib" })));
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", "--dev", try f.a.print("{s}#v0.1.0", .{repository.url}) })));
+    const generated = struct {
+        fn current(fx: *Fixture) !bool {
+            const pins = fx.tmp.dir.readFileAlloc(fx.io, "app/pins.txt", fx.a, .limited(1 << 16)) catch |err| switch (err) {
+                error.FileNotFound => return false,
+                else => return err,
+            };
+            return std.mem.eql(u8, pins, try fx.tmp.dir.readFileAlloc(fx.io, "app/build.zig.zon", fx.a, .limited(1 << 16)));
+        }
+    };
+    try std.testing.expect(try generated.current(&f));
+    // A release on the line, taken by update: the file follows the pin it moved.
+    try releaseLib(&f, &.{"0.1.1"}, null);
+    try std.testing.expect(succeeded(try f.bay("app", &.{"update"})));
+    try std.testing.expect(std.mem.find(u8, try f.tmp.dir.readFileAlloc(f.io, "app/pins.txt", f.a, .limited(1 << 16)), "?ref=v0.1.1#") != null);
+    try std.testing.expect(try generated.current(&f));
+    // Pinned with no tidy, the file waits; the tidy after makes it, though it moves no pin.
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", "--no-tidy", try f.a.print("{s}#v0.1.0", .{repository.url}) })));
+    try std.testing.expect(!try generated.current(&f));
+    try std.testing.expect(succeeded(try f.bay("app", &.{"tidy"})));
+    try std.testing.expect(try generated.current(&f));
+    // --locked writes nothing, the file made from the pins included.
+    try f.tmp.dir.deleteFile(f.io, "app/pins.txt");
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "--locked", "tidy" })));
+    try std.testing.expect(!try generated.current(&f));
+}
+
+test "upgrade takes the newest release that its newest release does not retract" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    _ = try gitRepository(&f);
+    // 0.3.0 retracts itself: across lines, upgrade stops at 0.2.0.
+    try releaseLib(&f, &.{ "0.1.1", "0.2.0", "0.3.0" }, "0.3.0");
+    try std.testing.expect(succeeded(try f.bay("app", &.{"upgrade"})));
+    try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), "?ref=v0.2.0#") != null);
+}
+
+test "a dependency pinned again stays in the list it is in" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    const tag = try f.a.print("{s}#v0.1.0", .{repository.url});
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "remove", "lib" })));
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", "--dev", tag })));
+    // Without --dev, lib is still only a dev dependency.
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", tag })));
+    const listed = try f.bay("app", &.{"list"});
+    try std.testing.expect(succeeded(listed));
+    try std.testing.expect(std.mem.startsWith(u8, listed.stdout, ".dependencies: none\n"));
+    try std.testing.expect(std.mem.find(u8, listed.stdout, ".dev_dependencies\n  lib  ") != null);
+}
+
+test "several urls are pinned, then tidied once" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try pair(&f);
+    const x = try gitUrl(&f, "x");
+    const y = try gitUrl(&f, "y");
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#v0.1.0", .{x}), try f.a.print("{s}#v0.1.0", .{y}) })));
+    // Moved one at a time, x leaves y behind on the line below it: two lines of x.
+    const old = try manifestOf(&f, "app");
+    const one = try f.bay("app", &.{ "add", try f.a.print("{s}#v0.2.0", .{x}) });
+    try std.testing.expect(refused(one));
+    try f.write("app", "build.zig.zon", old);
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#v0.2.0", .{x}), try f.a.print("{s}#v0.2.0", .{y}) })));
+    const pinned = try manifestOf(&f, "app");
+    try std.testing.expect(std.mem.count(u8, pinned, "?ref=v0.2.0#") == 2);
+}
+
+test "upgrade pins every git dependency at its newest release, across lines, together" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try pair(&f);
+    const x = try gitUrl(&f, "x");
+    const y = try gitUrl(&f, "y");
+    // x at the commit of its first release, y at its tag, both lazy.
+    const commit = std.mem.trim(u8, (try f.run("x", &.{ "git", "rev-parse", "v0.1.0^{commit}" })).stdout, "\r\n");
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#{s}", .{ x, commit }), "--lazy", try f.a.print("{s}#v0.1.0", .{y}) })));
+    // A repository with no release tag stays as it is, and is said to.
+    try tagRelease(&f, "bare", "bare", "0.1.0", "");
+    try std.testing.expect(succeeded(try f.run("bare", &.{ "git", "tag", "-d", "v0.1.0" })));
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", "--dev", try f.a.print("{s}#main", .{try gitUrl(&f, "bare")}) })));
+    const before = try manifestOf(&f, "app");
+    const upgraded = try f.bay("app", &.{"upgrade"});
+    try std.testing.expect(succeeded(upgraded));
+    try std.testing.expect(std.mem.find(u8, upgraded.stderr, "bare has no release tag") != null);
+    const pinned = try manifestOf(&f, "app");
+    try std.testing.expect(std.mem.count(u8, pinned, "?ref=v0.2.0#") == 2);
+    try std.testing.expect(std.mem.find(u8, pinned, "?ref=main#") != null);
+    try std.testing.expect(std.mem.find(u8, before, "?ref=v0.2.0#") == null);
+    const listed = try f.bay("app", &.{"list"});
+    try std.testing.expect(std.mem.find(u8, listed.stdout, "y (lazy)") != null);
+    try std.testing.expect(std.mem.find(u8, listed.stdout, "x (lazy)") != null);
+    // A name that is no dependency is refused.
+    try std.testing.expect(refused(try f.bay("app", &.{ "upgrade", "nothing" })));
+}
+
+test "a package fetched with git is fetched again when Zig's copy of it is gone" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    const hash = repository.expected;
+    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    // With the package gone from Zig's cache, a step fetches it with git again:
+    // bay resolves and fetches before Zig lists the steps.
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    try f.tmp.dir.deleteTree(f.io, "app/.zig-cache");
+    try f.tmp.dir.deleteTree(f.io, "app/zig-pkg");
+    try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"run"})).stderr, "lib 0.1.0") != null);
+    // Zig's copies gone and bay's own kept, as a CI that caches only .zig-cache has it:
+    // bay puts the package back where Zig looks.
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    try f.tmp.dir.deleteTree(f.io, "app/zig-pkg");
+    try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{ "build", "run" })).stderr, "lib 0.1.0") != null);
+}

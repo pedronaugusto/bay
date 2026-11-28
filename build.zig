@@ -33,63 +33,109 @@ fn dist(b: *std.Build) void {
     }
 }
 
-/// bay release end to end in two fixed halves, which the nightly tier runs as two jobs on each
-/// system (ci/workflow.json): a train's tests build every member's tree at each pin it moves,
-/// and one job held them all past its fifteen minutes. The halves were balanced once from each
-/// test's time on a Mac at rest (2026-11-28: 327 s each, each binary's share 90 to 120 s, which
-/// a job runs side by side), and are written here, not measured again: a test added to
-/// release.zig, train.zig or train_plan.zig joins a half here, which test/release_halves.zig
-/// holds every one of them to.
+/// The nightly tier's heavy leg in two fixed halves, which it runs as two jobs on each system
+/// (ci/workflow.json): bay release end to end, whose train tests build every member's tree at
+/// each pin they move, and the workspaces, installs and prebuilts, which the hosted test jobs left no room
+/// for (bay main's push run 46189216143, macOS Debug's watchdog at 7m28s). The halves were
+/// balanced once from each test's time on a Mac (2026-11-28, every binary side by side on four
+/// cores: 744 s each) and are written here, not measured again: a test added to release.zig,
+/// train.zig, train_plan.zig, workspace.zig, install.zig or prebuilt.zig joins a half here, which
+/// test/release_halves.zig holds every one of them to.
 /// A test root and the names of its tests a half runs, as Zig filters them.
 const Share = struct { root: []const u8, tests: []const []const u8 };
 
 const release_halves_list = [2][]const Share{
     &.{
         .{ .root = "test/release.zig", .tests = &.{
-            "a release stopped after its commit or its push is finished, and never tags a commit no gate passed",
-            "a dry run makes the release commit in a copy at its version and builds it, refusing one that does not build there",
-            "the version is the section's largest change, and a dry run changes nothing",
-            "a release on GitHub is published with its section as notes and the dist step's programs; one left without a token is finished at its tag",
-            "a release whose ci.yml runs a full tier lands its version commit, proves that head on GitHub and tags it; a red run leaves it landed, untagged, for its fix",
-            "two branches adding lines under one group rebase with no conflict, and release as one group",
-            "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
-            "a release's gate builds with the Zig the manifest names, never the shell's ZIG",
-            "the machine that releases runs the jobs any machine runs, whatever its environment says",
-            "a red gate tags nothing, pushes nothing, and puts the branch back",
-            "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once",
-        } },
-        .{ .root = "test/train.zig", .tests = &.{
-            "a train lands each version commit pinned at those before it, proves the heads on GitHub at once, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents waiting until its fix",
-            "a train builds a member pinned below a released member at the pins it writes, before anything moves",
-            "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch",
-        } },
-        .{ .root = "test/train_plan.zig", .tests = &.{
-            "a train's plan moves a member it releases in every tree it reaches, as the run does",
-            "a release's graph holds each package at a version under one hash, in the plan and the run",
-            "a train's plan is what its run tags: a first release the manifest's version, a later one its change's",
-        } },
-    },
-    &.{
-        .{ .root = "test/release.zig", .tests = &.{
             "bay pin moves a package onto a dependency's release: pushed with no tag alone, released with the entries before it",
             "a dry run's tidy resolves the package itself in its copy, with tidy's pins: a member pinned at an older release builds once",
             "a maintenance line releases its patches from its own branch, made from its last tag, and never a new line or onto main",
             "a release goes only to the remote's default branch, which a branch with no upstream takes as its upstream",
+            "a dry run makes the release commit in a copy at its version and builds it, refusing one that does not build there",
             "a machine gates the release beside this one, and its red stops it",
+            "the version is the section's largest change, and a dry run changes nothing",
             "a full run whose jobs GitHub gave no runner runs them again, three times at most, then refuses naming them; a run a person cancelled is refused at once",
-            "each refusal names its cause and leaves the branch, the tags and the remote as they were",
+            "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a workspace's train releases its members in order, each pinned at the release before it",
+            "a train lands each version commit pinned at those before it, proves the heads on GitHub at once, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents waiting until its fix",
+            "a train builds a member pinned below a released member at the pins it writes, before anything moves",
+        } },
+        .{ .root = "test/train_plan.zig", .tests = &.{
+            "a train's plan moves a member it releases in every tree it reaches, as the run does",
+            "a train's plan is what its run tags: a first release the manifest's version, a later one its change's",
+            "a train's plan refuses the pins its run refuses: a package no member, pinned at a commit",
+            "a train's dry run refuses a member not on its remote's default branch, as its run does",
+        } },
+        .{ .root = "test/install.zig", .tests = &.{
+            "an install replaces a program that is running, and names what still runs from the install before",
+            "commit pins of one package are ordered by its history: a fix's commit and a release diverge, a commit containing both is selected",
+            "a development build runs what it builds in the package's directory, wherever bay is run from",
+            "bay names its version, the one its manifest gives",
+        } },
+        .{ .root = "test/prebuilt.zig", .tests = &.{
+            "a build brings the prebuilts it takes: one not lazy before it runs, a lazy one only when its configuration asks for it",
+            "a prebuilt whose publisher signs with OpenPGP is pinned by the key file its package ships, and brought again by it",
+            "a prebuilt pin is brought by bay fetch, checked by its digest and its publisher's signature, and built from",
+        } },
+        .{ .root = "test/workspace.zig", .tests = &.{
+            "a workspace is one graph: its tidy settles in one pass, development pins included",
+            "a workspace's train: a dependent landed from a scratch checkout pins its dependency's new release",
+            "a member a build reaches by path is built from that path, with no fork Zig would refuse",
+            "with no Zig named and none on the PATH, a new package is made by the Zig bay was built with",
+            "a member reached by its directory and pinned by hash in one build is refused",
+        } },
+    },
+    &.{
+        .{ .root = "test/release.zig", .tests = &.{
+            "a release stopped after its commit or its push is finished, and never tags a commit no gate passed",
+            "a release on GitHub is published with its section as notes and the dist step's programs; one left without a token is finished at its tag",
+            "each refusal names its cause and leaves the branch, the tags and the remote as they were",
+            "a release whose ci.yml runs a full tier lands its version commit, proves that head on GitHub and tags it; a red run leaves it landed, untagged, for its fix",
+            "two branches adding lines under one group rebase with no conflict, and release as one group",
+            "the machine that releases runs the jobs any machine runs, whatever its environment says",
+            "a red gate tags nothing, pushes nothing, and puts the branch back",
+            "a release's gate builds with the Zig the manifest names, never the shell's ZIG",
+            "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once",
+        } },
+        .{ .root = "test/train.zig", .tests = &.{
             "a train run again builds only the release commits whose inputs changed since its plan built them, and forgets them once it releases everything",
+            "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch",
             "a train builds each member on the pins it moved it to, and one that does not build goes no further",
             "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold",
         } },
         .{ .root = "test/train_plan.zig", .tests = &.{
             "a train's plan pins a member with nothing to release at its release, in every member's tree, as the run does",
             "a train's dry run runs each closing re-pin's generate against the trees being released, and refuses with what it says",
-            "a train's plan refuses the pins its run refuses: a package no member, pinned at a commit",
-            "a train's dry run refuses a member not on its remote's default branch, as its run does",
+            "a release's graph holds each package at a version under one hash, in the plan and the run",
+        } },
+        .{ .root = "test/install.zig", .tests = &.{
+            "an install of a name recorded under another prefix is refused, naming that install, unless --force moves it",
+            "an install from a repository's URL builds its newest release, as add pins it",
+            "two commits that say one version are no longer two contents: the newer one is selected",
+            "a package a workspace does not list builds with its own pins, though the workspace's file is above it",
+            "an install builds what the package ships, whatever its development pins",
+            "a development build that fetches lazy packages while it configures builds the package under development where bay forked it",
+            "bay writes its manual: a command's page, or every page into a directory as man finds them",
+            "a Zig killed before it exits is named with its signal, so no build fails without a sentence",
+        } },
+        .{ .root = "test/prebuilt.zig", .tests = &.{
+            "bay update moves a prebuilt to another URL as bay add checks it; bay outdated and bay licenses say what they read of it",
+            "bay add pins a prebuilt as it is served once its publisher vouches for it, and writes nothing when it does not",
+        } },
+        .{ .root = "test/workspace.zig", .tests = &.{
+            "a member whose pins are behind builds from a copy with them rewritten, and only its own tidy writes it",
+            "a diamond on a package whose nested package keeps its version builds the selected one's",
+            "a workspace's members may each name packages whose lines coexist, and a package naming itself is refused",
+            "a path dependency with pins behind the selection is refused, as Zig would build them as written",
+            "a package that is a directory in one place and pinned in another is refused, and an override makes it one",
+            "a member reached by its directory with pins behind the selection is refused, and builds once tidied",
+            "a member checked out a second time is that member, and tidy there keeps its own pins",
+            "a diamond on a package with a package nested by path builds one of each",
+            "a coexisting line that needs its pins rewritten is refused",
+            "a dependency added where the graph is refused leaves the manifest as it was",
+            "a package naming a Zig older than bay builds with is refused in a sentence",
         } },
     },
 };
@@ -104,8 +150,8 @@ pub fn dev(b: *std.Build, tools: type) void {
     // tier runs in jobs of its own (ci/workflow.json): a train's tests build each member's
     // tree with Zig at every pin it moves, a build runner each at std's floor, which one
     // hosted ci job could not hold beside the rest (land/bay-tiers' ci run 46183799418).
-    const ci_tests = b.step("test-ci", "Run the tests the hosted test jobs run: the units, resolution, workspaces, installs and prebuilts end to end, and one release and one train");
-    const release_tests = b.step("test-release", "Run bay release end to end: one package's release, a train's run and its plan");
+    const ci_tests = b.step("test-ci", "Run the tests the hosted test jobs run: the units, resolution, vendoring and upgrades end to end, and one release");
+    const release_tests = b.step("test-release", "Run the nightly tier's heavy leg: bay release end to end (one package's release, a train's run and its plan), workspaces, installs and prebuilts");
     // In the two fixed halves the nightly tier runs as jobs of their own (test/release_halves.zig).
     const release_halves = [2]*std.Build.Step{ b.step("test-release-1", "Run the first half of test-release, a nightly job"), b.step("test-release-2", "Run the second half of test-release, a nightly job") };
     for (release_halves) |half| release_tests.dependOn(half);
@@ -198,20 +244,19 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     const host = b.graph.host.result;
     // Each a binary of its own, which a job runs beside the others: the tests build packages
     // with Zig, a build runner each, and run one after another inside their binary (the
-    // release tests were twelve minutes of one on a Mac, the resolution tests six). bay
-    // release's run in the two halves of `release_halves`, each binary compiled with the
-    // names its half takes, and one test of a package's release and one of a train's in
-    // `step` as well, the hosted test jobs' smoke of them. A run filtered by hand
-    // (`-Dtest-filter`) runs each binary's matches in the first half.
+    // release tests were twelve minutes of one on a Mac, the resolution tests six). The
+    // heavy leg's (bay release's, the workspaces', the installs', the prebuilts') run in the two halves of
+    // `release_halves`, each binary compiled with the names its half takes, and one test of a
+    // package's release in `step` as well, the hosted test jobs' smoke of it. A run filtered
+    // by hand (`-Dtest-filter`) runs each binary's matches in the first half.
     const Run = struct { root: []const u8, into: *std.Build.Step, filters: []const []const u8 };
     var runs: std.ArrayList(Run) = .empty;
-    for ([_][]const u8{ "test/resolution.zig", "test/workspace.zig", "test/install.zig", "test/prebuilt.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = step, .filters = filters }) catch @panic("OOM");
+    for ([_][]const u8{ "test/resolution.zig", "test/vendor.zig", "test/upgrade.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = step, .filters = filters }) catch @panic("OOM");
     if (filters.len != 0) {
-        for ([_][]const u8{ "test/release.zig", "test/train.zig", "test/train_plan.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = release_halves[0], .filters = filters }) catch @panic("OOM");
+        for ([_][]const u8{ "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/workspace.zig", "test/install.zig", "test/prebuilt.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = release_halves[0], .filters = filters }) catch @panic("OOM");
     } else {
         for (release_halves_list, release_halves) |half, into| for (half) |share| runs.append(b.allocator, .{ .root = share.root, .into = into, .filters = share.tests }) catch @panic("OOM");
         runs.append(b.allocator, .{ .root = "test/release.zig", .into = step, .filters = &.{"a release cuts the section, gates that commit, and pushes the branch and its tag at once"} }) catch @panic("OOM");
-        runs.append(b.allocator, .{ .root = "test/train.zig", .into = step, .filters = &.{"a workspace's train releases its members in order, each pinned at the release before it"} }) catch @panic("OOM");
     }
     for (runs.items) |run| {
         const compiled = b.addTest(.{ .root_module = b.createModule(.{
