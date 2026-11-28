@@ -32,11 +32,10 @@ pub const Cloak = union(enum) {
     path: []const u8,
 };
 
-/// The cloak bay pins, as it pins Zig: a commit until cloak releases one with `cms`, then
-/// its tag (bay's release refuses a pin that is not a tag).
+/// The cloak bay pins, as it pins Zig: a release tag.
 pub const pinned = .{
-    .url = "git+https://github.com/pedronaugusto/cloak#7ba3b839adbac5e6ad0e2db0ae5540b6be47a5f5",
-    .hash = "cloak-0.23.1-9onwcc4aWwQVFDKedS3qXp41Vwq0EeRPaUwNHgHcL2BE",
+    .url = "git+https://github.com/pedronaugusto/cloak?ref=v0.24.0#a0b34b03d526e9b7739894aff194b1af541abf57",
+    .hash = "cloak-0.24.0-9onwcVkDgADwDy1z5MhCNzwxv2W0AlBTKU8sT_evuCYs",
     .zig = "0.17.0",
 };
 
