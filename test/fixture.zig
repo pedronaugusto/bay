@@ -9,6 +9,58 @@ const options = @import("options");
 /// host: `%APPDATA%\bay` on Windows, `$XDG_CONFIG_HOME/bay` elsewhere.
 pub const config_dir = if (@import("builtin").os.tag == .windows) "appdata/bay" else "config/bay";
 
+/// The directories of Zig's global cache that hold what it compiled: its build tools, the
+/// `maker` above all, and the like. Its packages (`p`) stay the tests' own, and its scratch
+/// (`tmp`) with them, from which Zig renames into both.
+const compiled_dirs = [_][]const u8{ "h", "o", "z", "b" };
+
+/// Links each of the tests' global cache's `compiled_dirs` to the build's own. A cache of
+/// their own compiled Zig's `maker` from cold in each job, in whichever test ran Zig first
+/// (54 s on a Mac at rest, 80 to 115 s on the hosted runners). Zig renames what it compiles
+/// from the tests' scratch into the linked `o`, so the two caches must share a file system:
+/// where they do not (a hosted Windows runner's workspace and its profile are two drives),
+/// or the system refuses a link, the tests keep their own, as before, and say so once.
+/// A directory there already (an earlier run's) is kept.
+fn shareCompiled(a: std.mem.Allocator, packages: []const u8) !void {
+    const io = std.testing.io;
+    var own = try Io.Dir.cwd().createDirPathOpen(io, packages, .{});
+    defer own.close(io);
+    var global = try Io.Dir.cwd().createDirPathOpen(io, options.global_cache, .{});
+    defer global.close(io);
+    try own.createDirPath(io, "tmp");
+    try global.createDirPath(io, "tmp");
+    // A rename from the tests' scratch into the build's cache, as Zig's compile makes one.
+    var random: [8]u8 = undefined;
+    io.random(&random);
+    const probe = try std.fmt.allocPrint(a, "tmp/bay-test-probe-{x}", .{random});
+    try own.writeFile(io, .{ .sub_path = probe, .data = "" });
+    if (own.rename(probe, global, probe, io)) {
+        try global.deleteFile(io, probe);
+    } else |err| switch (err) {
+        error.CrossDevice => return apart(own, probe, "the tests' cache and the build's are on two file systems"),
+        else => return err,
+    }
+    const global_path = try global.realPathFileAlloc(io, ".", a);
+    for (compiled_dirs) |name| {
+        try global.createDirPath(io, name);
+        own.symLink(io, try std.fs.path.join(a, &.{ global_path, name }), name, .{ .is_directory = true }) catch |err| switch (err) {
+            // Linked by an earlier fixture, or a directory of an earlier run's.
+            error.PathAlreadyExists => {},
+            error.AccessDenied, error.PermissionDenied => return apart(own, null, "this system refused a link"),
+            else => return err,
+        };
+    }
+}
+
+/// Says once why the tests' Zig compiles its build tools anew, and leaves no probe behind.
+fn apart(own: Io.Dir, probe: ?[]const u8, why: []const u8) !void {
+    if (probe) |path| try own.deleteFile(std.testing.io, path);
+    if (said_apart) return;
+    said_apart = true;
+    std.debug.print("bay tests: {s}, so the tests' Zig compiles its build tools in a cache of their own, which takes longer\n", .{why});
+}
+var said_apart = false;
+
 pub const Fixture = struct {
     a: std.mem.Allocator,
     io: Io,
@@ -23,8 +75,11 @@ pub const Fixture = struct {
         const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
         var env = try std.testing.environ.createMap(a);
         try env.put("ZIG", options.zig);
-        // One cache for every run, apart from the person's: packages are kept by content, so tests share it safely.
-        try env.put("ZIG_GLOBAL_CACHE_DIR", try std.fs.path.join(a, &.{ try Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", a), ".zig-cache", "bay-test-packages" }));
+        // One cache for every run, apart from the person's: packages are kept by content, so
+        // tests share it safely. What Zig compiles there is the build's own cache's.
+        const packages = try std.fs.path.join(a, &.{ try Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", a), ".zig-cache", "bay-test-packages" });
+        try shareCompiled(a, packages);
+        try env.put("ZIG_GLOBAL_CACHE_DIR", packages);
         // And one for what Zig compiles: a fixture's package cloned, checked out to gate or
         // copied to a machine builds once, not once per directory, as do the build runners
         // fixtures share. Zig keys it by content and locks it, so runs share it safely.

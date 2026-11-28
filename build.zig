@@ -110,6 +110,8 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     const options = b.addOptions();
     options.addOptionPath("bay", exe.getEmittedBin());
     options.addOption([]const u8, "zig", b.graph.zig_exe);
+    // The build's own global cache, whose compiled directories the tests' Zig takes.
+    options.addOptionPathUntracked("global_cache", b.graph.path(.global_cache, "."));
     options.addOption([]const u8, "version", zon.version);
     // The release tests push over git's SSH transport through this stand-in for ssh.
     const ssh = b.addExecutable(.{ .name = "ssh", .root_module = b.createModule(.{ .root_source_file = package.path("test/ssh.zig"), .target = target, .optimize = optimize }) });

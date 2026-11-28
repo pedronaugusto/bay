@@ -48,11 +48,14 @@ const gate_program =
 
 /// The package's build: its gate, and a file made from its pins (`generate`), as
 /// preflight makes a caller naming the preflight a package pins; its development's `check`
-/// compiles `check.zig`.
+/// compiles `check.zig`. Its development finds the package by this script, not by the name
+/// its manifest gives: a build script that imports its manifest is compiled again, with its
+/// build runner, at every version and pin the manifest takes, and a train's members take
+/// several each (2.6 s a time on a Mac, several times that on a hosted ARM runner).
 const gate_build =
     \\const std = @import("std");
     \\pub fn dev(b: *std.Build, _: type) void {
-    \\    const p = b.dependency(@tagName(@import("build.zig.zon").name), .{}).builder;
+    \\    const p = b.dependencyFromBuildZig(@This(), .{}).builder;
     \\    const object = b.addObject(.{ .name = "check", .root_module = b.createModule(.{ .root_source_file = p.path("check.zig"), .target = b.graph.host }) });
     \\    b.step("check", "Compile the package").dependOn(&object.step);
     \\}
