@@ -33,20 +33,94 @@ fn dist(b: *std.Build) void {
     }
 }
 
+/// bay release end to end in two fixed halves, which the nightly tier runs as two jobs on each
+/// system (ci/workflow.json): a train's tests build every member's tree at each pin it moves,
+/// and one job held them all past its fifteen minutes. The halves were balanced once from each
+/// test's time on a Mac at rest (2026-11-28: 327 s each, each binary's share 90 to 120 s, which
+/// a job runs side by side), and are written here, not measured again: a test added to
+/// release.zig, train.zig or train_plan.zig joins a half here, which test/release_halves.zig
+/// holds every one of them to.
+/// A test root and the names of its tests a half runs, as Zig filters them.
+const Share = struct { root: []const u8, tests: []const []const u8 };
+
+const release_halves_list = [2][]const Share{
+    &.{
+        .{ .root = "test/release.zig", .tests = &.{
+            "a release stopped after its commit or its push is finished, and never tags a commit no gate passed",
+            "a dry run makes the release commit in a copy at its version and builds it, refusing one that does not build there",
+            "the version is the section's largest change, and a dry run changes nothing",
+            "a release on GitHub is published with its section as notes and the dist step's programs; one left without a token is finished at its tag",
+            "a release whose ci.yml runs a full tier lands its version commit, proves that head on GitHub and tags it; a red run leaves it landed, untagged, for its fix",
+            "two branches adding lines under one group rebase with no conflict, and release as one group",
+            "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
+            "a release's gate builds with the Zig the manifest names, never the shell's ZIG",
+            "the machine that releases runs the jobs any machine runs, whatever its environment says",
+            "a red gate tags nothing, pushes nothing, and puts the branch back",
+            "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once",
+        } },
+        .{ .root = "test/train.zig", .tests = &.{
+            "a train lands each version commit pinned at those before it, proves the heads on GitHub at once, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents waiting until its fix",
+            "a train builds a member pinned below a released member at the pins it writes, before anything moves",
+            "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch",
+        } },
+        .{ .root = "test/train_plan.zig", .tests = &.{
+            "a train's plan moves a member it releases in every tree it reaches, as the run does",
+            "a release's graph holds each package at a version under one hash, in the plan and the run",
+            "a train's plan is what its run tags: a first release the manifest's version, a later one its change's",
+        } },
+    },
+    &.{
+        .{ .root = "test/release.zig", .tests = &.{
+            "bay pin moves a package onto a dependency's release: pushed with no tag alone, released with the entries before it",
+            "a dry run's tidy resolves the package itself in its copy, with tidy's pins: a member pinned at an older release builds once",
+            "a maintenance line releases its patches from its own branch, made from its last tag, and never a new line or onto main",
+            "a release goes only to the remote's default branch, which a branch with no upstream takes as its upstream",
+            "a machine gates the release beside this one, and its red stops it",
+            "a full run whose jobs GitHub gave no runner runs them again, three times at most, then refuses naming them; a run a person cancelled is refused at once",
+            "each refusal names its cause and leaves the branch, the tags and the remote as they were",
+        } },
+        .{ .root = "test/train.zig", .tests = &.{
+            "a workspace's train releases its members in order, each pinned at the release before it",
+            "a train run again builds only the release commits whose inputs changed since its plan built them, and forgets them once it releases everything",
+            "a train builds each member on the pins it moved it to, and one that does not build goes no further",
+            "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold",
+        } },
+        .{ .root = "test/train_plan.zig", .tests = &.{
+            "a train's plan pins a member with nothing to release at its release, in every member's tree, as the run does",
+            "a train's dry run runs each closing re-pin's generate against the trees being released, and refuses with what it says",
+            "a train's plan refuses the pins its run refuses: a package no member, pinned at a commit",
+            "a train's dry run refuses a member not on its remote's default branch, as its run does",
+        } },
+    },
+};
+
 /// bay's development: its tests, on shakedown, under preflight's gate.
 pub fn dev(b: *std.Build, tools: type) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const package = b.dependency("bay", .{ .target = target, .optimize = optimize }).builder;
-    const step = b.step("test", "Run the tests");
+    const step = b.step("test", "Run the tests: test-ci's and test-release's");
+    // What the hosted test jobs run (`ci-test`), in every tier, and the heavy leg the nightly
+    // tier runs in jobs of its own (ci/workflow.json): a train's tests build each member's
+    // tree with Zig at every pin it moves, a build runner each at std's floor, which one
+    // hosted ci job could not hold beside the rest (land/bay-tiers' ci run 46183799418).
+    const ci_tests = b.step("test-ci", "Run the tests the hosted test jobs run: the units, resolution, workspaces, installs and prebuilts end to end, and one release and one train");
+    const release_tests = b.step("test-release", "Run bay release end to end: one package's release, a train's run and its plan");
+    // In the two fixed halves the nightly tier runs as jobs of their own (test/release_halves.zig).
+    const release_halves = [2]*std.Build.Step{ b.step("test-release-1", "Run the first half of test-release, a nightly job"), b.step("test-release-2", "Run the second half of test-release, a nightly job") };
+    for (release_halves) |half| release_tests.dependOn(half);
+    step.dependOn(ci_tests);
+    step.dependOn(release_tests);
     const check = b.step("check", "Compile the program and the tests without running them");
     const shakedown = b.dependency("shakedown", .{ .target = target, .optimize = optimize }).module("shakedown");
     const test_filter = b.option([]const u8, "test-filter", "Run only the tests whose names hold this");
     const filters: []const []const u8 = if (test_filter) |filter| &.{filter} else &.{};
-    tests(b, package, target, optimize, shakedown, filters, step, check);
+    tests(b, package, target, optimize, shakedown, filters, ci_tests, release_halves, check);
     // The release tier fuzzes the properties and runs the suite under ThreadSanitizer: a
     // workspace runs its members on threads of its own.
-    tools.preflight.addCi(b, package, .{ .tests = step, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(600), .reason = "an end-to-end test builds its fixtures' packages with Zig from cold, a build runner each; a train builds every member's release commit before it moves and again as it lands, which a hosted Windows or macOS runner takes past four minutes" } }, .hardened = .{ .fuzz_step = "test", .tsan_step = "test" } });
+    // The fuzz and ThreadSanitizer runs take the whole `test`, which gives test-release's runs
+    // preflight's runner too.
+    tools.preflight.addCi(b, package, .{ .tests = ci_tests, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(600), .reason = "an end-to-end test builds its fixtures' packages with Zig from cold, a build runner each; a train builds every member's release commit before it moves and again as it lands, which a hosted Windows or macOS runner takes past four minutes" } }, .hardened = .{ .fuzz_step = "test", .tsan_step = "test" } });
 }
 
 /// bay's root module from `package`'s sources, built in `b`, with aegis, airlock, ensign, and hold
@@ -83,7 +157,7 @@ fn released(comptime version: []const u8) []const u8 {
 /// The unit tests, their properties on `shakedown`, and bay end to end over real packages,
 /// run with the Zig that builds it, those named by `filters` alone when there are any. `step` runs
 /// them; `check` only compiles them, and the program.
-fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.lang.Optimize, shakedown: *std.Build.Module, filters: []const []const u8, step: *std.Build.Step, check: *std.Build.Step) void {
+fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.lang.Optimize, shakedown: *std.Build.Module, filters: []const []const u8, step: *std.Build.Step, release_halves: [2]*std.Build.Step, check: *std.Build.Step) void {
     // The tests' one way of linking a folder, tested on its own.
     const link = b.createModule(.{ .root_source_file = package.path("test/link.zig"), .target = target, .optimize = optimize });
     const link_test = b.addTest(.{ .root_module = link, .filters = filters });
@@ -124,22 +198,44 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     const host = b.graph.host.result;
     // Each a binary of its own, which a job runs beside the others: the tests build packages
     // with Zig, a build runner each, and run one after another inside their binary (the
-    // release tests were twelve minutes of one on a Mac, the resolution tests six).
-    for ([_][]const u8{ "test/resolution.zig", "test/workspace.zig", "test/install.zig", "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/prebuilt.zig" }) |root| {
-        const end_to_end = b.addTest(.{ .root_module = b.createModule(.{
-            .root_source_file = package.path(root),
+    // release tests were twelve minutes of one on a Mac, the resolution tests six). bay
+    // release's run in the two halves of `release_halves`, each binary compiled with the
+    // names its half takes, and one test of a package's release and one of a train's in
+    // `step` as well, the hosted test jobs' smoke of them. A run filtered by hand
+    // (`-Dtest-filter`) runs each binary's matches in the first half.
+    const Run = struct { root: []const u8, into: *std.Build.Step, filters: []const []const u8 };
+    var runs: std.ArrayList(Run) = .empty;
+    for ([_][]const u8{ "test/resolution.zig", "test/workspace.zig", "test/install.zig", "test/prebuilt.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = step, .filters = filters }) catch @panic("OOM");
+    if (filters.len != 0) {
+        for ([_][]const u8{ "test/release.zig", "test/train.zig", "test/train_plan.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = release_halves[0], .filters = filters }) catch @panic("OOM");
+    } else {
+        for (release_halves_list, release_halves) |half, into| for (half) |share| runs.append(b.allocator, .{ .root = share.root, .into = into, .filters = share.tests }) catch @panic("OOM");
+        runs.append(b.allocator, .{ .root = "test/release.zig", .into = step, .filters = &.{"a release cuts the section, gates that commit, and pushes the branch and its tag at once"} }) catch @panic("OOM");
+        runs.append(b.allocator, .{ .root = "test/train.zig", .into = step, .filters = &.{"a workspace's train releases its members in order, each pinned at the release before it"} }) catch @panic("OOM");
+    }
+    for (runs.items) |run| {
+        const compiled = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = package.path(run.root),
             .target = target,
             .optimize = optimize,
             .imports = &.{ .{ .name = "options", .module = options.createModule() }, .{ .name = "link", .module = link } },
-        }), .filters = filters });
-        check.dependOn(&end_to_end.step);
+        }), .filters = run.filters });
+        check.dependOn(&compiled.step);
         // End to end, bay runs the Zig that builds it, which runs on this host alone: a
         // build for another machine (the riscv64 kernel's leg) runs the unit tests there.
         if (target.result.cpu.arch != host.cpu.arch or target.result.os.tag != host.os.tag) continue;
         // The tests run bay, Zig and git on packages they write, none of which is an input
         // Zig tracks: a run is never taken from the cache.
-        const run_end_to_end = b.addRunArtifact(end_to_end);
+        const run_end_to_end = b.addRunArtifact(compiled);
         run_end_to_end.has_side_effects = true;
-        step.dependOn(&run_end_to_end.step);
+        run.into.dependOn(&run_end_to_end.step);
     }
+    // The halves hold every test of the three binaries, once (test/release_halves.zig).
+    const listed = b.addOptions();
+    var entries: std.ArrayList([]const u8) = .empty;
+    for (release_halves_list, 1..) |half, number| for (half) |share| for (share.tests) |name| entries.append(b.allocator, b.fmt("{d}\t{s}\t{s}", .{ number, share.root, name })) catch @panic("OOM");
+    listed.addOption([]const []const u8, "tests", entries.items);
+    const halves_test = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("test/release_halves.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "halves", .module = listed.createModule() }} }), .filters = filters });
+    check.dependOn(&halves_test.step);
+    step.dependOn(&b.addRunArtifact(halves_test).step);
 }

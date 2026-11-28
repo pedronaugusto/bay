@@ -5,5 +5,9 @@
     "windows": 2,
     "windows_arm": 2,
     "riscv64": 1
-  }
+  },
+  "jobs": [
+    {"name": "bay release end to end, first half", "step": "test-release-1", "os": ["macos-latest", "windows-latest", "ubuntu-latest"], "tiers": ["nightly"]},
+    {"name": "bay release end to end, second half", "step": "test-release-2", "os": ["macos-latest", "windows-latest", "ubuntu-latest"], "tiers": ["nightly"]}
+  ]
 }
