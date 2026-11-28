@@ -75,9 +75,13 @@ pub const Fixture = struct {
         const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
         var env = try std.testing.environ.createMap(a);
         try env.put("ZIG", options.zig);
-        // One cache for every run, apart from the person's: packages are kept by content, so
-        // tests share it safely. What Zig compiles there is the build's own cache's.
-        const packages = try std.fs.path.join(a, &.{ try Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", a), ".zig-cache", "bay-test-packages" });
+        // A cache of the fixture's own, apart from the person's and from every other test's:
+        // tests take packages out of it (a vendored build's, Zig's copy of a git package), and
+        // the test binaries run side by side, so a cache they shared lost a package one test
+        // had fetched to another that took the same content out (resolution's vendored build
+        // beside workspace's member pinned by hash). What Zig compiles there is the build's
+        // own cache's, which every fixture shares.
+        const packages = try std.fs.path.join(a, &.{ root, "zig-global" });
         try shareCompiled(a, packages);
         try env.put("ZIG_GLOBAL_CACHE_DIR", packages);
         // And one for what Zig compiles: a fixture's package cloned, checked out to gate or
