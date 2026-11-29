@@ -2275,10 +2275,16 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
             try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (try hostedOf(member, up) == null) try c.a.print(", gated {s},", .{gated.written()}) else "", up.onto });
         } else try say.out(c.io, "   then: nothing\n", .{});
     }
-    // The closing pass: a development pin left out of the order, on a member after it. Its
-    // tidy runs as the closing pass runs it, every member the train releases at its tree, so
-    // what its `generate` refuses with the new release (a config key a new preflight no longer
-    // knows) stops the plan, not the train after its releases are pushed.
+    try closingPlan(c, cars, versions, developed_with);
+    return 0;
+}
+
+/// The plan's closing pass: a development pin left out of the order, on a member after it. Its
+/// tidy runs as the closing pass runs it, every member the train releases at its tree, so what
+/// its `generate` refuses with the new release (a config key a new preflight no longer knows)
+/// stops the plan, not the train after its releases are pushed. `versions` are the releases the
+/// plan makes, `developed_with` each member's development pins once tidied.
+fn closingPlan(c: Context, cars: []const each.Car, versions: []const ?std.SemanticVersion, developed_with: []const []const manifest.Dependency) !void {
     const all_released = try c.a.alloc(bool, cars.len);
     for (all_released, versions) |*released, v| released.* = v != null;
     for (cars, developed_with) |car, dev| {
@@ -2299,7 +2305,6 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
             else => return err,
         };
     }
-    return 0;
 }
 
 fn pinned(dependencies: []const manifest.Dependency, name: []const u8) bool {
