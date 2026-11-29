@@ -1342,6 +1342,7 @@ test "remove finds a name in the list that holds it" {
 test {
     _ = @import("archive.zig");
     _ = @import("changelog.zig");
+    _ = @import("commit_pins.zig");
     _ = @import("dirs.zig");
     _ = @import("download.zig");
     _ = @import("lock.zig");

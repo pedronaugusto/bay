@@ -29,6 +29,7 @@ const machines = @import("machines.zig");
 const say = @import("say.zig");
 const workspace = @import("workspace.zig");
 const each = @import("each.zig");
+const commit_pins = @import("commit_pins.zig");
 const tidying = @import("tidy.zig");
 const select = @import("select.zig");
 const store = @import("store.zig");
@@ -994,7 +995,7 @@ test "a build's listing names a step by the first word of its line, never inside
 /// Every remote pin of the manifest is fixed as a release must be (`pinRule`): a Zig package at
 /// a version tag on its repository, an archive that is no package at its exact commit. A
 /// release pinned on a branch or any ref that moves builds from code nothing fixes, and its
-/// consumers would take it. Until the development tools in `commit_pins_until` are released, a
+/// consumers would take it. Until the development tools in `commit_pins.until` are released, a
 /// development pin may also be an exact commit (`devCommit`), named in the output; a runtime
 /// pin never. `before` names the members a train pins at their releases before this one: a
 /// train's plan reads the manifest before they move, and the run checks them once moved.
@@ -1143,20 +1144,12 @@ fn among(names: []const []const u8, name: []const u8) bool {
     return false;
 }
 
-/// The development tools whose releases end the allowance of development pins at a commit
-/// (one way to release, step 1): until both are out, a family package is developed against
-/// their unreleased heads.
-const commit_pins_until = [_]struct { name: []const u8, tag: []const u8 }{
-    .{ .name = "preflight", .tag = "v0.19.0" },
-    .{ .name = "shakedown", .tag = "v0.7.0" },
-};
-
-/// The tools of `commit_pins_until` this manifest pins whose release tag their repository does
+/// The tools of `commit_pins.until` this manifest pins whose release tag their repository does
 /// not advertise yet, each named with its release (`preflight 0.19.0`). A tool the manifest does
 /// not pin keeps nothing open for it: the allowance is for the pins these tools bring.
 fn unreleasedTools(c: Context, parsed: manifest.Manifest) ![]const []const u8 {
     var open: std.ArrayList([]const u8) = .empty;
-    for (commit_pins_until) |tool| {
+    for (commit_pins.until) |tool| {
         const url = for ([_][]const manifest.Dependency{ parsed.dev, parsed.normal }) |list| {
             const found = for (list) |dependency| switch (dependency.source) {
                 .path => {},
@@ -1165,8 +1158,9 @@ fn unreleasedTools(c: Context, parsed: manifest.Manifest) ![]const []const u8 {
             if (found) |u| break u;
         } else null;
         const repository = url orelse continue;
-        if (!isRelease(try advertised.tags(c.io, c.a, repository), tool.tag))
-            try open.append(c.a, try c.a.print("{s} {s}", .{ tool.name, tool.tag[1..] }));
+        const release = try c.a.print("{d}.{d}.{d}", .{ tool.release.major, tool.release.minor, tool.release.patch });
+        if (!isRelease(try advertised.tags(c.io, c.a, repository), try c.a.print("v{s}", .{release})))
+            try open.append(c.a, try c.a.print("{s} {s}", .{ tool.name, release }));
     }
     return open.items;
 }

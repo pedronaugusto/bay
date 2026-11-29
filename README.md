@@ -204,7 +204,10 @@ ships with and the members it is developed with (a linter or CI tool released in
 same workspace), and members with nothing between them at once (`--jobs <n>` at most;
 one per CPU by default). A development dependency that would close a ring, as a tool
 developed with a released copy of a package that ships it, is left out of the order:
-that member uses the release it pins. A member that fails skips the members that
+that member uses the release it pins. A development tool whose release ends the
+allowance of development pins at a commit goes after the members it is developed with,
+whatever order the workspace lists them in: its own development pins are releases, and
+theirs may stay at its unreleased head until it is out. A member that fails skips the members that
 depend on it, and the rest go on. `bay --workspace release` releases them in that order
 (below).
 

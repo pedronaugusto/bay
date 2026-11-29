@@ -11,6 +11,7 @@ const workspace = @import("workspace.zig");
 const say = @import("say.zig");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
+const commit_pins = @import("commit_pins.zig");
 
 const Member = struct {
     directory: []const u8,
@@ -140,15 +141,20 @@ fn order(io: Io, a: std.mem.Allocator, directories: []const []const u8) ![]Membe
 /// that would close one is a tool developing with its own released self or
 /// with a package that ships it (glint pins a released preflight, which ships
 /// glint): that member checks itself with the release it pins, so nothing in
-/// the train needs it to go first. Development edges are taken in member and
-/// manifest order, so the same workspace is always ordered the same way.
+/// the train needs it to go first. The development edges of a tool the train
+/// has still to release for the commit allowance (`commit_pins.pending`) are
+/// taken first: its own development pins have no allowance, so it goes after
+/// the members it develops with, which develop with its unreleased head at a
+/// commit. The rest are taken in member and manifest order, so the same
+/// workspace is always ordered the same way.
 fn needs(a: std.mem.Allocator, manifests: []const manifest.Manifest, directories: []const []const u8) ![]const []const usize {
     const lists = try a.alloc(std.ArrayList(usize), manifests.len);
     for (lists) |*list| list.* = .empty;
     for (manifests, directories, lists) |parsed, directory, *list| {
         try among(a, manifests, directories, parsed, directory, parsed.normal, list);
     }
-    for (manifests, directories, 0..) |parsed, directory, index| {
+    for ([_]bool{ true, false }) |tools| for (manifests, directories, 0..) |parsed, directory, index| {
+        if (commit_pins.pending(parsed.name, parsed.version) != tools) continue;
         var developed: std.ArrayList(usize) = .empty;
         try among(a, manifests, directories, parsed, directory, parsed.dev, &developed);
         for (developed.items) |target| {
@@ -156,7 +162,7 @@ fn needs(a: std.mem.Allocator, manifests: []const manifest.Manifest, directories
             if (try reaches(a, lists, target, index)) continue;
             try lists[index].append(a, target);
         }
-    }
+    };
     const result = try a.alloc([]const usize, manifests.len);
     for (result, lists) |*slot, *list| slot.* = try list.toOwnedSlice(a);
     return result;
@@ -324,6 +330,35 @@ test "members are ordered by what they ship with, and a ring is found" {
     try std.testing.expectEqual(null, try ring(a, &members));
     members[0].needs = &.{2};
     try std.testing.expect(try ring(a, &members) != null);
+}
+
+test "a development tool whose release ends the commit allowance goes after the members it develops with, whatever the members' order" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // shakedown 0.6.0, before its v0.7.0 that ends the allowance, develops with airlock and
+    // preflight, which develop with it; listed last, its edges still win the ring.
+    const texts = [_][:0]const u8{
+        \\.{ .name = .airlock, .version = "0.7.0", .fingerprint = 0x1, .paths = .{""},
+        \\  .dev_dependencies = .{ .shakedown = .{ .path = "../shakedown" } } }
+        ,
+        \\.{ .name = .preflight, .version = "0.19.0", .fingerprint = 0x2, .paths = .{""},
+        \\  .dev_dependencies = .{ .shakedown = .{ .path = "../shakedown" } } }
+        ,
+        \\.{ .name = .shakedown, .version = "0.6.0", .fingerprint = 0x3, .paths = .{""},
+        \\  .dev_dependencies = .{ .airlock = .{ .path = "../airlock" }, .preflight = .{ .path = "../preflight" } } }
+        ,
+    };
+    var manifests: [texts.len]manifest.Manifest = undefined;
+    for (&manifests, texts) |*m, text| m.* = try manifest.parse(a, text);
+    var directories: [texts.len][]const u8 = undefined;
+    for (&directories, [_][]const u8{ "airlock", "preflight", "shakedown" }) |*d, name| d.* = try std.fs.path.resolveAlloc(a, &.{ "w", name });
+    const all = try needs(a, &manifests, &directories);
+    // airlock and preflight develop with the unreleased shakedown at a commit, which the allowance takes.
+    try std.testing.expectEqualSlices(usize, &.{}, all[0]);
+    try std.testing.expectEqualSlices(usize, &.{}, all[1]);
+    // shakedown's own development pins have no allowance: it goes after both, which the train pins at their releases.
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1 }, all[2]);
 }
 
 test "a member waits for the tools it is developed with, unless that closes a ring" {
