@@ -28,7 +28,8 @@ moves old pins past them.
   last took, so a version names one content only at a release. A pin is a release when its `?ref=` is the tag of its
   manifest's version (or it names no commit, as an archive). When any pin of a package is a commit pin, bay selects
   the pinned commit that every other pinned commit (a release counting as its tag's commit) is an ancestor of. Commits
-  that diverge are refused, never one picked. History is kept under bay's data directory as commit objects only
+  that diverge are refused, never one picked. The releases pinned beside a commit keep their lines: each is held to
+  the highest of them, so one commit pin cannot carry two lines of releases past the line check. History is kept under bay's data directory as commit objects only
   (`--filter=tree:0`), each fetched once from its pin's repository; a graph of releases fetches nothing.
 - **Releases pin releases.** `bay release` refuses a pin at no release, because a consumer building with plain
   `zig build` never runs this selection and takes each manifest's pins as written.

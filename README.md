@@ -121,7 +121,10 @@ bare commit, a tag of another version), bay orders the package's pinned commits 
 history, as Go orders pseudo-versions by their commits: it selects the commit that every
 other pinned commit is an ancestor of, a release counting as the commit its tag names.
 So a release and a commit that descends from its tag select the commit, and commits on
-one line select the newest, whatever versions their manifests say. Commits that diverge,
+one line select the newest, whatever versions their manifests say. The releases pinned
+beside a commit still name their lines: each is held to the highest of them, as without
+one, so a pin of `v0.4.0` beside pins of `v0.5.0` and a commit is refused as a different
+line, though the commit selected contains both. Commits that diverge,
 none containing the others, are refused, each named with who pins it: pin a commit that
 contains them all. To order them bay keeps each such package's history in its data
 directory (`history/<name>-<fingerprint>.git`): commit objects alone, no trees or files,

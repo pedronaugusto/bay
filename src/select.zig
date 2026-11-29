@@ -194,7 +194,7 @@ pub fn select(a: Allocator, loader: anytype, roots: []const Pin, mains: []const 
         try graph.selected.put(a, selection, chosen);
         for (chosen.pins) |next| if (!next.dev) try queue.append(a, next);
     }
-    graph.problem = try compatible(graph) orelse try acyclic(a, graph);
+    graph.problem = try compatible(a, graph, roots) orelse try acyclic(a, graph);
     return graph;
 }
 
@@ -279,17 +279,31 @@ pub fn sameLine(x: Version, y: Version) bool {
     return x.major != 0 or x.minor == y.minor;
 }
 
-fn compatible(graph: Graph) Allocator.Error!?Problem {
-    for ([_][]const Revision{ graph.mains.values(), graph.selected.values() }) |revisions| for (revisions) |revision| {
-        for (revision.pins) |pin| {
-            const wanted = graph.read.get(pin.place.key()) orelse continue;
-            const selection = graph.keys.get(pin.place.key()).?; // safe: every place read has its key
-            if (graph.mains.contains(selection)) continue;
-            // The commit selected contains every one pinned: what its manifest says is no line.
-            if (graph.by_history.contains(selection)) continue;
-            const selected = graph.selected.get(selection).?; // safe: a non-main key is selected
-            if (!sameLine(selected.version, wanted.version)) return .{ .incompatible = .{ .name = selected.identity.name, .selected = selected.version, .wanted = wanted.version, .by = revision.identity.name } };
-        }
+/// Refuses a pin on another line than the selection's. A selection by history is a commit
+/// whose manifest says no line, since it contains every commit pinned; the releases pinned
+/// beside it, the roots' among them, still say theirs, and each is held to the highest of
+/// them, which the commit contains.
+fn compatible(a: Allocator, graph: Graph, roots: []const Pin) Allocator.Error!?Problem {
+    const pinners = [_][]const Revision{ graph.mains.values(), graph.selected.values() };
+    var tops: std.array_hash_map.String(Version) = .empty;
+    var pins: std.ArrayList(Pin) = .empty;
+    try pins.appendSlice(a, roots);
+    for (pinners) |revisions| for (revisions) |revision| try pins.appendSlice(a, revision.pins);
+    for (pins.items) |pin| {
+        const wanted = graph.read.get(pin.place.key()) orelse continue;
+        if (!wanted.release) continue;
+        const selection = graph.keys.get(pin.place.key()).?; // safe: every place read has its key
+        if (!graph.by_history.contains(selection)) continue;
+        const top = try tops.getOrPut(a, selection);
+        if (!top.found_existing or wanted.version.order(top.value_ptr.*) == .gt) top.value_ptr.* = wanted.version;
+    }
+    for (pinners) |revisions| for (revisions) |revision| for (revision.pins) |pin| {
+        const wanted = graph.read.get(pin.place.key()) orelse continue;
+        const selection = graph.keys.get(pin.place.key()).?; // safe: every place read has its key
+        if (graph.mains.contains(selection)) continue;
+        const selected = graph.selected.get(selection).?; // safe: a non-main key is selected
+        const line = if (graph.by_history.contains(selection)) (if (wanted.release) tops.get(selection).? else continue) else selected.version; // safe: a release pinned by history set its top above
+        if (!sameLine(line, wanted.version)) return .{ .incompatible = .{ .name = selected.identity.name, .selected = line, .wanted = wanted.version, .by = revision.identity.name } };
     };
     return null;
 }
@@ -617,6 +631,28 @@ test "a release and a commit that descends from its tag select the commit, acros
     try std.testing.expectEqual(null, graph.problem);
     try std.testing.expectEqualStrings("s", graph.resolve(hashed("t")).?.place.key());
     try std.testing.expectEqualStrings("s", graph.resolve(hashed("x")).?.place.key());
+}
+
+test "releases on two lines are refused beside a commit pin: history selects the commit, never the lines" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // v0.4.0 tags t4 and v0.5.0 tags t5, which descends from it; f, older, is pinned at its commit.
+    const f = at("c", "0.2.4", "f", "f", false, &.{});
+    const t4 = at("c", "0.4.0", "t4", "t4", true, &.{});
+    const t5 = at("c", "0.5.0", "t5", "t5", true, &.{});
+    const old = rev("old", 1, "1.0.0", "old", &.{pinTo("c", "t4")});
+    const tool = rev("tool", 2, "1.0.0", "tool", &.{pinTo("c", "f")});
+    const history = [_]Table.Parents{ .{ "t4", &.{"f"} }, .{ "t5", &.{"t4"} } };
+    var table: Table = .{ .revisions = &.{ f, t4, t5, old, tool }, .parents = &history };
+    const graph = try select(a, &table, &.{ pinTo("old", "old"), pinTo("tool", "tool"), pinTo("c", "t5") }, &.{}, .{});
+    // t5 contains every commit pinned, but old asks for the 0.4 line and the root for the 0.5 line.
+    try std.testing.expect(graph.problem.? == .incompatible);
+    try std.testing.expectEqualStrings("c", graph.problem.?.incompatible.name);
+    // Without old, the releases are on one line and the commit pin beside them is history's.
+    const one_line = try select(a, &table, &.{ pinTo("tool", "tool"), pinTo("c", "t5") }, &.{}, .{});
+    try std.testing.expectEqual(null, one_line.problem);
+    try std.testing.expectEqualStrings("t5", one_line.resolve(hashed("f")).?.place.key());
 }
 
 test "a release and a commit that does not descend from its tag are refused" {
