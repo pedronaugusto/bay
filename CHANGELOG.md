@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-30
+
 ### Added
 
 - A maintenance line: a patch released on an older line while the default branch has moved past it. `bay release`, and a train's member, release from the branch of the line the manifest's version is on, `line/0.8` for 0.8.x below 1.0 and `line/2` for 2.x.y, made from the line's last tag: a change there that makes another release is refused, the version commit lands and is tagged on that branch, never the default one, its full run proves it on `release/vX.Y.Z` as any release's does, and its GitHub Release leaves the repository's latest as it is. A release went only to the default branch, so an older line could take no fix once a new one was under way there.
@@ -37,7 +39,6 @@
 - `bay install` refuses a name recorded under another prefix, naming that install, unless `--force` moves it, before anything is built. It moved the record and deleted the other prefix's files without a word: bay's own install, `~/.local/bin/bay`, went when a scratch install under another prefix took the name. `--name` records the second beside it.
 - `bay tidy --dry-run`, and so a train's dry run, configures the builds with the pins tidy would write, in a copy of the package under its cache, and refuses a build that does not configure, with what Zig said. It configured the package's own manifest with forks made for the tidied pins, which did not configure wherever tidy moved one (a workspace member's tree the root of the module pinned and of the one tidy pins: wave1's aperture, and 37 such notes across the waves), and said so in a note, which also hid a build that stops as it configures (glint's, on a panic in preflight's build helper) where the run then stopped. `bay tidy` says what Zig said where a build does not configure with the pins written.
 - `bay --workspace release` gates each member on what its release publishes, as its hosted gate builds it: the members the train has released are at their tags, their trees, and every other member builds at the member's pins, its tidy, its build and its gate alike, where every member built from its tree. A member developed with one the train releases after it (a ring: gantry developed with preflight, which ships gantry) was gated on that member's tree, and its hosted gate on the pin: preflight 72a0988's files passed here and were read by preflight a4c8d3c there. A development pin on a member built at its pin, at a commit no branch or tag of that member's origin holds, is refused, the run's dry run too: the hosted gate could not fetch it.
-
 - `bay --workspace release --dry-run` shows the version the run tags: a member's first release (nothing released in CHANGELOG.md, no tag of its version here or on the remote) is the version its manifest names, where the plan showed the next one, and so did the pins of the members after it. One rule decides a release's version, and the plan and the run both follow it.
 - `bay --workspace release --dry-run` refuses a member's pins the run refuses, a package that is no member pinned at a commit or a branch, or by a hash its URL does not hold, naming the member, where the plan showed it clean and the run then refused it at once. The pins the train moves to its own releases before that member are checked by the run once moved, as before.
 - `bay release` and a train, its dry run too, refuse a release whose graph, as Zig fetches it with no fork, holds one package (its name and fingerprint) at one version under two hashes, naming each hash and what pins it. Zig refuses such a graph ("contradictory hash", Zig master since 0.18.0-dev), and so would any build of the release with Zig alone; bay's forks joined them only in bay's own builds (glint 0.7.5 and ensign 0.3.1 in ladar's Zig master job).
@@ -368,7 +369,8 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/pedronaugusto/bay/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/pedronaugusto/bay/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/pedronaugusto/bay/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/pedronaugusto/bay/compare/v0.2.0...v0.2.1
