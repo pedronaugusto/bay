@@ -16,6 +16,7 @@
 - A train's plan builds each release commit's copy in the member's own Zig cache, where every copy compiled from a cold cache of its own, which it then deleted, and the landing after it compiled the same again. A copy built before at the same inputs (its tree, the trees of the workspace members it builds with, the members built at their pins, its Zig and bay) is not built again: a train run again once a member is fixed builds only the copies whose inputs changed, where every member's was built again. What was built is kept under the workspace's `.zig-cache/bay/train-proven` and forgotten once a train releases every member.
 - `bay audit releases` accepts a tag whose `Proved-by:` run is green on that commit at `release/vX.Y.Z`, and still reads the `Gated-by:` tags of earlier releases.
 - A NuGet pin's signature is checked by `cloak-nuget-check` built from cloak's v0.24.0 tag, where bay pinned a cloak commit from before that release.
+- Pins ensign 0.4.1, airlock 0.8.0, hold 0.2.1 and warp 0.5.1.
 
 ### Fixed
 
