@@ -341,6 +341,62 @@ fn acyclic(a: Allocator, graph: Graph) Allocator.Error!?Problem {
     return null;
 }
 
+/// A package a batch releases before the one selected for, at the version commit it has not
+/// made yet: `revision` as that commit will hold it (its place, version and pins; `commit.id`
+/// a name for the commit no pin can spell), to be made on `head`, the commit its checkout is at.
+/// The version commit contains every commit `head` contains, and no commit contains it. One
+/// made already (a release under way) names `head` itself.
+pub const Unmade = struct { revision: Revision, head: Commit };
+
+/// `Loader` with the packages of `unmade` read at their version commits: a place of one is its
+/// revision, and a package's commits are ordered with its version commit among them as git will
+/// order it once made, on its head: the newest of all, and every commit its head contains
+/// beneath it. So a pin elsewhere on a commit its head does not contain diverges from the
+/// release, as the release's run on GitHub finds once the commit is made.
+pub fn Batched(comptime Loader: type) type {
+    return struct {
+        inner: Loader,
+        a: Allocator,
+        unmade: []const Unmade,
+
+        const Self = @This();
+
+        pub fn load(self: *Self, place: Place) !Revision {
+            for (self.unmade) |one| if (std.mem.eql(u8, one.revision.place.key(), place.key())) return one.revision;
+            return self.inner.load(place);
+        }
+
+        pub fn heads(self: *Self, identity: Identity, commits: []const Commit) ![]const []const u8 {
+            const one = for (self.unmade) |each| {
+                if (each.revision.identity.fingerprint == identity.fingerprint and std.mem.eql(u8, each.revision.identity.name, identity.name)) break each;
+            } else return self.inner.heads(identity, commits);
+            const version = one.revision.commit.?.id; // safe: an unmade revision names its version commit
+            // Made already, at its head (a release under way): ordered as any commit is.
+            if (std.mem.eql(u8, version, one.head.id)) return self.inner.heads(identity, commits);
+            var made: std.ArrayList(Commit) = .empty;
+            var asked = false;
+            var held = false;
+            for (commits) |commit| {
+                if (std.mem.eql(u8, commit.id, version)) {
+                    asked = true;
+                    continue;
+                }
+                if (std.mem.eql(u8, commit.id, one.head.id)) held = true;
+                try made.append(self.a, commit);
+            }
+            if (!asked) return self.inner.heads(identity, commits);
+            // The version commit, and what no other commit contains once its head stands for
+            // what it contains: the head itself is beneath it.
+            if (!held) try made.append(self.a, one.head);
+            const found = try self.inner.heads(identity, made.items);
+            var out: std.ArrayList([]const u8) = .empty;
+            try out.append(self.a, version);
+            for (found) |id| if (!std.mem.eql(u8, id, one.head.id)) try out.append(self.a, id);
+            return out.items;
+        }
+    };
+}
+
 // Tests: a table of revisions by place key stands for the network.
 
 const Table = struct {
@@ -689,4 +745,61 @@ test "a commit pin beside a pin of no commit is refused: history cannot place an
     var table: Table = .{ .revisions = &.{ k, archive } };
     const graph = try select(arena.allocator(), &table, &.{ pinTo("c", "k"), pinTo("c", "archive") }, &.{}, .{});
     try std.testing.expectEqualStrings("archive", graph.problem.?.unordered.other.place.key());
+}
+
+test "a batch's unmade version commit diverges from a dev tool's pin on a commit its head does not contain" {
+    // Today's shape: gantry develops with preflight 0.19.0, a release that pins glint at 348f,
+    // a commit of glint's old line; the batch releases glint 0.9.0, its version commit made on
+    // f77f, which does not contain 348f. Built from glint's tree, nothing showed it; its run on
+    // GitHub fetches both and finds no newest.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old_line = at("glint", "0.8.0", "g348", "348f", false, &.{});
+    const preflight = rev("preflight", 3, "0.19.0", "pf", &.{pinTo("glint", "g348")});
+    const release = at("glint", "0.9.0", "unmade-glint", "unmade-glint-0.9.0", true, &.{});
+    const unmade = [_]Unmade{.{ .revision = release, .head = .{ .repository = "/ws/glint", .id = "f77f" } }};
+    const history = [_]Table.Parents{ .{ "f77f", &.{"base"} }, .{ "348f", &.{"base"} } };
+    var table: Table = .{ .revisions = &.{ old_line, preflight }, .parents = &history };
+    var batched: Batched(*Table) = .{ .inner = &table, .a = a, .unmade = &unmade };
+    const roots = [_]Pin{ pinTo("glint", "unmade-glint"), .{ .key = "preflight", .dev = true, .place = hashed("pf") } };
+    const graph = try select(a, &batched, &roots, &.{}, .{});
+    const diverged = graph.problem.?.diverged;
+    try std.testing.expectEqualStrings("glint", diverged.name);
+    try std.testing.expectEqual(2, diverged.heads.len);
+    var keys: [2][]const u8 = .{ diverged.heads[0].place.key(), diverged.heads[1].place.key() };
+    std.mem.sort([]const u8, &keys, {}, struct {
+        fn less(_: void, l: []const u8, r: []const u8) bool {
+            return std.mem.order(u8, l, r) == .lt;
+        }
+    }.less);
+    try std.testing.expectEqualStrings("g348", keys[0]);
+    try std.testing.expectEqualStrings("unmade-glint", keys[1]);
+}
+
+test "a batch's unmade version commit is the newest over a pin its head contains, or its head itself" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const release = at("glint", "0.9.0", "unmade-glint", "unmade-glint-0.9.0", true, &.{});
+    const unmade = [_]Unmade{.{ .revision = release, .head = .{ .repository = "/ws/glint", .id = "f77f" } }};
+    const history = [_]Table.Parents{ .{ "f77f", &.{"base"} }, .{ "later", &.{"f77f"} } };
+    // A pin on an ancestor of the head, and on the head itself: the version commit holds both.
+    for ([_][]const u8{ "base", "f77f" }) |pinned| {
+        const older = at("glint", "0.8.0", "g-older", pinned, false, &.{});
+        const preflight = rev("preflight", 3, "0.19.0", "pf", &.{pinTo("glint", "g-older")});
+        var table: Table = .{ .revisions = &.{ older, preflight }, .parents = &history };
+        var batched: Batched(*Table) = .{ .inner = &table, .a = a, .unmade = &unmade };
+        const graph = try select(a, &batched, &.{ pinTo("glint", "unmade-glint"), pinTo("preflight", "pf") }, &.{}, .{});
+        try std.testing.expectEqual(null, graph.problem);
+        try std.testing.expectEqualStrings("unmade-glint", graph.resolve(hashed("g-older")).?.place.key());
+    }
+    // A pin on a commit made after the head: the version commit, made on the head, does not
+    // contain it, so the two diverge.
+    const newer = at("glint", "0.8.0", "g-later", "later", false, &.{});
+    const preflight = rev("preflight", 3, "0.19.0", "pf", &.{pinTo("glint", "g-later")});
+    var table: Table = .{ .revisions = &.{ newer, preflight }, .parents = &history };
+    var batched: Batched(*Table) = .{ .inner = &table, .a = a, .unmade = &unmade };
+    const graph = try select(a, &batched, &.{ pinTo("glint", "unmade-glint"), pinTo("preflight", "pf") }, &.{}, .{});
+    try std.testing.expectEqual(2, graph.problem.?.diverged.heads.len);
 }

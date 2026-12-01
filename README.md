@@ -439,8 +439,12 @@ its section or the pins that move, the batch's own releases included; each membe
 `generate` step run with the pins it would write, in a copy, and again for each closing
 re-pin with the trees of the releases it waits for, so a config the new release's
 `generate` refuses stops the plan, with what it said; each version commit made in a copy
-and configured, as `bay release --dry-run` makes it; and each member refused where its run
-would refuse it, a checkout off its remote's default branch among them.
+and configured, as `bay release --dry-run` makes it; each member resolved as its run on
+GitHub resolves it, with no workspace, its own pins and its released development tools' pins
+fetched, and the batch members before it at their version commits, made on their heads, so
+a pin elsewhere on a commit a release will not contain is refused before anything moves;
+and each member refused where its run would refuse it, a checkout off its remote's default
+branch among them.
 
 `bay pin <dependency> <version>` moves one package onto a dependency's release as the train
 moves a member: pinned at the tag, tidied, the re-pin named and committed, then released

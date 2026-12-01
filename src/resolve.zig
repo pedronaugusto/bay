@@ -169,6 +169,47 @@ pub fn resolve(input: Input) !Resolution {
     return resolution;
 }
 
+/// The package's graph selected as its run on GitHub selects it, refused where that run would
+/// refuse it: no workspace (the package alone is a main module, with its overrides), each pin
+/// fetched as pinned, a dependency's released development pins and what they pin included, and
+/// the members a batch releases before it at their version commits (`unmade`), not made yet:
+/// the package's pin on one names it there, as the train re-pins it. A workspace builds those
+/// members from their trees, which wins over every pin of them, so a pin elsewhere on a commit
+/// of one that its release will not contain never shows there; here it diverges, as there.
+pub fn selectAsReleased(input: Input, unmade: []const select.Unmade) !void {
+    const a = input.a;
+    const packages = try store.Store.init(input.io, a, input.environ, input.zig, input.package, try nuget_signature.chosen(a, input.parsed, input.package));
+    var root = try store.revisionOf(input.io, a, input.package, .{ .directory = input.package }, input.parsed, input.development);
+    root.pins = try onto(a, root.pins, unmade);
+    var mains: std.ArrayList(select.Revision) = .empty;
+    try mains.append(a, root);
+    for (input.parsed.overrides) |override| try mains.append(a, switch (override.source) {
+        .path => |path| main: {
+            const directory = try std.fs.path.resolveAlloc(a, &.{ input.package, path });
+            break :main try store.revisionAt(input.io, a, directory, .{ .directory = directory });
+        },
+        .remote => |remote| try store.revisionAt(input.io, a, try packages.directoryOf(.{ .url = remote.url, .hash = remote.hash }), .{ .remote = .{ .url = remote.url, .hash = remote.hash } }),
+    });
+    var chosen: std.ArrayList([]const u8) = .empty;
+    for (root.pins) |pin| if (pin.place == .remote) try chosen.append(a, pin.place.remote.hash);
+    for (input.parsed.overrides) |dependency| switch (dependency.source) {
+        .remote => |remote| try chosen.append(a, remote.hash),
+        .path => {},
+    };
+    var batched: select.Batched(*store.Store) = .{ .inner = packages, .a = a, .unmade = unmade };
+    const graph = try select.select(a, &batched, &.{}, mains.items, .{ .coexist = try coexisting(input), .chosen = chosen.items });
+    if (graph.problem) |problem| try refuse(a, input.io, graph, problem);
+}
+
+/// `pins`, each pin of a package `unmade` names moved to its version commit.
+pub fn onto(a: std.mem.Allocator, pins: []const select.Pin, unmade: []const select.Unmade) ![]const select.Pin {
+    const moved = try a.dupe(select.Pin, pins);
+    for (moved) |*pin| for (unmade) |one| {
+        if (std.mem.eql(u8, pin.key, one.revision.identity.name)) pin.place = one.revision.place;
+    };
+    return moved;
+}
+
 /// The packages whose lines may coexist: what the package names, and in a
 /// workspace what every member names, as the workspace is one graph.
 fn coexisting(input: Input) ![]const []const u8 {

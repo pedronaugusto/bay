@@ -1138,6 +1138,41 @@ fn pinsFetchable(c: Context, parsed: manifest.Manifest, cars: []const each.Car, 
     if (wrong.items.len != 0) try say.fail(c.io, "{s}: its run on GitHub fetches what the pin names, and could not; push it, or pin a commit its origin holds", .{try listed(c.a, wrong.items)});
 }
 
+/// A member's release resolved as its run on GitHub resolves it (`resolve.selectAsReleased`):
+/// its tidied manifest `parsed`, no workspace, and the batch members released before it at
+/// their version commits (`commits`): each to be made on its checkout's head with its own tidied
+/// pins, those on members before it moved onto theirs too, or made already at the head, a
+/// release under way. The workspace builds those members from their trees, which hides a pin
+/// elsewhere on a commit of one that its release will not contain: gantry, developed with
+/// preflight 0.19.0, which pins glint at line/0.8's 348f70, built in the workspace with glint's
+/// tree and was refused on GitHub, where glint 0.9.0's version commit and 348f70 diverge.
+fn resolvesAsReleased(c: Context, zig: []const u8, car: each.Car, parsed: manifest.Manifest, cars: []const each.Car, versions: []const ?std.SemanticVersion, commits: []const Commits, number: usize) !void {
+    var unmade: std.ArrayList(select.Unmade) = .empty;
+    for (cars[0 .. number - 1], versions[0 .. number - 1], commits[0 .. number - 1]) |earlier, released, version_commit| {
+        const v = released orelse continue;
+        var there = c;
+        there.package = earlier.directory;
+        const head = try must(there, &.{ "rev-parse", "HEAD" });
+        // A release under way made its version commit already: it is the head.
+        const label = if (version_commit.made) head else try c.a.print("v{f}", .{v});
+        const url = if (version_commit.made) earlier.directory else try c.a.print("{s}'s version commit, to be made on {s}", .{ earlier.directory, head[0..@min(12, head.len)] });
+        var revision = try store.revisionOf(c.io, c.a, earlier.directory, .{ .remote = .{ .url = url, .hash = try c.a.print("bay-unmade-{s}-{f}", .{ earlier.name, v }) } }, version_commit.after, false);
+        revision.version = v;
+        revision.commit = .{ .repository = earlier.directory, .id = label };
+        revision.release = true;
+        revision.pins = try resolve.onto(c.a, revision.pins, unmade.items);
+        try unmade.append(c.a, .{ .revision = revision, .head = .{ .repository = earlier.directory, .id = head } });
+    }
+    resolve.selectAsReleased(.{ .io = c.io, .a = c.a, .environ = c.environ, .zig = zig, .package = car.directory, .parsed = parsed }, unmade.items) catch |err| switch (err) {
+        error.Reported => try say.fail(c.io, "{s}: its run on GitHub resolves it with its own pins, no workspace, and the batch members before it at their version commits, and would refuse it as said above, so the train would stop at it", .{car.name}),
+        else => return err,
+    };
+}
+
+/// A member's version commit as a train's plan reads it: the manifest the train tidies, which
+/// the commit holds, and whether it is made already, at HEAD (a release under way).
+const Commits = struct { after: manifest.Manifest, made: bool };
+
 const Released = struct { name: []const u8, directory: []const u8, version: std.SemanticVersion };
 
 fn releasedAs(before: []const Released, name: []const u8) ?Released {
@@ -2241,6 +2276,8 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
     try gated.writer.writeAll("here");
     for (try machines.load(c.io, c.a, c.environ)) |machine| try gated.writer.print(", on {s}", .{machine.name});
     const developed_with = try c.a.alloc([]const manifest.Dependency, cars.len);
+    // Each member's version commit as the plan reads it, set in its turn (`Commits`).
+    const commits = try c.a.alloc(Commits, cars.len);
     // The release commits built before at the same inputs, which are not built again.
     const kept = try provenDirectory(c);
     const reaches = try reached(c, cars);
@@ -2289,6 +2326,7 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
         // proves and tags it (`land`), so the plan releases it at that version and plans the
         // members after it onto it, as the run pins them (`repinOntoBatch`).
         const under_way = history.newest != null and history.there == null;
+        commits[number - 1] = .{ .after = after, .made = under_way };
         var renamed: []const []const u8 = &.{};
         try say.out(c.io, "{d}. {s} {f}", .{ number, car.name, current });
         if (under_way) {
@@ -2329,6 +2367,7 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
                 else => return err,
             };
         }
+        if (version.* != null or developed.items.len != 0) try resolvesAsReleased(c, zig, car, after, cars, versions, commits, number);
         const at: Cut = if (under_way) .under_way else .cut;
         if (version.*) |v| try carCopy(planned, car.name, after_text, log, if (under_way) renamed else shipped.items, v, .{ .directory = kept, .reaches = reaches[number - 1] }, at);
         if (version.*) |v| {
