@@ -11,9 +11,9 @@ const git = @import("git.zig");
 /// The entry Zig records for `url`, named `name` or by the package's own
 /// manifest; null when the fetch failed, which Zig has reported. A URL Zig
 /// cannot reach (`git.handles`) is fetched with git, and recorded the same way.
-pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8, url: []const u8, name: ?[]const u8) !?manifest.Dependency {
+pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8, name: ?[]const u8) !?manifest.Dependency {
     if (git.handles(url)) {
-        const fetched = try git.fetch(io, a, zig, scratch, url);
+        const fetched = try git.fetch(io, a, environ, zig, scratch, url);
         const given = name orelse (manifest.named(fetched.hash) orelse try say.fail(io, "{s} has no name in its hash {s}; name it with --name", .{ url, fetched.hash })).name;
         return .{ .name = given, .source = .{ .remote = .{ .url = fetched.url, .hash = fetched.hash } } };
     }

@@ -1019,7 +1019,7 @@ fn local(env: Env, path: []const u8, name: ?[]const u8) !manifest.Dependency {
 }
 
 fn fetched(env: Env, url: []const u8, name: ?[]const u8) !?manifest.Dependency {
-    return fetch.fetch(env.io, env.a, env.zig, try std.fs.path.join(env.a, &.{ env.package, root.directory, "add" }), url, name);
+    return fetch.fetch(env.io, env.a, env.environ, env.zig, try std.fs.path.join(env.a, &.{ env.package, root.directory, "add" }), url, name);
 }
 
 fn removeCommand(env: Env, args: Remove) !?[:0]const u8 {
@@ -1131,7 +1131,7 @@ fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
             };
             if (!std.mem.startsWith(u8, remote.url, "git+")) continue;
             const repository = remotes.repository(remote.url) orelse continue;
-            const tags = try remotes.tags(env.io, env.a, remote.url);
+            const tags = try remotes.tags(env.io, env.a, env.environ, remote.url);
             // What the newest release retracts is left out, as `update` leaves it.
             const latest = try published.newest(env.io, env.a, env.zig, packages, scratch, remote.url);
             const newest = remotes.newestKept(tags, if (latest) |l| l.retracted else &.{}) orelse {
@@ -1164,7 +1164,7 @@ fn releaseOnLine(env: Env, url: []const u8) ![]const u8 {
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
     const scratch = try std.fs.path.join(env.a, &.{ env.package, root.directory, "add" });
     const latest = try published.newest(env.io, env.a, env.zig, packages, scratch, url) orelse return url;
-    const newest = remotes.newestOnLine(try remotes.tags(env.io, env.a, url), pinned, latest.retracted) orelse return url;
+    const newest = remotes.newestOnLine(try remotes.tags(env.io, env.a, env.environ, url), pinned, latest.retracted) orelse return url;
     if (newest.version.order(pinned) != .gt) return url;
     return env.a.print("git+{s}#{s}", .{ repository, newest.tag.name });
 }

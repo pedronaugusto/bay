@@ -164,7 +164,7 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
         const scratch = try std.fs.path.join(c.a, &.{ place, root.directory, "add" });
         // A repository's URL is installed at its newest release, as `bay add` pins it.
         const url = try published.fetchable(c.io, c.a, c.zig, packages, scratch, source);
-        const dependency = try fetch.fetch(c.io, c.a, c.zig, scratch, url, given_name) orelse return 1;
+        const dependency = try fetch.fetch(c.io, c.a, c.environ, c.zig, scratch, url, given_name) orelse return 1;
         recorded = dependency.source.remote.url;
         break :directory try packages.directoryOf(.{ .url = dependency.source.remote.url, .hash = dependency.source.remote.hash });
     };

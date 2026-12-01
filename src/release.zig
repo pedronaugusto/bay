@@ -86,8 +86,9 @@ const Ran = struct { ok: bool, out: []const u8, err: []const u8 };
 
 fn git(c: Context, args: []const []const u8) !Ran {
     const argv = try std.mem.concat(c.a, []const u8, &.{ &.{"git"}, args });
-    // A git that reaches a remote (fetch, push, ls-remote) is stopped at its deadline, as a request is.
-    const result = intake.runWithin(c.a, c.io, .{ .argv = argv, .cwd = .{ .path = c.package }, .environ_map = c.environ }, intake.remote_deadline) catch |err| switch (err) {
+    // A git that reaches a remote (fetch, push, ls-remote) is stopped at its deadline and run
+    // again while it never reached the remote, as every git bay runs (`git_source.run`).
+    const result = git_source.run(c.a, c.io, c.environ, c.package, argv) catch |err| switch (err) {
         error.Timeout => try say.fail(c.io, "git {s} did not finish within {f}", .{ args[0], intake.remote_deadline }),
         else => try say.fail(c.io, "could not run git: {t}", .{err}),
     };
@@ -1021,13 +1022,13 @@ fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Releas
             .fixed => {},
             .refused => |reason| try wrong.append(c.a, reason),
             .git_tag => |pin| {
-                const tagged = for (try advertised.tags(c.io, c.a, at.url)) |tag| {
+                const tagged = for (try advertised.tags(c.io, c.a, c.environ, at.url)) |tag| {
                     if (std.mem.eql(u8, tag.name, pin.ref)) break tag.commit;
                 } else null;
                 if (tagged == null or !std.mem.eql(u8, tagged.?, pin.commit))
                     try wrong.append(c.a, try c.a.print("{s} (a Zig package: {s} is no tag at {s} on its repository)", .{ dependency.name, pin.ref, pin.commit[0..@min(12, pin.commit.len)] }));
             },
-            .archive_tag => |archive| if (!isRelease(try advertised.tags(c.io, c.a, try c.a.print("git+{s}", .{archive.repository})), archive.revision))
+            .archive_tag => |archive| if (!isRelease(try advertised.tags(c.io, c.a, c.environ, try c.a.print("git+{s}", .{archive.repository})), archive.revision))
                 try wrong.append(c.a, try c.a.print("{s} ({s}, an archive of {s}, no version tag of its repository)", .{ dependency.name, if (archive.package) "a Zig package" else "no Zig package", archive.revision })),
         },
     };
@@ -1164,7 +1165,7 @@ fn unreleasedTools(c: Context, parsed: manifest.Manifest) ![]const []const u8 {
         } else null;
         const repository = url orelse continue;
         const release = try c.a.print("{d}.{d}.{d}", .{ tool.release.major, tool.release.minor, tool.release.patch });
-        if (!isRelease(try advertised.tags(c.io, c.a, repository), try c.a.print("v{s}", .{release})))
+        if (!isRelease(try advertised.tags(c.io, c.a, c.environ, repository), try c.a.print("v{s}", .{release})))
             try open.append(c.a, try c.a.print("{s} {s}", .{ tool.name, release }));
     }
     return open.items;
@@ -1299,7 +1300,7 @@ fn pinsHoldTheirHashes(c: Context, parsed: manifest.Manifest, before: []const Re
     for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev, parsed.overrides }) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
         .path => {},
         .remote => |at| {
-            const fetched = try fetch.fetch(c.io, c.a, zig, scratch, at.url, dependency.name) orelse {
+            const fetched = try fetch.fetch(c.io, c.a, c.environ, zig, scratch, at.url, dependency.name) orelse {
                 try wrong.append(c.a, try c.a.print("{s} (its URL could not be fetched, so nothing shows its .hash is what the URL holds)", .{dependency.name}));
                 continue;
             };

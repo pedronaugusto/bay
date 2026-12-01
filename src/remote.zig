@@ -20,8 +20,8 @@ pub const Tag = struct {
 /// `url` is any form bay pins: `git+https://host/owner/repo?ref=x#commit`,
 /// `git+https://host/owner/repo#commit`, a plain `https://` URL, or one git
 /// fetches (`git.handles`), whose tags git lists.
-pub fn tags(io: Io, a: std.mem.Allocator, url: []const u8) ![]const Tag {
-    if (git.handles(url)) return listed(a, try git.tagListing(io, a, url));
+pub fn tags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const Tag {
+    if (git.handles(url)) return listed(a, try git.tagListing(io, a, environ, url));
     const repo = repository(url) orelse try say.fail(io, "{s} is not a git+https URL", .{url});
     const refs_url = try a.print("{s}/info/refs?service=git-upload-pack", .{repo});
     var client: std.http.Client = .{ .allocator = a, .io = io };

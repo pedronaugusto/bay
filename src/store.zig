@@ -69,7 +69,7 @@ pub const Store = struct {
     /// from its own pin's repository the first time it is asked about, its commits alone.
     pub fn heads(store: *Store, identity: select.Identity, commits: []const select.Commit) ![]const []const u8 {
         const directory = try std.fs.path.join(store.a, &.{ try dirs.data(store.io, store.a, store.environ), "history", try store.a.print("{s}-{x}.git", .{ identity.name, identity.fingerprint }) });
-        const history = try git.History.open(store.io, store.a, directory);
+        const history = try git.History.open(store.io, store.a, store.environ, directory);
         const ids = try store.a.alloc([]const u8, commits.len);
         for (commits, ids) |commit, *id| {
             history.hold(commit.repository, commit.id) catch |err| switch (err) {
@@ -101,7 +101,7 @@ pub const Store = struct {
 
     fn fetch(store: *Store, remote: select.Place.Remote) !void {
         if (git.handles(remote.url)) {
-            const fetched = try git.fetch(store.io, store.a, store.zig, try std.fs.path.join(store.a, &.{ store.unpacked, "git" }), remote.url);
+            const fetched = try git.fetch(store.io, store.a, store.environ, store.zig, try std.fs.path.join(store.a, &.{ store.unpacked, "git" }), remote.url);
             if (!std.mem.eql(u8, fetched.hash, remote.hash)) try say.fail(store.io, "{s} is {s} now, but it is pinned as {s}: the pin names other content", .{ remote.url, fetched.hash, remote.hash });
             return;
         }

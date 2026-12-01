@@ -4,12 +4,25 @@
 //! repository. The command is `git-upload-pack '<path>'` or
 //! `git-receive-pack '<path>'`, its path quoted as git quotes it; a relative
 //! path is under `SSH_HOME`, as a server's home.
+//!
+//! With `SSH_UNREACHED` naming a file that holds a count above 0, it counts one down and
+//! fails as ssh does when it cannot reach the host, reaching nothing: a network that is
+//! briefly not there.
 const std = @import("std");
 
 pub fn main(init: std.process.Init) !u8 {
     const a = init.arena.allocator();
     const args = try init.minimal.args.toSlice(a);
     if (args.len < 3) return error.Usage;
+    if (init.environ_map.get("SSH_UNREACHED")) |counter| {
+        const text = try std.Io.Dir.cwd().readFileAlloc(init.io, counter, a, .limited(64));
+        const left = try std.fmt.parseUnsigned(u32, std.mem.trim(u8, text, " \r\n"), 10);
+        if (left > 0) {
+            try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = counter, .data = try std.fmt.allocPrint(a, "{d}\n", .{left - 1}) });
+            try std.Io.File.stderr().writeStreamingAll(init.io, try std.fmt.allocPrint(a, "ssh: connect to host {s} port 22: Connection refused\n", .{args[args.len - 2]}));
+            return 255;
+        }
+    }
     const command = args[args.len - 1];
     const space = std.mem.findScalar(u8, command, ' ') orelse return error.Usage;
     const program = command[0..space];

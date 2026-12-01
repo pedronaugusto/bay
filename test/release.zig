@@ -23,6 +23,28 @@ const FakeGitHub = release_world.FakeGitHub;
 const dist_build = release_world.dist_build;
 const onGitHub = release_world.onGitHub;
 
+test "a release whose git fails to reach its remote twice, as a network briefly not there, is released at the third try" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("lib", "0.1.0", "");
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    // The ssh git reaches the remote through fails as ssh does with no network, twice.
+    try w.f.write(".", "unreached", "2\n");
+    try w.f.env.put("SSH_UNREACHED", try w.path("unreached"));
+    const released = try w.releaseIn("lib", &.{});
+    if (!succeeded(released)) {
+        std.debug.print("the release refused:\n{s}\n", .{released.stderr});
+        return error.TestUnexpectedResult;
+    }
+    const commit = try w.head("lib");
+    try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/heads/main"));
+    try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/tags/v0.1.1"));
+    // Both failures were taken as the network's, each run again: none is left.
+    try std.testing.expectEqualStrings("0\n", try w.read(".", "unreached"));
+}
+
 test "a release cuts the section, gates that commit, and pushes the branch and its tag at once" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

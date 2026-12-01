@@ -101,6 +101,7 @@ const release_halves_list = [2][]const Share{
             "a red gate tags nothing, pushes nothing, and puts the branch back",
             "a release's gate builds with the Zig the manifest names, never the shell's ZIG",
             "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once",
+            "a release whose git fails to reach its remote twice, as a network briefly not there, is released at the third try",
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a train run again builds only the release commits whose inputs changed since its plan built them, and forgets them once it releases everything",

@@ -186,7 +186,7 @@ fn upstreamOutdated(r: resolve.Resolution, key: []const u8, url: []const u8, unc
         const tags = from.tags orelse break :reason "its URL names no repository bay lists";
         if (upstream.numbered(tag) == null) break :reason try a.print("its tag {s} is not a version", .{tag});
         // A remote that cannot be read has said why.
-        const listed = remotes.tags(r.input.io, a, tags) catch |err| switch (err) {
+        const listed = remotes.tags(r.input.io, a, r.input.environ, tags) catch |err| switch (err) {
             error.Reported => break :reason "its repository's tags could not be read",
             else => |e| return e,
         };

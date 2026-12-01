@@ -80,11 +80,17 @@ pub fn transient(err: anyerror) bool {
 /// transient error (`transient`), as `retry` says, and then failing with that
 /// error; any other error is returned at once.
 pub fn retried(io: Io, retry: Retry, ask: anytype) !void {
+    return retriedOn(io, retry, ask, transient);
+}
+
+/// As `retried`, asked again where `again` takes the error: a program bay runs against a
+/// remote (git) is asked again only where it says it never reached it.
+pub fn retriedOn(io: Io, retry: Retry, ask: anytype, comptime again: fn (anyerror) bool) !void {
     var wait = retry.wait;
     var tries: u8 = 1;
     while (true) : (tries += 1) {
         ask.once() catch |err| {
-            if (tries >= retry.tries or !transient(err)) return err;
+            if (tries >= retry.tries or !again(err)) return err;
             try io.sleep(wait.toIoDuration(), .awake);
             wait = wait.saturatingMul(2);
             continue;

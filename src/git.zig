@@ -10,9 +10,78 @@
 const std = @import("std");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
+const download = @import("download.zig");
 const Io = std.Io;
 const say = @import("say.zig");
 const tree = @import("tree.zig");
+
+/// What git, and the ssh or curl it reaches a remote through, say where the remote was never
+/// reached: a name not looked up, a connection refused, reset or timed out, or closed before
+/// ssh's greeting. Read under `LC_ALL=C` (`run`), so the words are these. A refusal the remote
+/// gives (permission denied, no such repository, a push rejected) is none of them: git says
+/// "Could not read from remote repository" after both kinds, so only what came before it tells
+/// them apart. The one list for every git bay runs.
+const unreached_messages = [_][]const u8{
+    "ssh: connect to host",
+    "Could not resolve hostname",
+    "Could not resolve host:",
+    "Failed to connect to",
+    "Connection reset",
+    "Connection timed out",
+    "Connection closed by remote host",
+    "kex_exchange_identification",
+};
+
+/// Whether git's `stderr` says it never reached the remote (`unreached_messages`).
+pub fn unreached(stderr: []const u8) bool {
+    for (unreached_messages) |message| if (std.mem.find(u8, stderr, message) != null) return true;
+    return false;
+}
+
+/// `argv`, a git, run with `environ` and `LC_ALL=C`, so what it says is in the words
+/// `unreached` reads; in `cwd` when given; stopped at the remote deadline as a request is. Run
+/// again, as a request is asked again (`download.retried`), while it says it never reached the
+/// remote: a push that never reached it changed nothing there, and run again pushes the same
+/// commit. Any other failure, a refusal among them, is the outcome at once. The last run's
+/// outcome; `error.Timeout` where it did not end within the deadline, never run again.
+pub fn run(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, cwd: ?[]const u8, argv: []const []const u8) !intake.Ran {
+    const plain = try a.create(std.process.Environ.Map);
+    plain.* = try environ.clone(a);
+    try plain.put("LC_ALL", "C");
+    const Ask = struct {
+        a: std.mem.Allocator,
+        io: Io,
+        options: std.process.RunOptions,
+        ran: intake.Ran = undefined,
+
+        pub fn once(ask: *@This()) !void {
+            ask.ran = intake.runWithin(ask.a, ask.io, ask.options, intake.remote_deadline) catch |err| switch (err) {
+                // The deadline is the request's whole wait: it is not waited again.
+                error.Timeout => return error.RemoteTimeout,
+                else => |e| return e,
+            };
+            const ended = ask.ran.term == .exited and ask.ran.term.exited == 0;
+            if (!ended and unreached(ask.ran.stderr.readForParse())) return error.Unreached;
+        }
+
+        pub fn again(err: anyerror) bool {
+            return err == error.Unreached;
+        }
+    };
+    var ask: Ask = .{ .a = a, .io = io, .options = .{
+        .argv = argv,
+        .cwd = if (cwd) |path| .{ .path = path } else .inherit,
+        .environ_map = plain,
+        .stdout_limit = .limited(256 << 20),
+        .stderr_limit = .limited(1 << 20),
+    } };
+    download.retriedOn(io, .{}, &ask, Ask.again) catch |err| switch (err) {
+        error.Unreached => {},
+        error.RemoteTimeout => return error.Timeout,
+        else => |e| return e,
+    };
+    return ask.ran;
+}
 
 /// Whether `url` is one bay fetches with git rather than Zig.
 pub fn handles(url: []const u8) bool {
@@ -43,7 +112,7 @@ pub const Fetched = struct { url: []const u8, hash: []const u8 };
 
 /// Fetches `url` at its commit into Zig's cache through a directory under
 /// `scratch`; the recorded URL names the commit.
-pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8, url: []const u8) !Fetched {
+pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8) !Fetched {
     const p = parts(url);
     // A commit is taken as it is; a ref is followed to the commit it names now,
     // and recorded as Zig records one.
@@ -53,15 +122,15 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8,
         commit = p.fragment.?;
     } else {
         if (p.fragment) |fragment| ref = fragment;
-        commit = try resolve(io, a, p.repository, ref orelse "HEAD");
+        commit = try resolve(io, a, environ, p.repository, ref orelse "HEAD");
     }
     const repository = try std.fs.path.join(a, &.{ scratch, "repository" });
     const files = try std.fs.path.join(a, &.{ scratch, "tree" });
     try Io.Dir.cwd().deleteTree(io, scratch);
     try Io.Dir.cwd().createDirPath(io, files);
-    _ = try git(io, a, null, &.{ "init", "--quiet", "--bare", repository });
-    _ = try git(io, a, repository, &.{ "fetch", "--quiet", "--depth", "1", p.repository, commit });
-    try checkout(io, a, repository, commit, files);
+    _ = try git(io, a, environ, null, &.{ "init", "--quiet", "--bare", repository });
+    _ = try git(io, a, environ, repository, &.{ "fetch", "--quiet", "--depth", "1", p.repository, commit });
+    try checkout(io, a, environ, repository, commit, files);
     const hashed = intake.run(a, io, .{ .argv = &.{ zig, "fetch", files }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }) catch |err|
         try say.fail(io, "could not run {s} fetch: {t}", .{ zig, err });
     if (hashed.term != .exited or hashed.term.exited != 0) {
@@ -76,8 +145,8 @@ pub fn fetch(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8,
 }
 
 /// The repository's tag listing, as `git ls-remote --tags` prints it.
-pub fn tagListing(io: Io, a: std.mem.Allocator, url: []const u8) ![]const u8 {
-    return git(io, a, null, &.{ "ls-remote", "--tags", parts(url).repository });
+pub fn tagListing(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const u8 {
+    return git(io, a, environ, null, &.{ "ls-remote", "--tags", parts(url).repository });
 }
 
 /// A git pin as a release names one: `?ref=` a version (`v1.2.3`, or without the `v`) and
@@ -108,8 +177,8 @@ pub fn isCommit(text: []const u8) bool {
 }
 
 /// The commit `ref` names on the remote: a tag's target, a branch's head, or HEAD.
-fn resolve(io: Io, a: std.mem.Allocator, repository: []const u8, ref: []const u8) ![]const u8 {
-    const listing = try git(io, a, null, &.{ "ls-remote", repository });
+fn resolve(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8, ref: []const u8) ![]const u8 {
+    const listing = try git(io, a, environ, null, &.{ "ls-remote", repository });
     const wanted = [_][]const u8{
         try a.print("refs/tags/{s}^{{}}", .{ref}),
         try a.print("refs/tags/{s}", .{ref}),
@@ -128,8 +197,8 @@ fn resolve(io: Io, a: std.mem.Allocator, repository: []const u8, ref: []const u8
 
 /// Writes `commit`'s tree into `into` as git stores it: each blob's bytes, the
 /// executable bit, and links; a submodule is no file of the package and is left out.
-fn checkout(io: Io, a: std.mem.Allocator, repository: []const u8, commit: []const u8, into: []const u8) !void {
-    const listing = try git(io, a, repository, &.{ "ls-tree", "-r", "-z", "--full-tree", commit });
+fn checkout(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8, commit: []const u8, into: []const u8) !void {
+    const listing = try git(io, a, environ, repository, &.{ "ls-tree", "-r", "-z", "--full-tree", commit });
     var out = try Io.Dir.cwd().openDir(io, into, .{});
     defer out.close(io);
     var reader = try Objects.open(io, a, repository);
@@ -264,28 +333,29 @@ const Objects = struct {
 pub const History = struct {
     io: Io,
     a: std.mem.Allocator,
+    environ: *const std.process.Environ.Map,
     directory: []const u8,
 
     /// The history kept in `directory`, made empty when it is not there yet.
-    pub fn open(io: Io, a: std.mem.Allocator, directory: []const u8) !History {
+    pub fn open(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: []const u8) !History {
         const head = try std.fs.path.join(a, &.{ directory, "HEAD" });
         if (Io.Dir.cwd().access(io, head, .{})) |_| {} else |err| switch (err) {
             error.FileNotFound => {
                 try Io.Dir.cwd().createDirPath(io, directory);
-                _ = try git(io, a, null, &.{ "init", "--quiet", "--bare", directory });
+                _ = try git(io, a, environ, null, &.{ "init", "--quiet", "--bare", directory });
             },
             else => |e| return e,
         }
-        return .{ .io = io, .a = a, .directory = directory };
+        return .{ .io = io, .a = a, .environ = environ, .directory = directory };
     }
 
     /// Makes `commit` held, fetching it from `repository` when no ref holds it yet;
     /// `error.FetchFailed` once what git said is passed on.
     pub fn hold(history: History, repository: []const u8, commit: []const u8) !void {
         const ref = try history.a.print("refs/pins/{s}", .{commit});
-        if ((try status(history.io, history.a, history.directory, &.{ "show-ref", "--verify", "--quiet", ref })).code == 0) return;
+        if ((try status(history.io, history.a, history.environ, history.directory, &.{ "show-ref", "--verify", "--quiet", ref })).code == 0) return;
         const spec = try history.a.print("{s}:{s}", .{ commit, ref });
-        const fetched = try status(history.io, history.a, history.directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=tree:0", repository, spec });
+        const fetched = try status(history.io, history.a, history.environ, history.directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=tree:0", repository, spec });
         if (fetched.code == 0) return;
         try say.relay(history.io, fetched.stderr);
         return error.FetchFailed;
@@ -295,7 +365,7 @@ pub const History = struct {
     /// (`merge-base --independent`): one when they lie on one line, its newest. Every one
     /// must be held.
     pub fn heads(history: History, commits: []const []const u8) ![]const []const u8 {
-        const out = try git(history.io, history.a, history.directory, try std.mem.concat(history.a, []const u8, &.{ &.{ "merge-base", "--independent" }, commits }));
+        const out = try git(history.io, history.a, history.environ, history.directory, try std.mem.concat(history.a, []const u8, &.{ &.{ "merge-base", "--independent" }, commits }));
         var list: std.ArrayList([]const u8) = .empty;
         var lines = std.mem.tokenizeAny(u8, out, "\r\n");
         while (lines.next()) |line| {
@@ -312,10 +382,13 @@ pub const History = struct {
 
 /// Runs git in `directory` and returns how it exited and what it said on stderr: for a
 /// question git answers by its exit code.
-fn status(io: Io, a: std.mem.Allocator, directory: []const u8, args: []const []const u8) !struct { code: u8, stderr: []const u8 } {
+fn status(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: []const u8, args: []const []const u8) !struct { code: u8, stderr: []const u8 } {
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-C", directory }, args });
-    const result = intake.run(a, io, .{ .argv = argv, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
-        try say.fail(io, "could not run git: {t}", .{err});
+    // A fetch reaches a remote: run as every git that may (`run`).
+    const result = run(a, io, environ, null, argv) catch |err| switch (err) {
+        error.Timeout => try say.fail(io, "git {s} did not finish within {f}", .{ args[0], intake.remote_deadline }),
+        else => try say.fail(io, "could not run git: {t}", .{err}),
+    };
     return switch (result.term) {
         .exited => |code| .{ .code = code, .stderr = result.stderr.readForParse() },
         else => try say.fail(io, "git {s} did not end as asked", .{args[0]}),
@@ -324,13 +397,13 @@ fn status(io: Io, a: std.mem.Allocator, directory: []const u8, args: []const []c
 
 /// Runs git, in `directory` when given, and returns its stdout; a failure is
 /// reported with what git said.
-fn git(io: Io, a: std.mem.Allocator, directory: ?[]const u8, args: []const []const u8) ![]const u8 {
+fn git(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: ?[]const u8, args: []const []const u8) ![]const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(a, "git");
     if (directory) |path| try argv.appendSlice(a, &.{ "-C", path });
     try argv.appendSlice(a, args);
-    // A git that reaches a remote (ls-remote, fetch) is stopped at its deadline, as a request is.
-    const result = intake.runWithin(a, io, .{ .argv = argv.items, .stdout_limit = .limited(256 << 20), .stderr_limit = .limited(1 << 20) }, intake.remote_deadline) catch |err| switch (err) {
+    // A git that reaches a remote (ls-remote, fetch) is run as every git that may (`run`).
+    const result = run(a, io, environ, null, argv.items) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "git {s} did not finish within {f}", .{ args[0], intake.remote_deadline }),
         else => try say.fail(io, "could not run git: {t}", .{err}),
     };
@@ -339,6 +412,38 @@ fn git(io: Io, a: std.mem.Allocator, directory: ?[]const u8, args: []const []con
         try say.fail(io, "git {s} failed", .{args[0]});
     }
     return result.stdout.readForParse();
+}
+
+test "git that never reached its remote is told from a refusal the remote gave, by what git and ssh said" {
+    // The remote never reached, as git, ssh and curl say it: run again.
+    for ([_][]const u8{
+        // A train's plan, 2026-12-01, a moment without a network.
+        "ssh: connect to host github.com port 22: Undefined error: 0\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+        "ssh: connect to host github.com port 22: Connection refused\nfatal: Could not read from remote repository.",
+        "ssh: connect to host github.com port 22: Operation timed out\nfatal: Could not read from remote repository.",
+        "ssh: Could not resolve hostname github.com: nodename nor servname provided, or not known\nfatal: Could not read from remote repository.",
+        "kex_exchange_identification: Connection closed by remote host\nConnection closed by 140.82.121.4 port 22\nfatal: Could not read from remote repository.",
+        "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 140.82.121.3 port 22\nfatal: Could not read from remote repository.",
+        "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.",
+        "fatal: unable to access 'https://github.com/owner/repo/': Could not resolve host: github.com",
+        "fatal: unable to access 'https://github.com/owner/repo.git/': Failed to connect to github.com port 443 after 75003 ms: Couldn't connect to server",
+    }) |said| if (!unreached(said)) {
+        std.debug.print("taken for a refusal, where the remote was never reached:\n{s}\n", .{said});
+        return error.TestUnexpectedResult;
+    };
+    // A refusal the remote gave, or a failure here: never run again.
+    for ([_][]const u8{
+        "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+        "ERROR: Repository not found.\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+        "To github.com:owner/repo.git\n ! [rejected]        main -> main (non-fast-forward)\nerror: failed to push some refs to 'github.com:owner/repo.git'",
+        "To github.com:owner/repo.git\n ! [remote rejected] main -> main (protected branch hook declined)\nerror: failed to push some refs to 'github.com:owner/repo.git'",
+        "fatal: couldn't find remote ref refs/heads/line/0.9",
+        "remote: Repository not found.\nfatal: repository 'https://github.com/owner/missing/' not found",
+        "fatal: not a git repository (or any of the parent directories): .git",
+    }) |said| if (unreached(said)) {
+        std.debug.print("taken for a remote never reached, where it refused or failed here:\n{s}\n", .{said});
+        return error.TestUnexpectedResult;
+    };
 }
 
 test "a pinned git URL's repository, ref and commit" {

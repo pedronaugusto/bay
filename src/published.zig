@@ -81,13 +81,13 @@ pub fn newest(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.St
     if (!std.mem.startsWith(u8, url, "git+")) return null;
     const repository = remotes.repository(url) orelse return null;
     // A remote that cannot be read has said why; what it retracts is then not known.
-    const listed = remotes.tags(io, a, url) catch |err| switch (err) {
+    const listed = remotes.tags(io, a, packages.environ, url) catch |err| switch (err) {
         error.Reported => return null,
         else => |e| return e,
     };
     const found = remotes.newestVersion(listed) orelse return null;
     // Its name is not read; the fetch only needs one.
-    const fetched = fetch.fetch(io, a, zig, scratch, try a.print("git+{s}#{s}", .{ repository, found.tag.name }), "release") catch |err| switch (err) {
+    const fetched = fetch.fetch(io, a, packages.environ, zig, scratch, try a.print("git+{s}#{s}", .{ repository, found.tag.name }), "release") catch |err| switch (err) {
         error.Reported => return null,
         else => |e| return e,
     };
@@ -113,11 +113,11 @@ const Remote = struct {
 
     fn find(r: *Remote, url: []const u8, name: []const u8, version: std.SemanticVersion) !?Release {
         const repository = remotes.repository(url) orelse return null;
-        const tag = remotes.tagOf(try remotes.tags(r.io, r.a, url), version) orelse {
+        const tag = remotes.tagOf(try remotes.tags(r.io, r.a, r.packages.environ, url), version) orelse {
             try say.note(r.io, "{s} {f} is not released yet; its pins stay", .{ name, version });
             return null;
         };
-        const dependency = try fetch.fetch(r.io, r.a, r.zig, r.scratch, try r.a.print("git+{s}#{s}", .{ repository, tag.name }), name) orelse
+        const dependency = try fetch.fetch(r.io, r.a, r.packages.environ, r.zig, r.scratch, try r.a.print("git+{s}#{s}", .{ repository, tag.name }), name) orelse
             try say.fail(r.io, "could not fetch {s} at {s}", .{ name, tag.name });
         const place: select.Place.Remote = .{ .url = dependency.source.remote.url, .hash = dependency.source.remote.hash };
         const released = try store.revisionAt(r.io, r.a, try r.packages.directoryOf(place), .{ .remote = place });
