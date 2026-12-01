@@ -2100,8 +2100,6 @@ fn committed(c: Context, before_text: [:0]const u8, into: ?std.SemanticVersion) 
     if ((try must(c, &.{ "status", "--porcelain" })).len == 0) return false;
     const before = try manifest.parse(c.a, before_text);
     const after = try manifest.parse(c.a, after_text);
-    const shipped = (try moved(c.a, before.normal, after.normal, .hash)).items;
-    const developed = (try moved(c.a, before.dev, after.dev, .hash)).items;
     // A pin moved within its version (onto a release under way's newer head) is named already.
     const named = (try moved(c.a, before.normal, after.normal, .version)).items;
     if (named.len != 0) {
@@ -2113,10 +2111,18 @@ fn committed(c: Context, before_text: [:0]const u8, into: ?std.SemanticVersion) 
         });
     }
     _ = try must(c, &.{ "add", "--all" });
-    const all = try std.mem.concat(c.a, []const u8, &.{ shipped, developed });
-    const message = if (all.len == 0) "What the build makes from the pins, made again" else try c.a.print("Pin {s}", .{try listed(c.a, all)});
-    _ = try must(c, &.{ "commit", "--quiet", "-m", message });
+    _ = try must(c, &.{ "commit", "--quiet", "-m", try repinMessage(c.a, before, after) });
     return true;
+}
+
+/// A re-pin's commit message: `Pin` and the pins moved, normal and development, a pin moved to
+/// another commit of the same content included, or, where no pin moved, what the build makes
+/// from them made again.
+fn repinMessage(a: std.mem.Allocator, before: manifest.Manifest, after: manifest.Manifest) ![]const u8 {
+    const shipped = (try moved(a, before.normal, after.normal, .pin)).items;
+    const developed = (try moved(a, before.dev, after.dev, .pin)).items;
+    const all = try std.mem.concat(a, []const u8, &.{ shipped, developed });
+    return if (all.len == 0) "What the build makes from the pins, made again" else try a.print("Pin {s}", .{try listed(a, all)});
 }
 
 /// `bay pin <dependency> <version>`: one package moved onto a release of one of its
@@ -2680,27 +2686,30 @@ fn movedVersions(a: std.mem.Allocator, before: []const manifest.Dependency, afte
     return out.items;
 }
 
-/// `name version` of each dependency `after` pins at another hash than `before`; with
-/// `.version`, only those it pins at another version (a pin moved to another commit of the same
-/// version, a release under way's fix, is no re-pin a CHANGELOG names).
-fn moved(a: std.mem.Allocator, before: []const manifest.Dependency, after: []const manifest.Dependency, which: enum { hash, version }) !std.ArrayList([]const u8) {
+/// `name version` of each dependency `after` pins at another hash than `before`; with `.pin`,
+/// also at another URL (another commit of the same content, as a merge that changes no file
+/// makes: a re-pin, which its commit names); with `.version`, only those it pins at another
+/// version (a pin moved to another commit of the same version, a release under way's fix, is no
+/// re-pin a CHANGELOG names).
+fn moved(a: std.mem.Allocator, before: []const manifest.Dependency, after: []const manifest.Dependency, which: enum { hash, pin, version }) !std.ArrayList([]const u8) {
     var out: std.ArrayList([]const u8) = .empty;
     for (after) |dependency| {
         const now = switch (dependency.source) {
-            .remote => |remote| remote.hash,
+            .remote => |remote| remote,
             .path => continue,
         };
-        const was: ?[]const u8 = for (before) |old| {
+        const was = for (before) |old| {
             if (std.mem.eql(u8, old.name, dependency.name)) break switch (old.source) {
-                .remote => |remote| remote.hash,
+                .remote => |remote| remote,
                 .path => null,
             };
         } else null;
-        if (was) |hash| {
-            if (std.mem.eql(u8, hash, now)) continue;
-            if (which == .version) if (manifest.named(hash)) |old| if (manifest.named(now)) |new| if (old.version.order(new.version) == .eq) continue;
+        if (was) |old| {
+            const same_place = which != .pin or std.mem.eql(u8, old.url, now.url);
+            if (std.mem.eql(u8, old.hash, now.hash) and same_place) continue;
+            if (which == .version) if (manifest.named(old.hash)) |o| if (manifest.named(now.hash)) |n| if (o.version.order(n.version) == .eq) continue;
         }
-        const named = manifest.named(now) orelse {
+        const named = manifest.named(now.hash) orelse {
             try out.append(a, dependency.name);
             continue;
         };
@@ -2732,6 +2741,25 @@ test "re-pins are listed as a sentence" {
     const a = arena.allocator();
     try std.testing.expectEqualStrings("x 1.0.0", try listed(a, &.{"x 1.0.0"}));
     try std.testing.expectEqualStrings("x 1.0.0, y 0.2.0 and z 0.3.1", try listed(a, &.{ "x 1.0.0", "y 0.2.0", "z 0.3.1" }));
+}
+
+test "a re-pin onto another commit of the same content is named by what moved" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const preflight: []const manifest.Dependency = &.{.{ .name = "preflight", .source = .{ .remote = .{
+        .url = "git+https://github.com/o/preflight#ee424dd85c1e5cbaa292bb8f7b30ef8733332282",
+        .hash = "preflight-0.19.0-LX1ZwjAOIQAq0Q4Wj74l0EOsJIlz40zk71zn378AmvC2",
+    } } }};
+    const hash = "glint-0.9.0-3jcpofnwFgAVSrHDJhcIADulCVtPcboHqFaVO8fKDkPK";
+    const pinned_before: []const manifest.Dependency = &.{.{ .name = "glint", .source = .{ .remote = .{ .url = "git+https://github.com/o/glint?ref=v0.9.0#f77f17f6712d66cb5392bb25d3c099b7fc0df905", .hash = hash } } }};
+    // A merge that changes no file: the same content, so the same hash, at another commit.
+    const pinned_after: []const manifest.Dependency = &.{.{ .name = "glint", .source = .{ .remote = .{ .url = "git+https://github.com/o/glint?ref=v0.9.0#806ba97f16e78de3442ef35eebe3f61a17cad562", .hash = hash } } }};
+    const before: manifest.Manifest = .{ .name = "gantry", .minimum_zig_version = null, .normal = pinned_before, .dev = preflight };
+    const after: manifest.Manifest = .{ .name = "gantry", .minimum_zig_version = null, .normal = pinned_after, .dev = preflight };
+    try std.testing.expectEqualStrings("Pin glint 0.9.0", try repinMessage(a, before, after));
+    // Nothing pinned moved: what the build makes from the pins, made again.
+    try std.testing.expectEqualStrings("What the build makes from the pins, made again", try repinMessage(a, before, before));
 }
 
 test "a checked commit is recorded per repository and tag in bay's data directory, and forgotten once landed" {
