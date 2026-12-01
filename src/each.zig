@@ -463,17 +463,20 @@ test "tasks run each once the tasks it needs ended ok, skip one whose need faile
     defer arena.deinit();
     const a = arena.allocator();
     const io = std.testing.io;
-    var environ: std.process.Environ.Map = .init(a);
+    // The test's own environment, so a child is found on its PATH, as a train's are.
+    var environ = try std.testing.environ.createMap(a);
     try environ.put("BAY", "bay");
-    const ok = [_][]const u8{ "/bin/sh", "-c", "exit 0" };
-    const fails = [_][]const u8{ "/bin/sh", "-c", "exit 1" };
+    // Each system's own shell, exiting as asked: Windows has no `sh`.
+    const windows = @import("builtin").os.tag == .windows;
+    const ok: []const []const u8 = if (windows) &.{ "cmd.exe", "/c", "exit 0" } else &.{ "/bin/sh", "-c", "exit 0" };
+    const fails: []const []const u8 = if (windows) &.{ "cmd.exe", "/c", "exit 1" } else &.{ "/bin/sh", "-c", "exit 1" };
     // a ok; b needs a and fails; c needs b, skipped; d needs nothing; e needs a and d.
     const given = [_]Task{
-        .{ .directory = ".", .name = "a", .needs = &.{}, .argv = &ok, .environ = &environ },
-        .{ .directory = ".", .name = "b", .needs = &.{0}, .argv = &fails, .environ = &environ },
-        .{ .directory = ".", .name = "c", .needs = &.{1}, .argv = &ok, .environ = &environ },
-        .{ .directory = ".", .name = "d", .needs = &.{}, .argv = &ok, .environ = &environ },
-        .{ .directory = ".", .name = "e", .needs = &.{ 0, 3 }, .argv = &ok, .environ = &environ },
+        .{ .directory = ".", .name = "a", .needs = &.{}, .argv = ok, .environ = &environ },
+        .{ .directory = ".", .name = "b", .needs = &.{0}, .argv = fails, .environ = &environ },
+        .{ .directory = ".", .name = "c", .needs = &.{1}, .argv = ok, .environ = &environ },
+        .{ .directory = ".", .name = "d", .needs = &.{}, .argv = ok, .environ = &environ },
+        .{ .directory = ".", .name = "e", .needs = &.{ 0, 3 }, .argv = ok, .environ = &environ },
     };
     for ([_]usize{ 1, 3 }) |width| {
         const ended = try tasks(io, a, &environ, &given, width);

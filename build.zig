@@ -115,6 +115,7 @@ const release_halves_list = [2][]const Share{
             "a train's dry run runs each closing re-pin's generate against the trees being released, and refuses with what it says",
             "a release's graph holds each package at a version under one hash, in the plan and the run",
             "a train's plan takes up a release under way as its run does: its version, and the members after it moved onto it",
+            "a train's plan resolves each member as its run on GitHub does: a released tool's pin its batch's version commit does not contain is refused",
         } },
         .{ .root = "test/install.zig", .tests = &.{
             "an install of a name recorded under another prefix is refused, naming that install, unless --force moves it",
