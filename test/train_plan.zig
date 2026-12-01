@@ -202,6 +202,100 @@ test "a train's plan pins a member with nothing to release at its release, in ev
     for ([_][]const u8{ "a", "b", "z" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
 }
 
+test "a train's plan takes up a release under way as its run does: its version, and the members after it moved onto it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // l released 0.1.0, which d pins; then l's 0.2.0 cut and landed, and no tag on it: a
+    // release under way, as a red run leaves one. 0.2.0 is a new line, which no tidy moves d
+    // onto: only the train's re-pin does.
+    try w.package("l", "0.1.0", "");
+    try w.package("d", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("d", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("l")}) })));
+    try w.git("d", &.{ "add", "." });
+    try w.git("d", &.{ "commit", "--quiet", "-m", "Pin l" });
+    try w.git("d", &.{ "push", "--quiet", "origin", "main" });
+    try w.f.write("l", "build.zig.zon", try std.mem.replaceOwned(u8, w.f.a, try w.read("l", "build.zig.zon"), "\"0.1.0\"", "\"0.2.0\""));
+    try w.f.write("l", "CHANGELOG.md", try std.mem.replaceOwned(u8, w.f.a, try w.read("l", "CHANGELOG.md"), "## [Unreleased]\n\n", "## [Unreleased]\n\n## [0.2.0] - 2026-02-01\n\n### Changed\n\n- A new line.\n\n"));
+    try w.f.write("l", "lib.zig", "// 0.2.0\n");
+    try w.git("l", &.{ "add", "." });
+    try w.git("l", &.{ "commit", "--quiet", "-m", "Release v0.2.0" });
+    try w.git("l", &.{ "push", "--quiet", "origin", "main" });
+    const under_way = try w.head("l");
+    try w.change("d", "### Fixed\n\n- A fix.\n");
+    for ([_][]const u8{ "l", "d" }) |dir| try familyPolicy(&w, dir, "family");
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"l\", \"d\" } }\n");
+    const plan = try w.f.bay(".", &.{ "--workspace", "release" });
+    if (!succeeded(plan)) {
+        std.debug.print("the train refused at its plan:\n{s}\n", .{plan.stderr});
+        return error.TestUnexpectedResult;
+    }
+    for ([_][]const u8{ "1. l 0.2.0: under way at HEAD, its version commit made\n", "v0.2.0 taken up at HEAD, never cut again", "2. d 0.1.0 -> 0.1.1 (fix): its [Unreleased] section, and pins l 0.2.0" }) |line| if (!contains(plan.stdout, line)) {
+        std.debug.print("expected:\n{s}\nin the plan:\n{s}\n", .{ line, plan.stdout });
+        return error.TestUnexpectedResult;
+    };
+    // What the plan said is what the run did: l tagged at its head, on the version commit it
+    // was under way at, never cut again, and d released on it.
+    try std.testing.expectEqualStrings(try w.head("l"), try w.remoteAt("l", "refs/tags/v0.2.0"));
+    try w.git("l", &.{ "merge-base", "--is-ancestor", under_way, "v0.2.0" });
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, try w.read("l", "CHANGELOG.md"), "## [0.2.0]"));
+    try std.testing.expectEqualStrings(try w.head("d"), try w.remoteAt("d", "refs/tags/v0.1.1"));
+    try std.testing.expect(contains(try w.read("d", "build.zig.zon"), "?ref=v0.2.0#"));
+}
+
+test "a train names a release under way's re-pins in its own section, in its plan and its run, and tags it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // u pins l 0.1.0 and is under way at 0.1.1; l releases 0.2.0 in the batch, a new line, so
+    // the train moves u onto it: named under u's own [0.1.1], never in [Unreleased], which a
+    // release under way refuses.
+    try w.package("l", "0.1.0", "");
+    try w.package("u", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("u", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("l")}) })));
+    try w.git("u", &.{ "add", "." });
+    try w.git("u", &.{ "commit", "--quiet", "-m", "Pin l" });
+    try w.f.write("u", "build.zig.zon", try std.mem.replaceOwned(u8, w.f.a, try w.read("u", "build.zig.zon"), "\"0.1.0\"", "\"0.1.1\""));
+    try w.f.write("u", "CHANGELOG.md", try std.mem.replaceOwned(u8, w.f.a, try w.read("u", "CHANGELOG.md"), "## [Unreleased]\n\n", "## [Unreleased]\n\n## [0.1.1] - 2026-02-01\n\n### Fixed\n\n- A fix.\n\n"));
+    try w.git("u", &.{ "commit", "--quiet", "-am", "Release v0.1.1" });
+    try w.git("u", &.{ "push", "--quiet", "origin", "main" });
+    try w.change("l", "### Breaking\n\n- A new line.\n");
+    for ([_][]const u8{ "l", "u" }) |dir| try familyPolicy(&w, dir, "family");
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"l\", \"u\" } }\n");
+    const plan = try w.f.bay(".", &.{ "--workspace", "release" });
+    if (!succeeded(plan)) {
+        std.debug.print("the train refused:\n{s}\n", .{plan.stderr});
+        return error.TestUnexpectedResult;
+    }
+    try std.testing.expect(contains(plan.stdout, "2. u 0.1.1: under way at HEAD, its version commit made, and pins l 0.2.0 in its section\n"));
+    try std.testing.expectEqualStrings(try w.head("u"), try w.remoteAt("u", "refs/tags/v0.1.1"));
+    const log = try w.read("u", "CHANGELOG.md");
+    const own = std.mem.find(u8, log, "## [0.1.1]").?;
+    try std.testing.expect(std.mem.find(u8, log, "- Pins l 0.2.0.").? > own);
+    try std.testing.expect(contains(try w.read("u", "build.zig.zon"), "?ref=v0.2.0#"));
+}
+
+test "a train's plan refuses a release under way where its run does: entries waiting in its [Unreleased] section" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("l", "0.1.0", "");
+    try w.f.write("l", "build.zig.zon", try std.mem.replaceOwned(u8, w.f.a, try w.read("l", "build.zig.zon"), "\"0.1.0\"", "\"0.1.1\""));
+    try w.f.write("l", "CHANGELOG.md", try std.mem.replaceOwned(u8, w.f.a, try w.read("l", "CHANGELOG.md"), "## [Unreleased]\n\n", "## [Unreleased]\n\n## [0.1.1] - 2026-02-01\n\n### Fixed\n\n- A fix.\n\n"));
+    try w.git("l", &.{ "commit", "--quiet", "-am", "Release v0.1.1" });
+    try w.git("l", &.{ "push", "--quiet", "origin", "main" });
+    try w.change("l", "### Fixed\n\n- Another, in the wrong section.\n");
+    try familyPolicy(&w, "l", "family");
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"l\" } }\n");
+    const plan = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
+    try std.testing.expect(refused(plan));
+    try std.testing.expect(contains(plan.stderr, "l: CHANGELOG.md releases 0.1.1, which no tag names yet, and its [Unreleased] section lists entries, so the train would stop at it"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("l", "refs/tags/v0.1.1"));
+}
+
 test "a train's dry run runs each closing re-pin's generate against the trees being released, and refuses with what it says" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

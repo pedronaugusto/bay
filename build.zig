@@ -67,6 +67,8 @@ const release_halves_list = [2][]const Share{
             "a train's plan is what its run tags: a first release the manifest's version, a later one its change's",
             "a train's plan refuses the pins its run refuses: a package no member, pinned at a commit",
             "a train's dry run refuses a member not on its remote's default branch, as its run does",
+            "a train's plan refuses a release under way where its run does: entries waiting in its [Unreleased] section",
+            "a train names a release under way's re-pins in its own section, in its plan and its run, and tags it",
         } },
         .{ .root = "test/install.zig", .tests = &.{
             "an install replaces a program that is running, and names what still runs from the install before",
@@ -109,6 +111,7 @@ const release_halves_list = [2][]const Share{
             "a train's plan pins a member with nothing to release at its release, in every member's tree, as the run does",
             "a train's dry run runs each closing re-pin's generate against the trees being released, and refuses with what it says",
             "a release's graph holds each package at a version under one hash, in the plan and the run",
+            "a train's plan takes up a release under way as its run does: its version, and the members after it moved onto it",
         } },
         .{ .root = "test/install.zig", .tests = &.{
             "an install of a name recorded under another prefix is refused, naming that install, unless --force moves it",

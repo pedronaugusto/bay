@@ -164,14 +164,18 @@ fn findUnreleased(text: []const u8) ?Range {
 /// The body of release `version`'s section as written under its heading: what its GitHub
 /// Release says. Null where no section releases it.
 pub fn released(text: []const u8, version: std.SemanticVersion) ?[]const u8 {
+    const range = findReleased(text, version) orelse return null;
+    return std.mem.trim(u8, text[range.start..range.end], " \t\r\n");
+}
+
+/// Release `version`'s section of `text`, null where none releases it.
+fn findReleased(text: []const u8, version: std.SemanticVersion) ?Range {
     var offset: usize = 0;
     while (offset < text.len) {
         const end = std.mem.findScalarPos(u8, text, offset, '\n') orelse text.len;
         const line = text[offset..end];
-        if (std.mem.startsWith(u8, line, "## [")) if (std.mem.findScalar(u8, line, ']')) |close| if (parseVersion(line["## [".len..close])) |found| if (found.order(version) == .eq) {
-            const range = sectionAfter(text, offset);
-            return std.mem.trim(u8, text[range.start..range.end], " \t\r\n");
-        };
+        if (std.mem.startsWith(u8, line, "## [")) if (std.mem.findScalar(u8, line, ']')) |close| if (parseVersion(line["## [".len..close])) |found| if (found.order(version) == .eq)
+            return sectionAfter(text, offset);
         offset = end + 1;
     }
     return null;
@@ -279,7 +283,13 @@ fn parseSection(a: std.mem.Allocator, text: []const u8, range: Range, problem: *
 /// `text` with `entry` (a `- ` line) under `group` in the Unreleased section:
 /// after the group's last entry, or in a group of its own at the section's end.
 pub fn addEntry(a: std.mem.Allocator, text: []const u8, group: Group, entry: []const u8) ParseError![]const u8 {
-    const range = findUnreleased(text) orelse return error.NoUnreleased;
+    return addEntryInto(a, text, null, group, entry);
+}
+
+/// As `addEntry`, or with `into`, in that release's section: a release under way, which takes
+/// its changes in its own. A changelog with no such section is `NoUnreleased`'s.
+pub fn addEntryInto(a: std.mem.Allocator, text: []const u8, into: ?std.SemanticVersion, group: Group, entry: []const u8) ParseError![]const u8 {
+    const range = (if (into) |version| findReleased(text, version) else findUnreleased(text)) orelse return error.NoUnreleased;
     // Where the heading's line ends, and where the last line with text in the group, and in the section, end.
     var heading_end = std.mem.findScalarPos(u8, text, range.heading, '\n') orelse text.len;
     heading_end = @min(heading_end, text.len);
@@ -330,6 +340,11 @@ test "an entry goes under its group, or in a group of its own at the section's e
     try std.testing.expectEqualStrings(
         "## [Unreleased]\n\n### Changed\n\n- Pins x 1.0.0.\n\n### Fixed\n",
         try addEntry(a, "## [Unreleased]\n\n### Changed\n\n### Fixed\n", .changed, "- Pins x 1.0.0."),
+    );
+    // A release under way takes its entry in its own section, below an empty [Unreleased].
+    try std.testing.expectEqualStrings(
+        "## [Unreleased]\n\n## [0.2.0] - x\n\n### Fixed\n\n- F.\n\n### Changed\n\n- Pins x 1.0.0.\n\n## [0.1.0] - y\n",
+        try addEntryInto(a, "## [Unreleased]\n\n## [0.2.0] - x\n\n### Fixed\n\n- F.\n\n## [0.1.0] - y\n", .{ .major = 0, .minor = 2, .patch = 0 }, .changed, "- Pins x 1.0.0."),
     );
 }
 

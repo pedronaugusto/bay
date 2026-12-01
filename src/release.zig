@@ -1615,7 +1615,7 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
         try cut.section.write(&out.writer);
         try say.out(c.io, "{s}\n", .{out.written()});
         try say.out(c.io, "commit Release {s} on {s}\n", .{ plan.tag, up.branch });
-        releaseCopy(c, cut.manifest, cut.text, plan.version, null) catch |err| switch (err) {
+        releaseCopy(c, cut.manifest, cut.text, plan.version, null, .cut) catch |err| switch (err) {
             error.Reported => try say.fail(c.io, "the version commit, at {f}, does not build here, so it would not land: fix what it says above", .{plan.version}),
             else => return err,
         };
@@ -1835,11 +1835,14 @@ fn landCar(c: Context, cars: []const each.Car, landed: []const ?Landed, made: []
 /// The member pinned at the batch's version commits and at the releases there are (`bay tidy`,
 /// its normal dependencies' moved versions named in its CHANGELOG, committed), then landed.
 fn landMember(member: Context, cars: []const each.Car, landed: []const ?Landed, made: []const bool) !Landing {
-    _ = try releasable(member);
+    const up, _ = try releasable(member);
     const before_text = try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package});
+    // A release under way names its re-pins in its own section, which it takes its changes
+    // in (`land`); any other in [Unreleased].
+    const into = try underWay(member, up, before_text);
     const batch = try repinOntoBatch(member, cars, landed);
     try bayIn(member, &.{"tidy"});
-    _ = try committed(member, before_text);
+    _ = try committed(member, before_text, into);
     const now = try manifest.parse(member.a, try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package}));
     try pinsFetchable(member, now, cars, made);
     return land(member, .{ .push_unreleased = true }, batch);
@@ -1914,12 +1917,24 @@ fn closingTurn(c: Context, cars: []const each.Car, released: []const bool, car: 
 fn repinned(c: Context) !bool {
     const before_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     try bayIn(c, &.{"tidy"});
-    return committed(c, before_text);
+    return committed(c, before_text, null);
+}
+
+/// The version of the release under way in the package, if one is: CHANGELOG.md releases the
+/// version `manifest_text` names and no tag on the remote names it (`land`).
+fn underWay(c: Context, up: Upstream, manifest_text: [:0]const u8) !?std.SemanticVersion {
+    const parsed = try manifest.parse(c.a, manifest_text);
+    const current = changelog.parseVersion(parsed.version) orelse return null;
+    const log = try read(c, "CHANGELOG.md") orelse return null;
+    const history = try historyOf(c, log, current, try remoteTags(c, up.remote));
+    const newest = history.newest orelse return null;
+    return if (newest.order(current) == .eq and history.there == null) current else null;
 }
 
 /// What moved since the manifest was `before_text`, its normal dependencies' re-pins named in
-/// the CHANGELOG, committed; whether anything moved.
-fn committed(c: Context, before_text: [:0]const u8) !bool {
+/// the CHANGELOG, committed; whether anything moved. Named in [Unreleased], or with `into`, in
+/// the section of that release under way.
+fn committed(c: Context, before_text: [:0]const u8, into: ?std.SemanticVersion) !bool {
     const after_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     // The tree was clean (a release refuses one that is not): what changed is the tidy's.
     if ((try must(c, &.{ "status", "--porcelain" })).len == 0) return false;
@@ -1932,7 +1947,7 @@ fn committed(c: Context, before_text: [:0]const u8) !bool {
     if (named.len != 0) {
         const log = try read(c, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md: a re-pin is named in it", .{});
         const entry = try c.a.print("- Pins {s}.", .{try listed(c.a, named)});
-        try write(c, "CHANGELOG.md", changelog.addEntry(c.a, log, .changed, entry) catch |err| switch (err) {
+        try write(c, "CHANGELOG.md", changelog.addEntryInto(c.a, log, into, .changed, entry) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => try say.fail(c.io, "CHANGELOG.md has no `## [Unreleased]` section to name the re-pins in", .{}),
         });
@@ -1992,7 +2007,7 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
 fn pinAt(c: Context, name: []const u8, source: []const u8, before_text: [:0]const u8) !bool {
     try bayIn(c, &.{ "add", "--no-tidy", "--name", name, source });
     try bayIn(c, &.{"tidy"});
-    return committed(c, before_text);
+    return committed(c, before_text, null);
 }
 
 /// What `bay <args>` writes to its output, run in the package; a failure says so.
@@ -2052,10 +2067,12 @@ pub fn checkout(c: Context, name: []const u8) !struct { top: []const u8, package
 /// goes once it builds; one a failure leaves is replaced by the next one's. It builds in the
 /// package's own cache (`ZIG_LOCAL_CACHE_DIR`, which bay run in it passes on), so it compiles
 /// only what the package's builds have not, and the landing after it finds what it built.
-/// With `proven`, a train's plan: a copy whose inputs built before is not built again.
-fn releaseCopy(c: Context, manifest_text: [:0]const u8, log: []const u8, version: std.SemanticVersion, proven: ?Proven) !void {
+/// With `proven`, a train's plan: a copy whose inputs built before is not built again. A
+/// release under way (`.under_way`) is built as its run lands it: at HEAD, its section cut
+/// already, never cut again.
+fn releaseCopy(c: Context, manifest_text: [:0]const u8, log: []const u8, version: std.SemanticVersion, proven: ?Proven, at: Cut) !void {
     var problem: changelog.Problem = undefined;
-    const cut_log = changelog.cut(c.a, log, version, try today(c.a, c.io), &problem) catch |err| switch (err) {
+    const cut_log = if (at == .under_way) log else changelog.cut(c.a, log, version, try today(c.a, c.io), &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => try say.fail(c.io, "CHANGELOG.md:{d}: {s}", .{ problem.line, problem.what }),
     };
@@ -2087,16 +2104,21 @@ fn releaseCopy(c: Context, manifest_text: [:0]const u8, log: []const u8, version
 /// A car's release commit, made in a copy at the version it would tag, the re-pins of what it
 /// ships named in its section as the run names them, and configured (`releaseCopy`): a member
 /// that does not build at that version stops the plan, and the train before anything moves.
-fn carCopy(c: Context, name: []const u8, manifest_text: [:0]const u8, log: []const u8, shipped: []const []const u8, version: std.SemanticVersion, proven: Proven) !void {
-    const named = if (shipped.len == 0) log else changelog.addEntry(c.a, log, .changed, try c.a.print("- Pins {s}.", .{try listed(c.a, shipped)})) catch |err| switch (err) {
+fn carCopy(c: Context, name: []const u8, manifest_text: [:0]const u8, log: []const u8, shipped: []const []const u8, version: std.SemanticVersion, proven: Proven, at: Cut) !void {
+    const into: ?std.SemanticVersion = if (at == .under_way) version else null;
+    const named = if (shipped.len == 0) log else changelog.addEntryInto(c.a, log, into, .changed, try c.a.print("- Pins {s}.", .{try listed(c.a, shipped)})) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => try say.fail(c.io, "{s}: CHANGELOG.md has no `## [Unreleased]` section to name the re-pins in", .{name}),
     };
-    releaseCopy(c, manifest_text, named, version, proven) catch |err| switch (err) {
+    releaseCopy(c, manifest_text, named, version, proven, at) catch |err| switch (err) {
         error.Reported => try say.fail(c.io, "{s}: its release commit, at {f}, does not build here, so the train would stop at it: fix what it says above", .{ name, version }),
         else => return err,
     };
 }
+
+/// How a release commit is made: its [Unreleased] section cut to the version, or, a release
+/// under way, its version commit made already, taken up at HEAD.
+const Cut = enum { cut, under_way };
 
 /// The release commits a train's plan has built, each kept by its inputs: the copy's tree,
 /// the trees of the workspace members its build reaches (built from those trees at the
@@ -2232,14 +2254,28 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
         currents[number - 1] = current;
         // The version the run would tag, by the rule the run follows, from what it reads.
         const history = try historyOf(member, log, current, try remoteTags(member, up.remote));
+        try refusedAsRun(c, car.name, history, current, unreleased.empty(), up.remote);
+        // A release under way: CHANGELOG.md releases the manifest's version and no tag names
+        // it, its version commit made, landed or not. The run takes it up at HEAD, lands,
+        // proves and tags it (`land`), so the plan releases it at that version and plans the
+        // members after it onto it, as the run pins them (`repinOntoBatch`).
+        const under_way = history.newest != null and history.there == null;
+        var renamed: []const []const u8 = &.{};
         try say.out(c.io, "{d}. {s} {f}", .{ number, car.name, current });
-        if (change != .none) {
+        if (under_way) {
+            // Its pins moved to another version are named in its own section, as its run names
+            // them (`committed`).
+            renamed = try movedVersions(c.a, before.normal, after.normal, cars, car.needs, versions);
+            version.* = current;
+            try say.out(c.io, ": under way at HEAD, its version commit made", .{});
+            if (renamed.len != 0) try say.out(c.io, ", and pins {s} in its section", .{try listed(c.a, renamed)});
+        } else if (change != .none) {
             version.* = nextVersion(current, change, history);
             try say.out(c.io, " -> {f} ({t}{s}):", .{ version.*.?, change, if (history.first()) ", its first release" else "" });
             if (!unreleased.empty()) try say.out(c.io, " its [Unreleased] section", .{});
             if (shipped.items.len != 0) try say.out(c.io, "{s} pins {s}", .{ if (unreleased.empty()) "" else ", and", try listed(c.a, shipped.items) });
         } else try say.out(c.io, ": nothing to release", .{});
-        if (developed.items.len != 0) try say.out(c.io, "; develops with {s}{s}", .{ try listed(c.a, developed.items), if (change == .none) ", checked here and pushed with no tag" else "" });
+        if (developed.items.len != 0) try say.out(c.io, "; develops with {s}{s}", .{ try listed(c.a, developed.items), if (change == .none and !under_way) ", checked here and pushed with no tag" else "" });
         try say.out(c.io, "\n", .{});
         // What the train runs in it, run as a dry run (its tidy, and the `generate` step after),
         // then the steps it takes, so a clash shows before the first car moves.
@@ -2264,19 +2300,34 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
                 else => return err,
             };
         }
-        if (version.*) |v| try carCopy(planned, car.name, after_text, log, shipped.items, v, .{ .directory = kept, .reaches = reaches[number - 1] });
+        const at: Cut = if (under_way) .under_way else .cut;
+        if (version.*) |v| try carCopy(planned, car.name, after_text, log, if (under_way) renamed else shipped.items, v, .{ .directory = kept, .reaches = reaches[number - 1] }, at);
         if (version.*) |v| {
             const proved = if (try hostedOf(member, up)) |h|
                 try c.a.print("its full run on GitHub ({s} tier, {d} jobs at most at once, {d} on macOS) proves that head, and its tag goes on it once green", .{ h.tier, h.demand.jobs, h.demand.macos })
             else
                 try c.a.print("gated {s} before it lands, and tagged", .{gated.written()});
-            try say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; v{f} written from its section and committed; configured and built here (bay fetch, bay check) and landed on {s}; {s}, after the batch members it pins are tagged\n", .{ v, up.onto, proved });
+            const made_how = if (under_way) try c.a.print("v{f} taken up at HEAD, never cut again", .{v}) else try c.a.print("v{f} written from its section and committed", .{v});
+            try say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; {s}; configured and built here (bay fetch, bay check) and landed on {s}; {s}, after the batch members it pins are tagged\n", .{ made_how, up.onto, proved });
         } else if (developed.items.len != 0) {
             try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (try hostedOf(member, up) == null) try c.a.print(", gated {s},", .{gated.written()}) else "", up.onto });
         } else try say.out(c.io, "   then: nothing\n", .{});
     }
     try closingPlan(c, cars, versions, developed_with);
     return 0;
+}
+
+/// What the run refuses of a member's release history, refused in the plan before anything
+/// moves (`land`): a CHANGELOG releasing another version than the manifest's, a tag here that
+/// the remote lacks, and a release under way with entries waiting in [Unreleased], which it
+/// takes in its own section.
+fn refusedAsRun(c: Context, name: []const u8, history: History, current: std.SemanticVersion, unreleased_empty: bool, remote: []const u8) !void {
+    if (history.newest) |n| if (n.order(current) != .eq)
+        try say.fail(c.io, "{s}: build.zig.zon's .version is {f} and CHANGELOG.md's newest release is {f}, so the train would stop at it", .{ name, current, n });
+    if (history.here != null and history.there == null)
+        try say.fail(c.io, "{s}: v{f} is tagged here and not on {s}, so the train would stop at it: push the tag or delete it", .{ name, current, remote });
+    if (history.newest != null and history.there == null and !unreleased_empty)
+        try say.fail(c.io, "{s}: CHANGELOG.md releases {f}, which no tag names yet, and its [Unreleased] section lists entries, so the train would stop at it: a release under way takes its fixes in its own section, so move them under [{f}]", .{ name, current, current });
 }
 
 /// The plan's closing pass: a development pin left out of the order, on a member after it. Its
@@ -2319,6 +2370,28 @@ fn put(a: std.mem.Allocator, list: *std.ArrayList([]const u8), name: []const u8,
         return;
     };
     try list.append(a, pin);
+}
+
+/// `name version` of each normal dependency whose version a train's re-pins would move, as its
+/// run names them (`committed`): moved by the tidy (`after` against `before`), or a member
+/// before it the plan releases (`versions`, of `cars`, by `needs`) at another version than
+/// `before` pins it.
+fn movedVersions(a: std.mem.Allocator, before: []const manifest.Dependency, after: []const manifest.Dependency, cars: []const each.Car, needs: []const usize, versions: []const ?std.SemanticVersion) ![]const []const u8 {
+    var out = try moved(a, before, after, .version);
+    for (needs) |need| {
+        const v = versions[need] orelse continue;
+        const name = cars[need].name;
+        const was = for (before) |dependency| {
+            if (!std.mem.eql(u8, dependency.name, name)) continue;
+            break switch (dependency.source) {
+                .remote => |remote| if (manifest.named(remote.hash)) |n| n.version else null,
+                .path => null,
+            };
+        } else continue;
+        if (was) |w| if (w.order(v) == .eq) continue;
+        try put(a, &out, name, try a.print("{s} {f}", .{ name, v }));
+    }
+    return out.items;
 }
 
 /// `name version` of each dependency `after` pins at another hash than `before`; with
