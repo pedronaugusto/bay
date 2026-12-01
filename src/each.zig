@@ -18,10 +18,14 @@ const Member = struct {
     name: []const u8,
     /// Indices of the members it depends on.
     needs: []const usize,
+    /// What runs in it, whole, and with what environment: its own task's (`tasks`); null for
+    /// the run's command in the run's environment.
+    argv: ?[]const []const u8 = null,
+    environ: ?*const std.process.Environ.Map = null,
 };
 
 /// How a member's run ended: published once, by its own task.
-const Ended = struct {
+pub const Ended = struct {
     outcome: enum { ok, failed, skipped },
     /// The member that failed, for one skipped.
     because: ?usize = null,
@@ -46,12 +50,19 @@ const Run = struct {
     changed: aegis.Condition = .init(),
     /// The terminal, which members write to whole, one at a time.
     terminal: aegis.BlockingGuarded(Terminal) = .init(.{}),
+    /// Told when a member has written, under the terminal's guard.
+    wrote: aegis.Condition = .init(),
+    /// Whether members write in their order, each once every member before it has: a
+    /// member needs only members before it, so none waits on one after it.
+    in_order: bool = false,
 };
 
 /// What the members share through the terminal's guard.
 const Terminal = struct {
     /// The first write to it that failed: the run has then failed, whatever its members did.
     unwritten: ?Io.Writer.Error = null,
+    /// How many members have written, in order (`Run.in_order`).
+    written: usize = 0,
 };
 
 pub fn run(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, jobs: ?usize, command: []const []const u8) !u8 {
@@ -86,6 +97,46 @@ pub fn run(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map
     };
     try say.note(io, "{d} of {d} members ok", .{ members.len - failed, members.len });
     return if (failed == 0) 0 else 1;
+}
+
+/// One member's task in `tasks`: its directory and name, the indices of the tasks before it
+/// it needs, and what runs in it, whole (its program first), with what environment.
+pub const Task = struct {
+    directory: []const u8,
+    name: []const u8,
+    needs: []const usize,
+    argv: []const []const u8,
+    environ: *const std.process.Environ.Map,
+};
+
+/// Runs `given`, at most `width` at once, each once the tasks it needs ended ok (skipped where
+/// one did not), each one's output written whole, in their order: a task's lines together, the
+/// tasks' as listed. How each ended, by index.
+pub fn tasks(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, given: []const Task, width: usize) ![]const Ended {
+    const members = try a.alloc(Member, given.len);
+    for (members, given) |*member, task| member.* = .{ .directory = task.directory, .name = task.name, .needs = task.needs, .argv = task.argv, .environ = task.environ };
+    const ended = try a.alloc(?Ended, members.len);
+    @memset(ended, null);
+    var state: Run = .{
+        .io = io,
+        .environ = environ,
+        .bay = environ.get("BAY").?, // safe: main sets BAY before any command
+        .command = &.{},
+        .members = members,
+        .board = .init(.{ .ended = ended, .free = @max(width, 1) }),
+        .in_order = true,
+    };
+    var group: Io.Group = .init;
+    for (0..members.len) |index| group.concurrent(io, one, .{ &state, index }) catch |err| {
+        for (index..members.len) |unstarted| publish(&state, unstarted, .{ .outcome = .failed });
+        try group.await(io);
+        try say.fail(io, "could not start a task per member: {t}", .{err});
+    };
+    try group.await(io);
+    if (state.terminal.teardown().unwritten) |err| return err;
+    const out = try a.alloc(Ended, members.len);
+    for (out, state.board.teardown().ended) |*end, got| end.* = got.?; // safe: every task published its end
+    return out;
 }
 
 /// A member as a train takes it: after each member it needs, which are
@@ -230,7 +281,7 @@ fn one(state: *Run, index: usize) void {
     var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
     defer arena.deinit();
     const attempted = attempt(state, member, arena.allocator());
-    report(state, member, attempted);
+    report(state, index, member, attempted);
     publish(state, index, attempted.ended);
 }
 
@@ -246,11 +297,11 @@ fn attempt(state: *Run, member: *const Member, a: std.mem.Allocator) Attempt {
     take(state) catch return .{ .ended = .{ .outcome = .failed }, .stderr = "bay: more members wait than a condition holds\n" };
     defer give(state);
     const failed: Ended = .{ .outcome = .failed };
-    const argv = std.mem.concat(a, []const u8, &.{ &.{state.bay}, state.command }) catch return .{ .ended = failed, .stderr = "bay: out of memory\n" };
+    const argv = member.argv orelse (std.mem.concat(a, []const u8, &.{ &.{state.bay}, state.command }) catch return .{ .ended = failed, .stderr = "bay: out of memory\n" });
     const result = intake.run(a, io, .{
         .argv = argv,
         .cwd = .{ .path = member.directory },
-        .environ_map = state.environ,
+        .environ_map = member.environ orelse state.environ,
         .stdout_limit = .limited(64 << 20),
         .stderr_limit = .limited(64 << 20),
     }) catch |err| return .{ .ended = failed, .stderr = a.print("bay: could not run bay: {t}\n", .{err}) catch "bay: could not run bay\n" };
@@ -298,10 +349,22 @@ fn publish(state: *Run, index: usize, ended: Ended) void {
 }
 
 /// A member's output, whole, under how it ended.
-fn report(state: *Run, member: *const Member, attempted: Attempt) void {
+fn report(state: *Run, index: usize, member: *const Member, attempted: Attempt) void {
     var guard = state.terminal.acquireUncancelable(state.io);
     defer guard.deinit(state.io);
+    // In order, it waits for the members before it to write first.
+    if (state.in_order) while (guard.value().written != index) guard.waitUncancelable(&state.wrote, state.io, .none) catch |err| switch (err) {
+        error.Timeout => unreachable, // unreachable: the wait has no deadline
+        error.WaiterLimit => {
+            guard.value().unwritten = error.WriteFailed;
+            break;
+        },
+    };
     const terminal = guard.value();
+    defer {
+        terminal.written += 1;
+        state.wrote.broadcast(state.io);
+    }
     if (terminal.unwritten != null) return;
     write(state, member, attempted) catch |err| {
         terminal.unwritten = err;
@@ -393,4 +456,32 @@ test "a member waits for the tools it is developed with, unless that closes a ri
     try std.testing.expectEqualSlices(usize, &.{1}, all[2]);
     // ensign lands after preflight, the tool its gate runs.
     try std.testing.expectEqualSlices(usize, &.{ 0, 2 }, all[3]);
+}
+
+test "tasks run each once the tasks it needs ended ok, skip one whose need failed, and run the independent ones" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("BAY", "bay");
+    const ok = [_][]const u8{ "/bin/sh", "-c", "exit 0" };
+    const fails = [_][]const u8{ "/bin/sh", "-c", "exit 1" };
+    // a ok; b needs a and fails; c needs b, skipped; d needs nothing; e needs a and d.
+    const given = [_]Task{
+        .{ .directory = ".", .name = "a", .needs = &.{}, .argv = &ok, .environ = &environ },
+        .{ .directory = ".", .name = "b", .needs = &.{0}, .argv = &fails, .environ = &environ },
+        .{ .directory = ".", .name = "c", .needs = &.{1}, .argv = &ok, .environ = &environ },
+        .{ .directory = ".", .name = "d", .needs = &.{}, .argv = &ok, .environ = &environ },
+        .{ .directory = ".", .name = "e", .needs = &.{ 0, 3 }, .argv = &ok, .environ = &environ },
+    };
+    for ([_]usize{ 1, 3 }) |width| {
+        const ended = try tasks(io, a, &environ, &given, width);
+        try std.testing.expectEqual(.ok, ended[0].outcome);
+        try std.testing.expectEqual(.failed, ended[1].outcome);
+        try std.testing.expectEqual(.skipped, ended[2].outcome);
+        try std.testing.expectEqual(1, ended[2].because.?);
+        try std.testing.expectEqual(.ok, ended[3].outcome);
+        try std.testing.expectEqual(.ok, ended[4].outcome);
+    }
 }

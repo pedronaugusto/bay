@@ -72,7 +72,7 @@ pub const Cli = struct {
         .options = .{
             .locked = .{ .global = true, .help = "Refuse to change a manifest, as CI should" },
             .workspace = .{ .help = "Run the command in every member of the workspace, each after the members it ships with and is developed with" },
-            .jobs = .{ .short = 'j', .help = "With --workspace, run at most this many members at once; one per CPU by default" },
+            .jobs = .{ .short = 'j', .help = "With --workspace, run at most this many members at once; one per CPU by default. A train (release) builds its plan's members at once within this many jobs, each with its share; the cores the machine gave it (HEAVY_CORES), else one per CPU, by default" },
         },
         .commands = .{
             .build = .{ .help = "Run zig build, the package's install step, with the arguments given" },
@@ -151,6 +151,7 @@ const Release = struct {
     dry_run: bool = false,
     no_push: bool = false,
     gate_bundle: ?[]const u8 = null,
+    plan_member: ?[]const u8 = null,
     package: []const u8 = ".",
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Release the package: the version its CHANGELOG's [Unreleased] section makes, committed as its version commit. Where its ci.yml runs a full tier on GitHub, that commit is configured and built here (bay fetch, bay check) and landed on the default branch, and its full run, dispatched at that commit on release/vX.Y.Z, proves it before an annotated tag naming the run goes on it; otherwise it is gated here and on the machines in bay's machines.zon, then landed and tagged. Pushes go over SSH; on GitHub, its release is published with the section as its notes and, where the build has a dist step, the programs it makes and their SHA256SUMS. GITHUB_TOKEN, else gh's login, authorizes GitHub",
@@ -158,6 +159,7 @@ const Release = struct {
             .dry_run = .{ .help = "Print the version, the section as it will be written and the plan, and configure the version commit in a copy of the package; change nothing in it" },
             .no_push = .{ .help = "Commit and check (or gate), and push nothing: the commit is held here for a later bay release to land without checking it again" },
             .gate_bundle = .{ .hidden = true, .value_name = "DIRECTORY", .help = "A machine's side of a release: the commit on stdin, gated in a repository at DIRECTORY" },
+            .plan_member = .{ .hidden = true, .value_name = "SPEC", .help = "A train's plan's build of one member, as the plan wrote it at SPEC" },
             .package = .{ .hidden = true, .help = "With --gate-bundle, the package's directory in the repository" },
         },
     };
@@ -432,11 +434,16 @@ fn releaseCommand(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Ma
     // call the gate green).
     _ = environ.swapRemove("ZIG");
     if (args.gate_bundle) |directory| return machines.receive(io, a, environ, directory, args.package);
+    if (args.plan_member) |spec| {
+        try release.planMember(.{ .io = io, .a = a, .environ = environ, .package = try Io.Dir.cwd().realPathFileAlloc(io, ".", a) }, spec);
+        return 0;
+    }
     if (cli.workspace) {
-        if (cli.jobs != null) try say.fail(io, "a train lands one member at a time and paces its runs on GitHub to the account runners: --jobs is for other commands", .{});
         if (args.no_push) try say.fail(io, "a train lands each version commit before the next member pins it: --no-push is for one package", .{});
         const here = try Io.Dir.cwd().realPathFileAlloc(io, ".", a);
-        return release.train(.{ .io = io, .a = a, .environ = environ, .package = here }, .{ .dry_run = args.dry_run });
+        // Its plan's member builds share `--jobs` at once (`release.trainJobs`).
+        const jobs: ?usize = if (cli.jobs) |j| j.raw() else null;
+        return release.train(.{ .io = io, .a = a, .environ = environ, .package = here }, .{ .dry_run = args.dry_run, .jobs = jobs });
     }
     _ = try release.run(.{ .io = io, .a = a, .environ = environ, .package = try findPackage(io, a) }, .{ .dry_run = args.dry_run, .no_push = args.no_push });
     return 0;

@@ -2,8 +2,8 @@
 //! pinned at the release before it; a development pin the member's origin does not hold
 //! refused; each member built on the pins the train moved it to, before anything moves and
 //! only again when its inputs changed; a member's maintenance line released from its
-//! line's branch; and the version commits landed and proved on GitHub at once, each
-//! tagged as its run is green.
+//! line's branch; and the version commits landed and proved on GitHub as they land, each
+//! tagged as its run is green, and none dispatched once a member it depends on is red.
 const std = @import("std");
 const fixture = @import("fixture.zig");
 const refused = fixture.refused;
@@ -15,6 +15,7 @@ const today = release_world.today;
 const familyPolicy = release_world.familyPolicy;
 const FakeGitHub = release_world.FakeGitHub;
 const onGitHub = release_world.onGitHub;
+const holdPushes = release_world.holdPushes;
 
 test "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -367,7 +368,73 @@ test "a train run again builds only the release commits whose inputs changed sin
     try std.testing.expectError(error.FileNotFound, w.f.tmp.dir.access(w.f.io, ".zig-cache/bay/train-proven", .{}));
 }
 
-test "a train lands each version commit pinned at those before it, proves the heads on GitHub at once, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents waiting until its fix" {
+/// What GitHub answers of `repository`'s full run `id` on the candidate ref whose file is
+/// `head`: its dispatch, its run listed and ended `end` ("success" or "failure"), its jobs (the
+/// last look at it, which writes `mark` where given), and its GitHub Release, made.
+fn runRoutes(a: std.mem.Allocator, repository: []const u8, id: u64, end: []const u8, head: []const u8, mark: []const u8) ![]const FakeGitHub.Route {
+    const at = try a.print("/repos/o/{s}", .{repository});
+    const page = try a.print("https://github.com/o/{s}/actions/runs/{d}", .{ repository, id });
+    const listed = try a.print("{{\"workflow_runs\":[{{\"id\":{d},\"head_sha\":\"{{head}}\",\"status\":\"queued\",\"created_at\":\"2999-01-01T00:00:00Z\",\"html_url\":\"{s}\"}}]}}", .{ id, page });
+    const ended = try a.print("{{\"id\":{d},\"head_sha\":\"{{head}}\",\"status\":\"completed\",\"conclusion\":\"{s}\",\"html_url\":\"{s}\"}}", .{ id, end, page });
+    const jobs = try a.print("{{\"jobs\":[{{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"{s}\"}}]}}", .{end});
+    const made = try a.print("{{\"id\":{d},\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/{s}/releases/tag/v0.1.1\"}}", .{ id, repository });
+    const Reply = FakeGitHub.Reply;
+    return a.dupe(FakeGitHub.Route, &.{
+        .{ .target = try a.print("{s}/actions/workflows/ci.yml/dispatches", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .no_content, .body = "" }}) },
+        .{ .target = try a.print("{s}/actions/runs?", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = listed, .head = head }}) },
+        .{ .target = try a.print("{s}/actions/runs/{d}/jobs", .{ at, id }), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = jobs, .mark = mark }}) },
+        .{ .target = try a.print("{s}/actions/runs/{d}", .{ at, id }), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = ended, .head = head }}) },
+        .{ .target = try a.print("{s}/releases/tags/", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }}) },
+        .{ .target = try a.print("{s}/releases", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .created, .body = made }}) },
+    });
+}
+
+/// Where in what `fake` was asked the first request whose target starts with `target` is.
+fn askedAt(fake: *const FakeGitHub, target: []const u8) ?usize {
+    for (fake.seen.items, 0..) |seen, index| if (std.mem.startsWith(u8, seen.target, target)) return index;
+    return null;
+}
+
+test "a train dispatches a member's run as it lands after a red run, where it does not depend on the red member, and tags it once green" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    // core and b, both on GitHub and the family's, neither pinning the other.
+    for ([_][]const u8{ "core", "b" }) |dir| {
+        try w.package(dir, "0.1.0", "");
+        _ = try onGitHub(&w, dir);
+        try familyPolicy(&w, dir, "family");
+        try w.change(dir, "### Fixed\n\n- A fix.\n");
+    }
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
+    // b lands once core's run is red: its pushes wait for core's last look.
+    const red_seen = try w.path("core-red");
+    try holdPushes(&w, "ssh-home/o/b.git/hooks/pre-receive", red_seen);
+    const home = try w.path("ssh-home");
+    const core_head = try std.fs.path.join(a, &.{ home, "o", "core.git", "refs", "heads", "release", "v0.1.1" });
+    const b_head = try std.fs.path.join(a, &.{ home, "o", "b.git", "refs", "heads", "release", "v0.1.1" });
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    const run = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
+        try runRoutes(a, "core", 11, "failure", core_head, red_seen),
+        try runRoutes(a, "b", 12, "success", b_head, ""),
+    }));
+    try std.testing.expect(refused(run));
+    for (fake.seen.items) |seen| try std.testing.expect(!std.mem.startsWith(u8, seen.target, "/repos/o/core/releases"));
+    // b's run dispatched after core's red, and b tagged on its green run.
+    try std.testing.expect(askedAt(&fake, "/repos/o/core/actions/runs/11/jobs").? < askedAt(&fake, "/repos/o/b/actions/workflows/ci.yml/dispatches").?);
+    try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
+    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/12", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
+    try std.testing.expectEqualStrings("", try w.remoteAt("core", "refs/tags/v0.1.1"));
+    try std.testing.expectEqualStrings(try w.head("core"), try w.remoteAt("core", "refs/heads/main"));
+    for ([_][]const u8{ "core", "b" }) |dir| try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/heads/release/v0.1.1"));
+    try std.testing.expect(contains(run.stderr, "core: red"));
+    try std.testing.expect(contains(run.stderr, "b: released v0.1.1"));
+}
+
+test "a train lands each version commit pinned at those before it, proves the heads on GitHub as they land, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents undispatched until its fix" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -392,34 +459,16 @@ test "a train lands each version commit pinned at those before it, proves the he
     defer fake.server.deinit(w.f.io);
     const core_head = try std.fs.path.join(a, &.{ bare_core, "refs", "heads", "release", "v0.1.1" });
     const b_head = try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "release", "v0.1.1" });
-    const listing = "{\"workflow_runs\":[{\"id\":ID,\"head_sha\":\"{head}\",\"status\":\"queued\",\"created_at\":\"2999-01-01T00:00:00Z\",\"html_url\":\"https://github.com/o/R/actions/runs/ID\"}]}";
-    const ended = "{\"id\":ID,\"head_sha\":\"{head}\",\"status\":\"completed\",\"conclusion\":\"END\",\"html_url\":\"https://github.com/o/R/actions/runs/ID\"}";
-    const Run = struct {
-        fn of(al: std.mem.Allocator, text: []const u8, repository: []const u8, id: []const u8, end: []const u8) ![]const u8 {
-            return std.mem.replaceOwned(u8, al, try std.mem.replaceOwned(u8, al, try std.mem.replaceOwned(u8, al, text, "ID", id), "/R/", try al.print("/{s}/", .{repository})), "END", end);
-        }
-    };
-    const jobs_green = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"success\"}]}";
-    const jobs_red = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"failure\"}]}";
+    // b lands once core's run is red: its pushes wait for core's last look.
+    const red_seen = try w.path("core-red");
+    try holdPushes(&w, "ssh-home/o/b.git/hooks/pre-receive", red_seen);
 
-    // core's run red, b's green: core's version commit landed and untagged, and b, which pins
-    // it, proved and untagged, waiting on it.
-    const first = try fake.bay(&w, ".", &.{ "--workspace", "release" }, "t", &.{
-        .{ .status = .no_content, .body = "" },
-        .{ .status = .no_content, .body = "" },
-        .{ .status = .ok, .body = try Run.of(a, listing, "core", "11", ""), .head = core_head },
-        .{ .status = .ok, .body = try Run.of(a, ended, "core", "11", "failure"), .head = core_head },
-        .{ .status = .ok, .body = jobs_red },
-        .{ .status = .ok, .body = try Run.of(a, listing, "b", "12", ""), .head = b_head },
-        .{ .status = .ok, .body = try Run.of(a, ended, "b", "12", "success"), .head = b_head },
-        .{ .status = .ok, .body = jobs_green },
-    });
+    // core's run red: core's version commit landed and untagged, and b, which pins it, landed
+    // and never dispatched, as it could not be tagged; named waiting on core's red run.
+    const first = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try runRoutes(a, "core", 11, "failure", core_head, red_seen));
     try std.testing.expect(refused(first));
-    const seen = fake.seen.items;
-    try std.testing.expectEqual(8, seen.len);
-    // Both runs dispatched before either is looked at: the batch's runs go at once.
-    try std.testing.expectEqualStrings("/repos/o/core/actions/workflows/ci.yml/dispatches", seen[0].target);
-    try std.testing.expectEqualStrings("/repos/o/b/actions/workflows/ci.yml/dispatches", seen[1].target);
+    for (fake.seen.items) |seen| try std.testing.expect(std.mem.startsWith(u8, seen.target, "/repos/o/core/actions/"));
+    try std.testing.expect(askedAt(&fake, "/repos/o/core/actions/runs/11/jobs") != null);
     const core_landed = try w.head("core");
     const b_landed = try w.head("b");
     // b's version commit pins core's, as core's tag will name it.
@@ -431,36 +480,26 @@ test "a train lands each version commit pinned at those before it, proves the he
         try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/tags/v0.1.1"));
         try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/heads/release/v0.1.1"));
     }
-    try std.testing.expect(contains(first.stderr, "b: not tagged, as it pins core's version commit, which is not"));
+    try std.testing.expect(contains(first.stderr, "b v0.1.1: not dispatched, as it waits on core v0.1.1's red run"));
+    try std.testing.expect(contains(first.stderr, "b: its full run was not dispatched, as it depends on core, whose run is red"));
     try std.testing.expect(contains(first.stderr, "core: red"));
-    try std.testing.expect(contains(first.stderr, "b: waiting"));
+    try std.testing.expect(contains(first.stderr, "b: waits on core's red run"));
+    try std.testing.expect(std.mem.find(u8, first.stderr, "unproved") == null);
 
     // core's fix lands on it, its line in its own section; the train takes both releases up: b
     // pinned at core's new head, the same version, named once in its CHANGELOG; each tagged as
-    // its run is green: core while b's run goes on, b after it.
+    // its run is green and the members it pins are: core, then b.
     const log = try w.read("core", "CHANGELOG.md");
     try w.f.write("core", "CHANGELOG.md", try std.mem.replaceOwned(u8, a, log, "- A fix.\n", "- A fix.\n- Its fix.\n"));
     try w.git("core", &.{ "commit", "--quiet", "-am", "Its fix" });
-    const second = try fake.bay(&w, ".", &.{ "--workspace", "release" }, "t", &.{
-        .{ .status = .no_content, .body = "" },
-        .{ .status = .no_content, .body = "" },
-        .{ .status = .ok, .body = try Run.of(a, listing, "core", "21", ""), .head = core_head },
-        .{ .status = .ok, .body = try Run.of(a, ended, "core", "21", "success"), .head = core_head },
-        .{ .status = .ok, .body = jobs_green },
-        .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" },
-        .{ .status = .created, .body = "{\"id\":1,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/core/releases/tag/v0.1.1\"}" },
-        .{ .status = .ok, .body = try Run.of(a, listing, "b", "22", ""), .head = b_head },
-        .{ .status = .ok, .body = try Run.of(a, ended, "b", "22", "success"), .head = b_head },
-        .{ .status = .ok, .body = jobs_green },
-        .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" },
-        .{ .status = .created, .body = "{\"id\":2,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/b/releases/tag/v0.1.1\"}" },
-    });
+    const second = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
+        try runRoutes(a, "core", 21, "success", core_head, ""),
+        try runRoutes(a, "b", 22, "success", b_head, ""),
+    }));
     if (!succeeded(second)) std.debug.print("{s}\n", .{second.stderr});
     try std.testing.expect(succeeded(second));
-    // core's GitHub Release, which follows its tag, was asked for before b's run was looked for.
-    try std.testing.expect(std.mem.startsWith(u8, fake.seen.items[5].target, "/repos/o/core/releases"));
-    try std.testing.expect(std.mem.startsWith(u8, fake.seen.items[7].target, "/repos/o/b/actions/runs"));
-    try std.testing.expect(std.mem.find(u8, second.stderr, "released core v0.1.1").? < std.mem.find(u8, second.stderr, "b v0.1.1: its full run is https").?);
+    // Both runs dispatched, each as its member landed.
+    try std.testing.expect(askedAt(&fake, "/repos/o/b/actions/workflows/ci.yml/dispatches") != null);
     const core_tagged = try w.head("core");
     try std.testing.expectEqualStrings("Its fix", try w.out("core", &.{ "log", "-1", "--format=%s" }));
     try std.testing.expectEqualStrings(core_tagged, try w.remoteAt("core", "refs/tags/v0.1.1"));

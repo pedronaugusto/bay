@@ -267,11 +267,29 @@ pub fn refusePushes(w: *World, hook: []const u8) !void {
     try file.setPermissions(w.f.io, .executable_file);
 }
 
+/// Each push to the remote whose pre-receive hook is `hook` waits until the file `mark` is
+/// there (a minute at most), so a test orders the push after what writes it.
+pub fn holdPushes(w: *World, hook: []const u8, mark: []const u8) !void {
+    const forward = try std.mem.replaceOwned(u8, w.f.a, mark, "\\", "/");
+    try w.f.write(".", hook, try w.f.a.print("#!/bin/sh\nlooks=0\nwhile [ ! -f '{s}' ] && [ $looks -lt 600 ]; do sleep 0.1; looks=$((looks + 1)); done\nexit 0\n", .{forward}));
+    // Opened for writing: Windows changes a file's attributes only through a handle that may write them.
+    const file = try w.f.tmp.dir.openFile(w.f.io, hook, .{ .mode = .read_write });
+    defer file.close(w.f.io);
+    try file.setPermissions(w.f.io, .executable_file);
+}
+
 /// GitHub's API as a test scripts it: a server on the loopback that answers each request in
-/// turn, one connection per request, and keeps what each asked. `stop` ends `serve`.
+/// turn (`replies`), or by what it asks (`routes`), one connection per request, and keeps what
+/// each asked. `stop` ends `serve`.
 pub const FakeGitHub = struct {
     server: Io.net.Server,
     replies: []const Reply = &.{},
+    /// Where set, each request is answered by the first route its target starts with, in place
+    /// of `replies`: the route's replies in turn, its last again once they are spent; one no
+    /// route takes is answered 500 (and kept, for the test to see).
+    routes: []const Route = &.{},
+    /// How many of each route's replies are given.
+    given: []usize = &.{},
     seen: std.ArrayList(Seen) = .empty,
     /// Set by `stop`: the connection `serve` takes next ends it, unanswered.
     stopping: std.atomic.Value(bool) = .init(false),
@@ -280,7 +298,9 @@ pub const FakeGitHub = struct {
     head_from: []const u8 = "",
 
     /// `head`, where set, is the ref file read for `{head}` in this reply in place of `head_from`.
-    pub const Reply = struct { status: std.http.Status, body: []const u8, head: []const u8 = "" };
+    /// `mark`, where set, is a file written once the reply is sent.
+    pub const Reply = struct { status: std.http.Status, body: []const u8, head: []const u8 = "", mark: []const u8 = "" };
+    pub const Route = struct { target: []const u8, replies: []const Reply };
     const Seen = struct { method: std.http.Method, target: []const u8, authorization: []const u8, body: []const u8 };
 
     pub fn init(io: Io) !FakeGitHub {
@@ -293,6 +313,12 @@ pub const FakeGitHub = struct {
     }
 
     pub fn serve(f: *FakeGitHub, io: Io, a: std.mem.Allocator) void {
+        if (f.routes.len != 0) while (true) {
+            const stream = f.server.accept(io) catch return;
+            defer stream.close(io);
+            if (f.stopping.load(.acquire)) return;
+            f.answer(io, a, stream, null) catch return;
+        };
         for (f.replies) |reply| {
             const stream = f.server.accept(io) catch return;
             defer stream.close(io);
@@ -310,7 +336,8 @@ pub const FakeGitHub = struct {
         wake.close(io);
     }
 
-    pub fn answer(f: *FakeGitHub, io: Io, a: std.mem.Allocator, stream: Io.net.Stream, reply: Reply) !void {
+    /// `scripted`, or where null the reply of the route the request's target starts with.
+    pub fn answer(f: *FakeGitHub, io: Io, a: std.mem.Allocator, stream: Io.net.Stream, scripted: ?Reply) !void {
         var in_buffer: [16 * 1024]u8 = @splat(0);
         var out_buffer: [16 * 1024]u8 = @splat(0);
         var in = stream.reader(io, &in_buffer);
@@ -327,12 +354,19 @@ pub const FakeGitHub = struct {
         var body_buffer: [4096]u8 = @splat(0);
         const body = try (asked.readerExpectNone(&body_buffer)).allocRemaining(a, .limited(1 << 20));
         try f.seen.append(a, .{ .method = method, .target = target, .authorization = authorization, .body = body });
+        const reply = scripted orelse for (f.routes, f.given) |route, *given| {
+            if (!std.mem.startsWith(u8, target, route.target)) continue;
+            const next = route.replies[given.*];
+            given.* = @min(given.* + 1, route.replies.len - 1);
+            break next;
+        } else Reply{ .status = .internal_server_error, .body = "{\"message\":\"no route\"}" };
         const head_from = if (reply.head.len != 0) reply.head else f.head_from;
         const sent = if (head_from.len != 0 and std.mem.find(u8, reply.body, "{head}") != null) sent: {
             const commit = std.mem.trim(u8, try Io.Dir.cwd().readFileAlloc(io, head_from, a, .limited(256)), " \r\n");
             break :sent try std.mem.replaceOwned(u8, a, reply.body, "{head}", commit);
         } else reply.body;
         try asked.respond(sent, .{ .status = reply.status, .keep_alive = false });
+        if (reply.mark.len != 0) try Io.Dir.cwd().writeFile(io, .{ .sub_path = reply.mark, .data = "" });
     }
 
     /// `bay release` in `dir` with this API and `token`, the replies answered in turn.
@@ -343,6 +377,18 @@ pub const FakeGitHub = struct {
     /// bay's `command` in `dir` with this API and `token`, the replies answered in turn.
     pub fn bay(f: *FakeGitHub, w: *World, dir: []const u8, command: []const []const u8, token: []const u8, replies: []const Reply) !std.process.RunResult {
         f.replies = replies;
+        return f.run(w, dir, command, token);
+    }
+
+    /// bay's `command` in `dir` with this API and `token`, each request answered by its route.
+    pub fn routed(f: *FakeGitHub, w: *World, dir: []const u8, command: []const []const u8, token: []const u8, routes: []const Route) !std.process.RunResult {
+        f.routes = routes;
+        f.given = try w.f.a.alloc(usize, routes.len);
+        @memset(f.given, 0);
+        return f.run(w, dir, command, token);
+    }
+
+    fn run(f: *FakeGitHub, w: *World, dir: []const u8, command: []const []const u8, token: []const u8) !std.process.RunResult {
         f.seen = .empty;
         try w.f.env.put("GITHUB_API_URL", try f.url(w.f.a));
         try w.f.env.put("GITHUB_TOKEN", token);

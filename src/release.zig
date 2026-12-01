@@ -69,6 +69,10 @@ pub const Options = struct {
     /// development build's package by its directory, and a check in the tree compiled it all
     /// again.
     as_planned: bool = false,
+    /// A train's builds at once, at most (`--jobs`): its plan's member builds share them, each
+    /// built with its share. Null: the cores the machine gave the train (`HEAVY_CORES`), else
+    /// its CPUs.
+    jobs: ?usize = null,
 };
 
 pub const Outcome = union(enum) {
@@ -378,7 +382,7 @@ fn releaseOne(c: Context, options: Options) !Outcome {
         .gated => try tagLanded(landed, null),
         .green => |page| try tagLanded(landed, page),
         .red => |what| try say.fail(c.io, "{s}: {s}; {s} landed on {s} at {s} and is not tagged: fix it there, the fix's line in {s}'s section of CHANGELOG.md, and bay release proves the new head and tags it", .{ landed.tag, what, landed.tag, landed.up.onto, landed.commit[0..12], landed.tag }),
-        .unrun => unreachable, // unreachable: a batch of one has no other run to stop it
+        .waits => unreachable, // unreachable: a batch of one has no other run to wait on
     }
     return .{ .released = landed.version };
 }
@@ -537,11 +541,13 @@ fn checkBuild(c: Context) !bool {
 
 fn checkBuildOr(c: Context) !bool {
     try bayIn(c, &.{"fetch"});
+    // A train's plan builds a member with its share of the train's jobs (`planBuilds`).
+    const share: []const []const u8 = if (c.environ.get(build_jobs_variable)) |n| &.{try c.a.print("-j{s}", .{n})} else &.{};
     if (hasStep(try bayOut(c, &.{ "build", "-l" }), "check")) {
-        try bayIn(c, &.{"check"});
+        try bayIn(c, try std.mem.concat(c.a, []const u8, &.{ &.{"check"}, share }));
     } else if (try listedQuietly(c, &.{ "dev", "-l" })) |listing| {
-        try bayIn(c, &.{ "dev", if (hasStep(listing, "check")) "check" else "install" });
-    } else try bayIn(c, &.{"build"});
+        try bayIn(c, try std.mem.concat(c.a, []const u8, &.{ &.{ "dev", if (hasStep(listing, "check")) "check" else "install" }, share }));
+    } else try bayIn(c, try std.mem.concat(c.a, []const u8, &.{ &.{"build"}, share }));
     return true;
 }
 
@@ -556,8 +562,9 @@ fn listedQuietly(c: Context, args: []const []const u8) !?[]const u8 {
 }
 
 /// How a landed head stands proved: gated here before it landed, its full run green (its
-/// page), red (what failed), or never run (a red run in the batch stopped the dispatches).
-const Proof = union(enum) { gated, green: []const u8, red: []const u8, unrun };
+/// page), red (what failed), or never run, as it depends on a batch member whose run is red
+/// (that member's name).
+const Proof = union(enum) { gated, green: []const u8, red: []const u8, waits: []const u8 };
 
 /// The full runs of the landed heads GitHub proves, at once as the account's runners allow,
 /// each on its candidate ref (`release/vX.Y.Z` at its commit), deleted once its run ends; one
@@ -573,12 +580,7 @@ fn proveLanded(c: Context, landed: []const Landed, tags: ?*Tags) ![]Proof {
         if (one.hosted == null) if (tags) |t| try t.proved(one, .gated);
     }
     for (landed, 0..) |one, index| {
-        const hosted = one.hosted orelse continue;
-        const candidate = try candidateRef(c, one.tag);
-        // A candidate a stopped run left is this release's own: replaced, never pushed onto.
-        if ((try git(one.member, &.{ "ls-remote", "--exit-code", one.up.remote, candidate })).ok) _ = try must(one.member, &.{ "push", "--quiet", one.up.remote, try c.a.print(":{s}", .{candidate}) });
-        _ = try must(one.member, &.{ "push", "--quiet", one.up.remote, try c.a.print("{s}:{s}", .{ one.commit, candidate }) });
-        try heads.append(c.a, .{ .name = try c.a.print("{s} {s}", .{ std.fs.path.basename(one.member.package), one.tag }), .repository = hosted.repository, .ref = candidate["refs/heads/".len..], .sha = one.commit, .tier = hosted.tier, .demand = hosted.demand });
+        try heads.append(c.a, try candidateHead(c, one) orelse continue);
         try which.append(c.a, index);
     }
     if (heads.items.len == 0) return proofs;
@@ -608,7 +610,7 @@ fn proveLanded(c: Context, landed: []const Landed, tags: ?*Tags) ![]Proof {
             ends.proofs[index] = switch (outcome) {
                 .green => |page| .{ .green = page },
                 .red => |what| .{ .red = what },
-                .unrun => .unrun,
+                .waits => unreachable, // unreachable: the heads proved here are given no needs
             };
             if (ends.tags) |t| try t.proved(one, ends.proofs[index]);
         }
@@ -617,6 +619,115 @@ fn proveLanded(c: Context, landed: []const Landed, tags: ?*Tags) ![]Proof {
     _ = try proof.prove(c.io, c.a, api, data, heads.items, proof.releases, poll, .{ .context = &ends, .call = Ends.call });
     return proofs;
 }
+
+/// A landed head GitHub proves, on its candidate ref (`release/vX.Y.Z` at its commit), pushed
+/// now; null for one gated here.
+fn candidateHead(c: Context, one: Landed) !?proof.Head {
+    const hosted = one.hosted orelse return null;
+    const candidate = try candidateRef(c, one.tag);
+    // A candidate a stopped run left is this release's own: replaced, never pushed onto.
+    if ((try git(one.member, &.{ "ls-remote", "--exit-code", one.up.remote, candidate })).ok) _ = try must(one.member, &.{ "push", "--quiet", one.up.remote, try c.a.print(":{s}", .{candidate}) });
+    _ = try must(one.member, &.{ "push", "--quiet", one.up.remote, try c.a.print("{s}:{s}", .{ one.commit, candidate }) });
+    return .{ .name = try c.a.print("{s} {s}", .{ std.fs.path.basename(one.member.package), one.tag }), .repository = hosted.repository, .ref = candidate["refs/heads/".len..], .sha = one.commit, .tier = hosted.tier, .demand = hosted.demand };
+}
+
+/// A train's proofs as its members land: each landed head GitHub proves dispatched as soon as
+/// it lands (`proof.Feed`), within the release budget, while the next member lands, and each
+/// one gated here proved as it lands; each proof given to the batch's tags (`Tags`) by the
+/// train itself, between its landings and after the last, so only the train touches them.
+/// Started at the first head GitHub proves: GitHub's access checked and the release queue
+/// waited for then.
+const Prover = struct {
+    feed: proof.Feed = .{},
+    group: Io.Group = .init,
+    started: bool = false,
+    client: std.http.Client = undefined,
+    queue: lock.Held = undefined,
+    /// The heads fed, in the order the feed numbers them, and each one's car.
+    fed: std.ArrayList(Landed) = .empty,
+    fed_cars: std.ArrayList(usize) = .empty,
+
+    /// The car at `index` in `tags`, landed: gated here, proved now; else its candidate pushed
+    /// and its run fed, with the heads fed before it that it depends on, directly or through
+    /// the batch's other members (a gated one among them), so it is never dispatched once one
+    /// of them is red: it could not be tagged.
+    fn landed(p: *Prover, c: Context, tags: *Tags, index: usize) !void {
+        const one = tags.landed[index].?; // safe: given only a car that landed
+        var head = try candidateHead(c, one) orelse return tags.proved(one, .gated);
+        const reaches = try c.a.alloc(bool, tags.cars.len);
+        @memset(reaches, false);
+        reach(tags.cars, index, reaches);
+        var needs: std.ArrayList(usize) = .empty;
+        for (p.fed_cars.items, 0..) |car, fed| if (reaches[car]) try needs.append(c.a, fed);
+        head.needs = needs.items;
+        if (!p.started) try p.start(c);
+        try p.fed.append(c.a, one);
+        try p.fed_cars.append(c.a, index);
+        try p.feed.add(c.io, head);
+    }
+
+    /// Marks in `reaches` every car the car at `index` depends on, directly or through others.
+    fn reach(cars: []const each.Car, index: usize, reaches: []bool) void {
+        for (cars[index].needs) |need| if (!reaches[need]) {
+            reaches[need] = true;
+            reach(cars, need, reaches);
+        };
+    }
+
+    fn start(p: *Prover, c: Context) !void {
+        const token = try githubToken(c);
+        if (token.len == 0) try say.fail(c.io, "a full run on GitHub proves each release before its tag: log in with gh auth login, or set GITHUB_TOKEN", .{});
+        const poll = pollInterval(c);
+        const data = try dirs.data(c.io, c.a, c.environ);
+        p.queue = try lock.wait(c.io, c.a, c.environ, .release_queue, data, poll);
+        errdefer p.queue.release(c.io);
+        p.client = .{ .allocator = std.heap.smp_allocator, .io = c.io };
+        errdefer p.client.deinit();
+        const base = c.environ.get("GITHUB_API_URL") orelse "";
+        const api: github.Api = .{ .client = &p.client, .a = std.heap.smp_allocator, .base = if (base.len == 0) github.default_api else base, .token = token };
+        try p.group.concurrent(c.io, proof.proveFed, .{ c.io, api, data, &p.feed, proof.releases, poll });
+        p.started = true;
+    }
+
+    /// The proofs ended since the last look, each one's candidate deleted and given to `tags`;
+    /// with `wait`, every one until the prover ends. An error the prover stopped at, returned.
+    fn drain(p: *Prover, c: Context, tags: *Tags, wait: bool) !void {
+        if (!p.started) return;
+        while (true) {
+            const got = try p.feed.take(c.io, c.a, wait);
+            for (got.events) |event| {
+                const one = p.fed.items[event.index];
+                _ = try git(one.member, &.{ "push", "--quiet", one.up.remote, try c.a.print(":{s}", .{try candidateRef(c, one.tag)}) });
+                try tags.proved(one, switch (event.outcome) {
+                    .green => |page| .{ .green = page },
+                    .red => |what| .{ .red = what },
+                    .waits => |red| .{ .waits = tags.cars[p.fed_cars.items[red]].name },
+                });
+            }
+            if (got.failure) |err| return err;
+            if (!wait or got.finished) return;
+        }
+    }
+
+    /// No head comes after the last landing: every proof waited for and given to `tags`.
+    fn end(p: *Prover, c: Context, tags: *Tags) !void {
+        if (!p.started) return;
+        p.feed.close(c.io);
+        defer p.stop(c);
+        try p.drain(c, tags, true);
+    }
+
+    /// The prover stopped (cancelled, where it has not ended), the queue left and the client
+    /// closed: on every way out of a train that started it.
+    fn stop(p: *Prover, c: Context) void {
+        if (!p.started) return;
+        p.started = false;
+        p.feed.close(c.io);
+        p.group.cancel(c.io);
+        p.queue.release(c.io);
+        p.client.deinit();
+    }
+};
 
 /// A batch's tags, made as its proofs come: a member is tagged once its head is proved and
 /// every batch member it pins at a version commit is tagged, while the other runs go on, where
@@ -639,7 +750,7 @@ const Tags = struct {
             const page: ?[]const u8 = switch (p orelse continue) {
                 .green => |url| url,
                 .gated => null,
-                .red, .unrun => continue,
+                .red, .waits => continue,
             };
             const ready = for (car.needs) |need| {
                 if (t.landed[need] != null and t.done[need] != .released) break false;
@@ -1693,12 +1804,14 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
 /// 2. the landed heads' full runs on GitHub, at once as the account's runners allow;
 /// 3. each proved head tagged, in order, once the batch members it pins are tagged.
 /// A member that fails stops the members that depend on it. A red run leaves its version commit
-/// landed and untagged, and the members pinning it untagged, for the next run to take up.
+/// landed and untagged, and the members pinning it untagged, for the next run to take up: a
+/// member that depends on it and is not dispatched yet is never dispatched, and every other
+/// member's run is dispatched still.
 pub fn train(c: Context, options: Options) !u8 {
     const directories = try workspace.all(c.io, c.a, c.package) orelse try say.fail(c.io, "no {s} here or in any directory above", .{workspace.file_name});
     const cars = try each.train(c.io, c.a, directories);
     try familyPolicy(c, cars);
-    if (options.dry_run) return trainPlan(c, cars);
+    if (options.dry_run) return trainPlan(c, cars, options.jobs);
     // One train in a workspace at a time: a second would land the same members at once.
     var held = try lock.hold(c.io, c.a, c.environ, .train, (try workspace.fileOf(c.io, c.a, c.package)).?); // safe: `all` found it above
     defer held.release(c.io);
@@ -1714,7 +1827,7 @@ pub fn train(c: Context, options: Options) !u8 {
     // member's release commit made in a copy with the pins the train writes, and built. A member
     // built in its own tree would still pin the members before it where it stands, and a pin
     // below one's tree is two copies of it in one build.
-    _ = trainPlan(c, cars) catch |err| switch (err) {
+    _ = trainPlan(c, cars, options.jobs) catch |err| switch (err) {
         error.Reported => try say.fail(c.io, "the plan stops above: nothing moved", .{}),
         else => return err,
     };
@@ -1723,7 +1836,15 @@ pub fn train(c: Context, options: Options) !u8 {
     @memset(landed, null);
     const made = try c.a.alloc(bool, cars.len);
     @memset(made, false);
-    for (cars, done, landed, made) |car, *outcome, *one, *is_made| {
+    const proved = try c.a.alloc(?Proof, cars.len);
+    @memset(proved, null);
+    // Each proved head tagged as its proof comes, once every batch member it pins at a version
+    // commit is tagged (`Tags`); what is left untagged at the end is said here. Each landed
+    // head's run dispatched as it lands, while the next member lands (`Prover`).
+    var tags: Tags = .{ .cars = cars, .landed = landed, .done = done, .proofs = proved };
+    var prover: Prover = .{};
+    defer prover.stop(c);
+    for (cars, done, landed, made, 0..) |car, *outcome, *one, *is_made, index| {
         outcome.* = for (car.needs) |need| {
             if (done[need] == .failed or done[need] == .skipped) {
                 try say.note(c.io, "{s}: skipped, since {s} did not land", .{ car.name, cars[need].name });
@@ -1733,16 +1854,10 @@ pub fn train(c: Context, options: Options) !u8 {
         // Built from its tree by the members after it once its version commit is made, as they
         // pin it there; any other member builds at their pins.
         is_made.* = outcome.* == .landed;
+        if (outcome.* == .landed) try prover.landed(c, &tags, index);
+        try prover.drain(c, &tags, false);
     }
-    // The landed heads, proved at once.
-    var batch: std.ArrayList(Landed) = .empty;
-    for (landed) |one| if (one) |l| try batch.append(c.a, l);
-    const proved = try c.a.alloc(?Proof, cars.len);
-    @memset(proved, null);
-    // Each proved head tagged as its proof comes, once every batch member it pins at a version
-    // commit is tagged (`Tags`); what is left untagged at the end is said here.
-    var tags: Tags = .{ .cars = cars, .landed = landed, .done = done, .proofs = proved };
-    _ = try proveLanded(c, batch.items, &tags);
+    try prover.end(c, &tags);
     for (cars, done, landed, proved) |car, *outcome, one, p| {
         const l = one orelse continue;
         if (outcome.* != .landed) continue;
@@ -1752,9 +1867,9 @@ pub fn train(c: Context, options: Options) !u8 {
                 outcome.* = .red;
                 continue;
             },
-            .unrun => {
-                try say.note(c.io, "{s}: its full run was not dispatched, as a red run stopped the batch's: release again", .{car.name});
-                outcome.* = .unproved;
+            .waits => |red| {
+                try say.note(c.io, "{s}: its full run was not dispatched, as it depends on {s}, whose run is red: release again once {s}'s fix lands", .{ car.name, red, red });
+                outcome.* = .waits;
                 continue;
             },
             .gated, .green => {},
@@ -1778,12 +1893,16 @@ pub fn train(c: Context, options: Options) !u8 {
         }
     }
     var failed = false;
-    for (cars, done, landed) |car, outcome, one| {
-        if (outcome == .released) try say.note(c.io, "{s}: released {s}", .{ car.name, one.?.tag }) else try say.note(c.io, "{s}: {t}", .{ car.name, outcome });
+    for (cars, done, landed, proved) |car, outcome, one, p| {
+        switch (outcome) {
+            .released => try say.note(c.io, "{s}: released {s}", .{ car.name, one.?.tag }),
+            .waits => try say.note(c.io, "{s}: waits on {s}'s red run", .{ car.name, p.?.waits }),
+            else => try say.note(c.io, "{s}: {t}", .{ car.name, outcome }),
+        }
         switch (outcome) {
             .released, .pushed, .nothing => {},
-            .landed => unreachable, // unreachable: every landed head is tagged or stands as red, unproved or waiting
-            .failed, .skipped, .red, .unproved, .waiting => failed = true,
+            .landed => unreachable, // unreachable: every landed head is tagged or stands as red, waiting on a red run, or waiting for a tag
+            .failed, .skipped, .red, .waits, .waiting => failed = true,
         }
     }
     // Every member released: the plan's builds are not needed again.
@@ -1840,8 +1959,8 @@ const Done = enum {
     skipped,
     /// Its full run red: landed, untagged.
     red,
-    /// Its full run not dispatched, as another's red stopped the batch's.
-    unproved,
+    /// Its full run not dispatched, as it depends on a batch member whose run is red.
+    waits,
     /// Proved, and untagged: a batch member it pins at a version commit is not tagged.
     waiting,
 };
@@ -2265,7 +2384,7 @@ fn reached(c: Context, cars: []const each.Car) ![]const []const []const u8 {
 /// releases before it, those there now and those the batch makes; the release its section
 /// and its moved pins make, landed, proved and tagged; and the development pins the closing
 /// pass moves after it.
-fn trainPlan(c: Context, cars: []const each.Car) !u8 {
+fn trainPlan(c: Context, cars: []const each.Car, jobs: ?usize) !u8 {
     try say.out(c.io, "first: this plan, each member's release commit made in a copy with the pins the train writes and built in the workspace (bay fetch, bay check); nothing moves before every one builds\n", .{});
     const versions = try c.a.alloc(?std.SemanticVersion, cars.len);
     @memset(versions, null);
@@ -2281,6 +2400,7 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
     // The release commits built before at the same inputs, which are not built again.
     const kept = try provenDirectory(c);
     const reaches = try reached(c, cars);
+    var builds: std.ArrayList(PlanBuild) = .empty;
     for (cars, versions, developed_with, 1..) |car, *version, *dev, number| {
         // In its turn, the members the plan releases before it are at their tags, their trees;
         // the rest build at its pins (`pinnedFor`), as the run builds them.
@@ -2344,12 +2464,6 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
         } else try say.out(c.io, ": nothing to release", .{});
         if (developed.items.len != 0) try say.out(c.io, "; develops with {s}{s}", .{ try listed(c.a, developed.items), if (change == .none and !under_way) ", checked here and pushed with no tag" else "" });
         try say.out(c.io, "\n", .{});
-        // What the train runs in it, run as a dry run (its tidy, and the `generate` step after),
-        // then the steps it takes, so a clash shows before the first car moves.
-        bayIn(member, &.{ "tidy", "--dry-run" }) catch |err| switch (err) {
-            error.Reported => try say.fail(c.io, "{s}: bay tidy fails there, so the train would stop at it", .{car.name}),
-            else => return err,
-        };
         // Gated as the run gates it: the members not released before it at its pins, whose
         // development pins must name what their origins hold.
         if (version.* != null or developed.items.len != 0) pinsFetchable(planned, after, cars, done_before) catch |err| switch (err) {
@@ -2369,7 +2483,7 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
         }
         if (version.* != null or developed.items.len != 0) try resolvesAsReleased(c, zig, car, after, cars, versions, commits, number);
         const at: Cut = if (under_way) .under_way else .cut;
-        if (version.*) |v| try carCopy(planned, car.name, after_text, log, if (under_way) renamed else shipped.items, v, .{ .directory = kept, .reaches = reaches[number - 1] }, at);
+        try builds.append(c.a, .{ .planned = planned, .after_text = after_text, .log = log, .shipped = if (under_way) renamed else shipped.items, .version = version.*, .at = at, .reaches = reaches[number - 1] });
         if (version.*) |v| {
             const proved = if (try hostedOf(member, up)) |h|
                 try c.a.print("its full run on GitHub ({s} tier, {d} jobs at most at once, {d} on macOS) proves that head, and its tag goes on it once green", .{ h.tier, h.demand.jobs, h.demand.macos })
@@ -2381,8 +2495,112 @@ fn trainPlan(c: Context, cars: []const each.Car) !u8 {
             try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (try hostedOf(member, up) == null) try c.a.print(", gated {s},", .{gated.written()}) else "", up.onto });
         } else try say.out(c.io, "   then: nothing\n", .{});
     }
+    try planBuilds(c, cars, builds.items, kept, jobs);
     try closingPlan(c, cars, versions, developed_with);
     return 0;
+}
+
+/// What a train's plan builds of one member, once its turn in the plan has read it: its
+/// tidy's dry run, then, where it releases, its release commit in a copy (`carCopy`), made
+/// from these, with the members not released before it at its pins (`planned`).
+const PlanBuild = struct {
+    planned: Context,
+    after_text: []const u8,
+    log: []const u8,
+    shipped: []const []const u8,
+    version: ?std.SemanticVersion,
+    at: Cut,
+    reaches: []const []const u8,
+};
+
+/// What a member's build in a plan is handed (`planMember`), as a file: the files beside it
+/// hold the manifest the train tidies (`build.zig.zon`) and its CHANGELOG.md.
+const PlanSpec = struct {
+    name: []const u8,
+    shipped: []const []const u8,
+    version: ?[]const u8,
+    under_way: bool,
+    kept: []const u8,
+    reaches: []const []const u8,
+};
+
+/// The variable a plan's member build is told its share of the train's jobs by, which it
+/// builds with (`-j`): named by bay for its own children, never a person's.
+const build_jobs_variable = "BAY_TRAIN_BUILD_JOBS";
+
+/// The jobs a train builds with at once: `jobs`, else the cores the machine gave it
+/// (`HEAVY_CORES`, as preflight reads it), else its CPUs.
+fn trainJobs(c: Context, jobs: ?usize) usize {
+    if (jobs) |n| return @max(n, 1);
+    // A value that is no count names no cores: the CPUs answer.
+    if (c.environ.get("HEAVY_CORES")) |given| if (std.fmt.parseInt(usize, given, 10) catch null) |n| return @max(n, 1);
+    return std.Thread.getCpuCount() catch 1;
+}
+
+/// How many member builds a plan runs at once out of `jobs`, and each one's share of them:
+/// four jobs a build at least, so a build compiles in parallel, and every job shared out.
+fn planWidth(jobs: usize, members: usize) struct { width: usize, share: usize } {
+    const width = @max(1, @min(members, jobs / 4));
+    return .{ .width = width, .share = @max(1, jobs / width) };
+}
+
+/// The plan's member builds (`PlanBuild`), at once as the train's jobs allow, each once the
+/// batch members it needs have built, a member whose need failed skipped: each a bay of its
+/// own (`planMember`), its output written whole, in train order. Any that fails stops the
+/// plan, every one named.
+fn planBuilds(c: Context, cars: []const each.Car, builds: []const PlanBuild, kept: []const u8, jobs: ?usize) !void {
+    const sized = planWidth(trainJobs(c, jobs), builds.len);
+    const share = try c.a.print("{d}", .{sized.share});
+    const bay = c.environ.get("BAY").?; // safe: main sets BAY before any command
+    const tasks = try c.a.alloc(each.Task, builds.len);
+    for (tasks, builds, cars) |*task, build, car| {
+        const directory = try std.fs.path.join(c.a, &.{ car.directory, ".zig-cache", "bay", "plan" });
+        try Io.Dir.cwd().createDirPath(c.io, directory);
+        var dir = try Io.Dir.cwd().openDir(c.io, directory, .{});
+        defer dir.close(c.io);
+        try dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = build.after_text });
+        try dir.writeFile(c.io, .{ .sub_path = "CHANGELOG.md", .data = build.log });
+        const spec: PlanSpec = .{
+            .name = car.name,
+            .shipped = build.shipped,
+            .version = if (build.version) |v| try c.a.print("{f}", .{v}) else null,
+            .under_way = build.at == .under_way,
+            .kept = kept,
+            .reaches = build.reaches,
+        };
+        try dir.writeFile(c.io, .{ .sub_path = "spec.json", .data = try std.json.Stringify.valueAlloc(c.a, spec, .{}) });
+        const environ = try c.a.create(std.process.Environ.Map);
+        environ.* = try build.planned.environ.clone(c.a);
+        // Its share, which it builds with, and which the tools it runs read as theirs.
+        for ([_][]const u8{ build_jobs_variable, "HEAVY_CORES", "PREFLIGHT_JOBS" }) |name| try environ.put(name, share);
+        task.* = .{ .directory = car.directory, .name = car.name, .needs = car.needs, .argv = try c.a.dupe([]const u8, &.{ bay, "release", "--plan-member", try std.fs.path.join(c.a, &.{ directory, "spec.json" }) }), .environ = environ };
+    }
+    try say.out(c.io, "the members built at once, {d} at most, {d} jobs each:\n", .{ sized.width, sized.share });
+    const ended = try each.tasks(c.io, c.a, c.environ, tasks, sized.width);
+    var failed: std.ArrayList([]const u8) = .empty;
+    for (ended, cars) |end, car| if (end.outcome != .ok) try failed.append(c.a, car.name);
+    if (failed.items.len != 0) try say.fail(c.io, "{s}: not built in the plan, as said above, so the train would stop there", .{try listed(c.a, failed.items)});
+}
+
+/// A train's plan's build of one member, run by `planBuilds` in the member as a bay of its own:
+/// its tidy's dry run (and the `generate` step after), then, where it releases, its release
+/// commit made in a copy and built (`carCopy`), from the spec at `path` and the files beside it.
+pub fn planMember(c: Context, path: []const u8) !void {
+    // The files the plan wrote, beside the spec.
+    var plan = c;
+    plan.package = std.fs.path.dirname(path) orelse ".";
+    const text = try read(plan, std.fs.path.basename(path)) orelse try say.fail(c.io, "no plan at {s}", .{path});
+    const spec = try std.json.parseFromSliceLeaky(PlanSpec, c.a, text, .{ .allocate = .alloc_always });
+    const after_text = try read(plan, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon beside {s}", .{path});
+    const log = try read(plan, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md beside {s}", .{path});
+    // What the train runs in it, run as a dry run (its tidy, and the `generate` step after),
+    // then the steps it takes, so a clash shows before the first car moves.
+    bayIn(c, &.{ "tidy", "--dry-run" }) catch |err| switch (err) {
+        error.Reported => try say.fail(c.io, "{s}: bay tidy fails there, so the train would stop at it", .{spec.name}),
+        else => return err,
+    };
+    const v = changelog.parseVersion(spec.version orelse return) orelse try say.fail(c.io, "{s}: the plan's version {s} is not major.minor.patch", .{ spec.name, spec.version.? });
+    try carCopy(c, spec.name, after_text, log, spec.shipped, v, .{ .directory = spec.kept, .reaches = spec.reaches }, if (spec.under_way) .under_way else .cut);
 }
 
 /// What the run refuses of a member's release history, refused in the plan before anything
@@ -2535,4 +2753,14 @@ test "a checked commit is recorded per repository and tag in bay's data director
     try forget(std.testing.io, here);
     try forget(std.testing.io, here);
     try std.testing.expect(try recorded(std.testing.io, a, here) == null);
+}
+
+test "a train's plan shares its jobs out among the member builds it runs at once, four a build at least" {
+    try std.testing.expectEqual(3, planWidth(13, 20).width);
+    try std.testing.expectEqual(4, planWidth(13, 20).share);
+    try std.testing.expectEqual(1, planWidth(2, 5).width);
+    try std.testing.expectEqual(2, planWidth(2, 5).share);
+    try std.testing.expectEqual(3, planWidth(64, 3).width);
+    try std.testing.expectEqual(21, planWidth(64, 3).share);
+    try std.testing.expectEqual(1, planWidth(1, 1).share);
 }

@@ -404,7 +404,10 @@ remote's default branch or its line's maintenance branch, clean and not behind i
 nothing moves; then the family is built
 once in the workspace at the commits it releases: the dry run's plan, each member's release
 commit made in a copy, pinned as the train pins it, and built (`bay fetch`, `bay check`) in
-the member's own Zig cache. A copy built before at the same inputs (its tree, the trees of
+the member's own Zig cache. Members with nothing between them build at once, each as soon as
+the batch members it needs have built, within the train's `--jobs <n>` (the cores the machine
+gave it, `HEAVY_CORES`, else one per CPU, by default), at least four jobs a build and each
+given its share; each member's output is written whole, in train order. A copy built before at the same inputs (its tree, the trees of
 the members it builds with, its Zig and bay) is not built again, so a train run again once a
 member is fixed builds only what changed; what was built is forgotten once a train releases
 every member. Then, in dependency order, one member at a time, each
@@ -420,15 +423,18 @@ pins, not from its tree; a development pin on such a member at a commit its orig
 on no branch or tag is refused. A member whose only change is development pins is checked
 and pushed with no tag; a member that fails stops the members that depend on it.
 
-Once every member has landed, their heads' full runs go on GitHub at once, as the account's
-runners allow: GitHub Free runs 20 jobs at once, 5 of them on macOS, of which the batch takes
+Each landed head's full run is dispatched on GitHub as soon as it lands, while the next
+member lands, as the account's runners allow: GitHub Free runs 20 jobs at once, 5 of them on macOS, of which the batch takes
 14, 3 on macOS, and leaves the rest to the account's landings, whose ci runs never wait
 behind a release's. A job queued too long is cancelled unrun, so a run is dispatched only while the jobs its plan holds (read
 from the matrices in its `ci.yml`) fit beside the jobs the runs going still have queued or in
 progress, read from GitHub at each look, so one run's tail overlaps the next one's start;
 one whose plan alone is larger starts once the batch holds no runner. A job of the batch's
 own runs queued at two looks in a row means the account has no runner for it, whatever holds
-them (other repositories' runs among them), and nothing more is dispatched until it starts. A red run stops the dispatches still to go. Each
+them (other repositories' runs among them), and nothing more is dispatched until it starts. A head not yet dispatched that depends on
+a member whose run is red, directly or through the batch, is never dispatched, as it could
+not be tagged, and is named waiting on that red run; every other head is dispatched still,
+as its release stands alone. Each
 head is tagged as soon as its run is green and every batch member it pins is tagged, while
 the other runs go on, so the tag's pins
 name tags that exist at exactly those commits; a member pinning one whose run was red waits,

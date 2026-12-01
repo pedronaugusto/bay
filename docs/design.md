@@ -152,14 +152,15 @@ else reads them, and `bay audit releases` checks that it was so.
 - **The train**, `bay --workspace release`: the family as one batch. Refused first: a member without
   `"policy": "family"` in its `ci/preflight.json` (the key preflight's configuration and build both read; bay never
   writes it), off its default branch or its line's maintenance branch, dirty or behind; then the family is built once in the workspace at the commits it
-  releases (the dry run's plan: each member resolved as its run on GitHub resolves it, with no workspace, its pins fetched as pinned and the batch members before it at their version commits, made on their heads, which a workspace member built from its tree would hide; each member's release commit made in a copy, pinned as the train pins it, and built in the member's Zig cache; one built before at the same inputs, its tree, the trees of the members it builds with, its Zig and bay, is not built again, until a train releases every member). In dependency order each member is pinned at the version commits of the batch members it depends on, as
+  releases (the dry run's plan: each member resolved as its run on GitHub resolves it, with no workspace, its pins fetched as pinned and the batch members before it at their version commits, made on their heads, which a workspace member built from its tree would hide; each member's release commit made in a copy, pinned as the train pins it, and built in the member's Zig cache, members with nothing between them at once within the train's `--jobs`, each build given its share and its output written whole, in train order; one built before at the same inputs, its tree, the trees of the members it builds with, its Zig and bay, is not built again, until a train releases every member). In dependency order each member is pinned at the version commits of the batch members it depends on, as
   their tags will pin them (`?ref=vX.Y.Z#<commit>`: Zig fetches the commit and never reads the ref, so the pin
   fetches before the tag exists and is byte for byte the tag's pin after), tidied to the releases there are (one
   `### Changed` line, "Pins x 1.2.0 and y 0.3.1.", for the versions that moved), and its version commit landed; a
-  member whose only change is development pins is checked and pushed untagged. Then every landed head is proved at
-  once, and each head is tagged as soon as its run is green and the batch members it pins are tagged, while the other runs go on, so its tag's pins name tags
-  at exactly those commits. A failed member stops its dependents only; a red run leaves its dependents proved and
-  untagged until its fix.
+  member whose only change is development pins is checked and pushed untagged. Each landed head's run is dispatched
+  as soon as it lands, while the next member lands, and each head is tagged as soon as its run is green and the batch members it pins are tagged, while the other runs go on, so its tag's pins name tags
+  at exactly those commits. A failed member stops its dependents only; a red run leaves its dependents untagged until
+  its fix, and a dependent not yet dispatched is never dispatched, named waiting on that red run; every other
+  member's run goes on.
 - **One package onto one release**, `bay pin <dependency> <version>`: pinned at the tag and tidied, the re-pin named
   and committed as the train does, then released when the section held entries before it; a re-pin alone is checked
   and pushed untagged, its entry waiting for the next release. The refusals of a release come first.

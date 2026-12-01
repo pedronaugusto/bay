@@ -59,7 +59,7 @@ const release_halves_list = [2][]const Share{
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a workspace's train releases its members in order, each pinned at the release before it",
-            "a train lands each version commit pinned at those before it, proves the heads on GitHub at once, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents waiting until its fix",
+            "a train lands each version commit pinned at those before it, proves the heads on GitHub as they land, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents undispatched until its fix",
             "a train builds a member pinned below a released member at the pins it writes, before anything moves",
             "a train lands each release commit built where its plan built it, so its landing compiles nothing its plan compiled",
         } },
@@ -108,6 +108,7 @@ const release_halves_list = [2][]const Share{
             "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch",
             "a train builds each member on the pins it moved it to, and one that does not build goes no further",
             "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold",
+            "a train dispatches a member's run as it lands after a red run, where it does not depend on the red member, and tags it once green",
         } },
         .{ .root = "test/train_plan.zig", .tests = &.{
             "a train's plan pins a member with nothing to release at its release, in every member's tree, as the run does",

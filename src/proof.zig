@@ -242,7 +242,8 @@ test "a run's demand is its gate beside the larger of its compile and run matric
 }
 
 /// A head to prove: the member it is of (for what is said), its repository, the candidate ref
-/// at its commit, the tier, and what its run asks of the runners.
+/// at its commit, the tier, what its run asks of the runners, and the heads before it in the
+/// batch it depends on, directly or through other members (their indices among the heads).
 pub const Head = struct {
     name: []const u8,
     repository: []const u8,
@@ -250,11 +251,12 @@ pub const Head = struct {
     sha: []const u8,
     tier: []const u8,
     demand: Demand,
+    needs: []const usize = &.{},
 };
 
 /// How a head's proof ended: green, with its run's page; red, with what failed; or never run,
-/// as a red run elsewhere in the batch stopped the dispatches.
-pub const Outcome = union(enum) { green: []const u8, red: []const u8, unrun };
+/// as it depends on a head whose run is red (that head's index): it could not be tagged.
+pub const Outcome = union(enum) { green: []const u8, red: []const u8, waits: usize };
 
 /// Told of a head's outcome as it ends: the head's index in the heads proved, and its outcome.
 pub const Ended = struct {
@@ -330,27 +332,170 @@ const State = union(enum) {
 };
 
 /// Proves each of `heads`: its recorded run waited on, or its full run dispatched on its
-/// candidate ref as the budget allows and waited on, each job said as it ends. A red run stops
-/// further dispatches (those heads are `unrun`), and the runs going are waited on to their end.
+/// candidate ref as the budget allows and waited on, each job said as it ends. A head not yet
+/// dispatched that depends on a head whose run is red is never dispatched (it `waits` on that
+/// one): it could not be tagged. Every other head is dispatched still, as its release stands
+/// alone, and the runs going are waited on to their end.
 /// `data` is bay's data directory, where runs are recorded. `ended`, where given, is told each
 /// head's outcome as it ends, while the other runs go on.
 pub fn prove(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, heads: []const Head, budget: Budget, poll: Io.Duration, ended: ?Ended) ![]Outcome {
-    const states = try a.alloc(State, heads.len);
-    const outcomes = try a.alloc(Outcome, heads.len);
-    for (states, outcomes, heads) |*state, *outcome, head| {
-        outcome.* = .unrun;
-        state.* = if (try recorded(io, a, try recordPath(a, data, head.repository, head.sha))) |id| running: {
-            try say.note(io, "{s}: its full run at {s} is run {d}, dispatched before: waiting on it", .{ head.name, head.sha[0..12], id });
-            break :running .{ .running = .{ .id = id, .attempt = 0 } };
-        } else .pending;
+    var source: Listed = .{ .heads = heads, .ended = ended };
+    return drive(io, a, api, data, &source, budget, poll);
+}
+
+/// Heads given at once, each one's end told to `ended`.
+const Listed = struct {
+    heads: []const Head,
+    ended: ?Ended,
+    given: bool = false,
+
+    fn more(listed: *Listed) !Arrived {
+        defer listed.given = true;
+        return .{ .heads = if (listed.given) &.{} else listed.heads, .closed = true };
     }
-    var stopped = false;
+
+    fn tell(listed: *Listed, index: usize, outcome: Outcome) !void {
+        if (listed.ended) |tell_it| try tell_it.call(tell_it.context, index, outcome);
+    }
+};
+
+/// The heads that arrived since the last look, and whether more may come.
+const Arrived = struct { heads: []const Head, closed: bool };
+
+/// Heads that arrive while their proofs go on, as a train lands them one by one: each
+/// dispatched as soon as the budget allows, beside the runs going. Its owner adds each head
+/// (`add`) and closes it after the last (`close`); the prover (`proveFed`) gives back each
+/// head's outcome as an event, by the head's index in the order added, which its owner takes
+/// (`take`). What they share is under one guard.
+pub const Feed = struct {
+    shared: aegis.BlockingGuarded(Shared) = .init(.{}),
+    changed: aegis.Condition = .init(),
+
+    pub const Shared = struct {
+        heads: std.ArrayList(Head) = .empty,
+        closed: bool = false,
+        events: std.ArrayList(Event) = .empty,
+        /// The prover has ended: every head added has its event, or it failed (`failure`).
+        finished: bool = false,
+        failure: ?anyerror = null,
+        /// How many heads the prover has taken.
+        taken: usize = 0,
+    };
+    pub const Event = struct { index: usize, outcome: Outcome };
+
+    /// Adds `head`, to be dispatched as soon as the budget allows.
+    pub fn add(feed: *Feed, io: Io, head: Head) !void {
+        var guard = feed.shared.acquireUncancelable(io);
+        defer guard.deinit(io);
+        try guard.value().heads.append(std.heap.smp_allocator, head);
+        feed.changed.broadcast(io);
+    }
+
+    /// No head comes after those added: the prover ends once their runs have.
+    pub fn close(feed: *Feed, io: Io) void {
+        var guard = feed.shared.acquireUncancelable(io);
+        defer guard.deinit(io);
+        guard.value().closed = true;
+        feed.changed.broadcast(io);
+    }
+
+    /// The events since the last take, copied into `a`; with `wait`, once there is one or the
+    /// prover has ended. `finished` once it has ended and every event is taken.
+    pub fn take(feed: *Feed, io: Io, a: std.mem.Allocator, wait: bool) !struct { events: []const Event, finished: bool, failure: ?anyerror } {
+        var guard = feed.shared.acquireUncancelable(io);
+        defer guard.deinit(io);
+        const shared = guard.value();
+        if (wait) while (shared.events.items.len == 0 and !shared.finished) guard.waitUncancelable(&feed.changed, io, .none) catch |err| switch (err) {
+            error.Timeout => unreachable, // unreachable: the wait has no deadline
+            error.WaiterLimit => |e| return e,
+        };
+        const events = try a.dupe(Event, shared.events.items);
+        shared.events.clearRetainingCapacity();
+        return .{ .events = events, .finished = shared.finished, .failure = shared.failure };
+    }
+
+    /// The heads added since the last look, copied into `a` under the guard: an `add` after it
+    /// may move the list.
+    fn more(feed: *Feed, io: Io, a: std.mem.Allocator) !Arrived {
+        var guard = feed.shared.acquireUncancelable(io);
+        defer guard.deinit(io);
+        const shared = guard.value();
+        const heads = try a.dupe(Head, shared.heads.items[shared.taken..]);
+        shared.taken = shared.heads.items.len;
+        return .{ .heads = heads, .closed = shared.closed };
+    }
+
+    fn tell(feed: *Feed, io: Io, index: usize, outcome: Outcome) !void {
+        var guard = feed.shared.acquireUncancelable(io);
+        defer guard.deinit(io);
+        try guard.value().events.append(std.heap.smp_allocator, .{ .index = index, .outcome = outcome });
+        feed.changed.broadcast(io);
+    }
+
+    fn finish(feed: *Feed, io: Io, failure: ?anyerror) void {
+        var guard = feed.shared.acquireUncancelable(io);
+        defer guard.deinit(io);
+        guard.value().finished = true;
+        guard.value().failure = failure;
+        feed.changed.broadcast(io);
+    }
+};
+
+/// Proves the heads `feed` is given as they arrive (`drive`), in an arena of its own (it runs
+/// beside its owner, which allocates in its own), until the feed is closed and every run ended.
+pub fn proveFed(io: Io, api: github.Api, data: []const u8, feed: *Feed, budget: Budget, poll: Io.Duration) void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+    // The outcomes' text lives in it: its owner reads the events once the prover has finished.
+    var source: Fed = .{ .feed = feed, .io = io, .a = arena.allocator() };
+    _ = drive(io, arena.allocator(), api, data, &source, budget, poll) catch |err| return feed.finish(io, err);
+    feed.finish(io, null);
+}
+
+const Fed = struct {
+    feed: *Feed,
+    io: Io,
+    a: std.mem.Allocator,
+
+    fn more(fed: *Fed) !Arrived {
+        return fed.feed.more(fed.io, fed.a);
+    }
+
+    fn tell(fed: *Fed, index: usize, outcome: Outcome) !void {
+        try fed.feed.tell(fed.io, index, outcome);
+    }
+};
+
+/// Proves the heads `source` gives (`source.more()`, the heads arrived and whether more may
+/// come), as `prove` says, each one's end told to `source.tell` as it ends.
+fn drive(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, source: anytype, budget: Budget, poll: Io.Duration) ![]Outcome {
+    var heads: std.ArrayList(Head) = .empty;
+    var states: std.ArrayList(State) = .empty;
+    var outcomes: std.ArrayList(Outcome) = .empty;
     while (true) {
+        const arrived = try source.more();
+        for (arrived.heads) |head| {
+            try heads.append(a, head);
+            // Read only once its state is done, which sets it.
+            try outcomes.append(a, .{ .green = "" });
+            try states.append(a, if (try recorded(io, a, try recordPath(a, data, head.repository, head.sha))) |id| running: {
+                try say.note(io, "{s}: its full run at {s} is run {d}, dispatched before: waiting on it", .{ head.name, head.sha[0..12], id });
+                break :running .{ .running = .{ .id = id, .attempt = 0 } };
+            } else .pending);
+        }
+        // A head waiting for its dispatch that depends on a red run never goes: it could not be tagged.
+        for (states.items, outcomes.items, heads.items, 0..) |*state, *outcome, head, index| {
+            if (state.* != .pending) continue;
+            const red = redNeed(head, states.items, outcomes.items) orelse continue;
+            outcome.* = .{ .waits = red };
+            try say.note(io, "{s}: not dispatched, as it waits on {s}'s red run", .{ head.name, heads.items[red].name });
+            state.* = .done;
+            try source.tell(index, outcome.*);
+        }
         // Dispatched while the runs going leave room (`next`), each taking its plan until it shows.
-        if (!stopped) while (next(states, heads, budget)) |index| {
-            const head = heads[index];
-            const state = &states[index];
-            const outcome = &outcomes[index];
+        while (next(states.items, heads.items, budget)) |index| {
+            const head = heads.items[index];
+            const state = &states.items[index];
+            const outcome = &outcomes.items[index];
             const since = try dispatchedSince(io, a);
             var problem: github.Problem = .{};
             const inputs = try a.print("{{\"tier\":\"{s}\"}}", .{head.tier});
@@ -359,34 +504,37 @@ pub fn prove(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, he
                 outcome.* = .{ .red = try a.print("its full run could not be dispatched: {s}", .{problem.what}) };
                 try say.note(io, "{s}: {s}", .{ head.name, outcome.red });
                 state.* = .done;
-                stopped = true;
-                if (ended) |tell| try tell.call(tell.context, index, outcome.*);
-                break;
+                try source.tell(index, outcome.*);
+                continue;
             };
             try say.note(io, "{s}: its full run ({s} tier, {d} jobs, {d} on macOS) dispatched at {s}", .{ head.name, head.tier, head.demand.jobs, head.demand.macos, head.sha[0..12] });
             state.* = .{ .looking = .{ .since = since } };
-        };
-        var open = false;
-        for (states, outcomes, heads, 0..) |*state, *outcome, head, index| {
+        }
+        var open = !arrived.closed;
+        for (states.items, outcomes.items, heads.items, 0..) |*state, *outcome, head, index| {
             const was_done = state.* == .done;
             try step(io, a, api, data, head, state, outcome);
-            switch (state.*) {
-                .done => if (outcome.* == .red) {
-                    stopped = true;
-                },
-                .pending => if (stopped) {
-                    state.* = .done;
-                } else {
-                    open = true;
-                },
-                .looking, .running => open = true,
-            }
-            if (!was_done and state.* == .done) if (ended) |tell| try tell.call(tell.context, index, outcome.*);
+            if (state.* != .done) open = true;
+            if (!was_done and state.* == .done) try source.tell(index, outcome.*);
         }
         if (!open) break;
         try io.sleep(poll, .awake);
     }
-    return outcomes;
+    return outcomes.items;
+}
+
+/// The head whose red run `head` waits on, if any: one it needs that ended red, or the one a
+/// head it needs waits on.
+fn redNeed(head: Head, states: []const State, outcomes: []const Outcome) ?usize {
+    for (head.needs) |need| {
+        if (states[need] != .done) continue;
+        switch (outcomes[need]) {
+            .red => return need,
+            .waits => |red| return red,
+            .green => {},
+        }
+    }
+    return null;
 }
 
 /// One look at a head that is looking for its run or running it: the run found and recorded,
@@ -474,4 +622,93 @@ fn missed(io: Io, a: std.mem.Allocator, head: Head, state: *State, outcome: *Out
     }
     running.misses += 1;
     try say.note(io, "{s}: {s}; looking again, {d} of {d}", .{ head.name, problem.what, running.misses, unanswered_looks });
+}
+
+test "heads that arrive while runs go are dispatched within the release budget, queued until they fit" {
+    const linux: Demand = .{ .jobs = 6, .macos = 1 };
+    const sha = "0000000000000000000000000000000000000000";
+    var heads: std.ArrayList(Head) = .empty;
+    defer heads.deinit(std.testing.allocator);
+    var states: std.ArrayList(State) = .empty;
+    defer states.deinit(std.testing.allocator);
+    const gpa = std.testing.allocator;
+    for (0..2) |_| {
+        try heads.append(gpa, .{ .name = "a", .repository = "o/a", .ref = "release/v0.1.1", .sha = sha, .tier = "release", .demand = linux });
+        try states.append(gpa, .pending);
+    }
+    // Two fit beside each other (12 of 14 jobs); a third arriving waits.
+    try std.testing.expectEqual(0, next(states.items, heads.items, releases).?);
+    states.items[0] = .{ .looking = .{ .since = "" } };
+    try std.testing.expectEqual(1, next(states.items, heads.items, releases).?);
+    states.items[1] = .{ .looking = .{ .since = "" } };
+    try heads.append(gpa, .{ .name = "b", .repository = "o/b", .ref = "release/v0.2.0", .sha = sha, .tier = "release", .demand = linux });
+    try states.append(gpa, .pending);
+    try std.testing.expectEqual(null, next(states.items, heads.items, releases));
+    // One ends: the head that arrived goes.
+    states.items[0] = .done;
+    try std.testing.expectEqual(2, next(states.items, heads.items, releases).?);
+    // macOS is held to its own share: two runs of two macOS jobs each never go at once.
+    const mac: Demand = .{ .jobs = 2, .macos = 2 };
+    const pair = [_]Head{ .{ .name = "m", .repository = "o/m", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = mac }, .{ .name = "n", .repository = "o/n", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = mac } };
+    var pair_states = [_]State{ .{ .looking = .{ .since = "" } }, .pending };
+    try std.testing.expectEqual(null, next(&pair_states, &pair, releases));
+    try std.testing.expect(releases.jobs <= 14 and releases.macos <= 3);
+}
+
+test "a head waits on a red run it depends on, directly or through a head that waits on it, and on no other" {
+    const sha = "0000000000000000000000000000000000000000";
+    const plain: Head = .{ .name = "core", .repository = "o/core", .ref = "release/v0.1.1", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } };
+    var on_core = plain;
+    on_core.needs = &.{0};
+    var on_waiting = plain;
+    on_waiting.needs = &.{1};
+    var on_green = plain;
+    on_green.needs = &.{2};
+    // core red, a head pinning it waiting on it, a green head: one pinning core waits on it,
+    // one pinning the head that waits waits on core too, one pinning only the green head goes.
+    const states = [_]State{ .done, .done, .done, .pending };
+    const outcomes = [_]Outcome{ .{ .red = "linux" }, .{ .waits = 0 }, .{ .green = "page" }, .{ .green = "" } };
+    try std.testing.expectEqual(0, redNeed(on_core, &states, &outcomes).?);
+    try std.testing.expectEqual(0, redNeed(on_waiting, &states, &outcomes).?);
+    try std.testing.expectEqual(null, redNeed(on_green, &states, &outcomes));
+    try std.testing.expectEqual(null, redNeed(plain, &states, &outcomes));
+    // A head it needs still going: dispatched beside it, as it may yet be green.
+    const going = [_]State{ .{ .looking = .{ .since = "" } }, .done, .done, .pending };
+    try std.testing.expectEqual(null, redNeed(on_core, &going, &outcomes));
+}
+
+test "a feed hands each head added to its prover once, in order, and each outcome back to its owner" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var feed: Feed = .{};
+    const sha = "0000000000000000000000000000000000000000";
+    const head: Head = .{ .name = "a", .repository = "o/a", .ref = "release/v0.1.1", .sha = sha, .tier = "release", .demand = .{ .jobs = 1, .macos = 0 } };
+    try feed.add(io, head);
+    try feed.add(io, head);
+    var fed: Fed = .{ .feed = &feed, .io = io, .a = a };
+    const first = try fed.more();
+    try std.testing.expectEqual(2, first.heads.len);
+    try std.testing.expect(!first.closed);
+    try feed.add(io, head);
+    feed.close(io);
+    const second = try fed.more();
+    try std.testing.expectEqual(1, second.heads.len);
+    try std.testing.expect(second.closed);
+    try fed.tell(2, .{ .waits = 0 });
+    try fed.tell(0, .{ .green = "page" });
+    const got = try feed.take(io, a, false);
+    try std.testing.expectEqual(2, got.events.len);
+    try std.testing.expectEqual(2, got.events[0].index);
+    try std.testing.expect(!got.finished);
+    feed.finish(io, null);
+    const last = try feed.take(io, a, true);
+    try std.testing.expectEqual(0, last.events.len);
+    try std.testing.expect(last.finished);
+    // What the feed's lists hold lives in the allocator they share with the prover's thread.
+    var guard = feed.shared.acquireUncancelable(io);
+    defer guard.deinit(io);
+    guard.value().heads.deinit(std.heap.smp_allocator);
+    guard.value().events.deinit(std.heap.smp_allocator);
 }
