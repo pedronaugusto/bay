@@ -61,6 +61,7 @@ const release_halves_list = [2][]const Share{
             "a workspace's train releases its members in order, each pinned at the release before it",
             "a train lands each version commit pinned at those before it, proves the heads on GitHub at once, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents waiting until its fix",
             "a train builds a member pinned below a released member at the pins it writes, before anything moves",
+            "a train lands each release commit built where its plan built it, so its landing compiles nothing its plan compiled",
         } },
         .{ .root = "test/train_plan.zig", .tests = &.{
             "a train's plan moves a member it releases in every tree it reaches, as the run does",

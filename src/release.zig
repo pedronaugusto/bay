@@ -64,6 +64,11 @@ pub const Options = struct {
     /// With `push_unreleased`, push the commits with no tag whatever the section holds: a
     /// re-pin by `bay pin` alone, its entry left for the next release.
     no_tag: bool = false,
+    /// A train's landing: the version commit checked in the release copy, where the train's
+    /// plan built it (`releaseCopy`), so the landing finds what the plan compiled. Zig keys a
+    /// development build's package by its directory, and a check in the tree compiled it all
+    /// again.
+    as_planned: bool = false,
 };
 
 pub const Outcome = union(enum) {
@@ -493,9 +498,9 @@ fn land(c: Context, options: Options, batch: []const Released) !Landing {
     if (held != null and std.mem.eql(u8, held.?, commit)) {
         try say.note(c.io, "{s} at {s} was {s} green here; landing it", .{ plan.tag, commit[0..12], if (hosted != null) "checked" else "gated" });
     } else {
-        // Configured and built here, as every landing is: what it pins fetched, both builds
-        // configured, and its check step built.
-        if (!try checkBuild(c)) {
+        // Configured and built, as every landing is: what it pins fetched, both builds
+        // configured, and its check step built; a train's where its plan built it.
+        if (!try checkLanding(c, options.as_planned)) {
             _ = try must(c, &.{ "reset", "--quiet", "--keep", plan.start });
             try say.fail(c.io, "{s} at {s} does not build here (bay fetch, bay check): nothing was landed or tagged, and {s} is back at {s}", .{ plan.tag, commit[0..12], up.branch, plan.start[0..12] });
         }
@@ -1845,7 +1850,7 @@ fn landMember(member: Context, cars: []const each.Car, landed: []const ?Landed, 
     _ = try committed(member, before_text, into);
     const now = try manifest.parse(member.a, try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package}));
     try pinsFetchable(member, now, cars, made);
-    return land(member, .{ .push_unreleased = true }, batch);
+    return land(member, .{ .push_unreleased = true, .as_planned = true }, batch);
 }
 
 /// Each pin, normal or development, of a batch member whose version commit landed, moved onto
@@ -2076,18 +2081,12 @@ fn releaseCopy(c: Context, manifest_text: [:0]const u8, log: []const u8, version
         error.OutOfMemory => return error.OutOfMemory,
         else => try say.fail(c.io, "CHANGELOG.md:{d}: {s}", .{ problem.line, problem.what }),
     };
-    const copy = try checkout(c, "release-candidate");
+    const copy = try checkout(c, release_copy);
     var dir = try Io.Dir.cwd().openDir(c.io, copy.package, .{});
     defer dir.close(c.io);
     try dir.writeFile(c.io, .{ .sub_path = "CHANGELOG.md", .data = cut_log });
     try dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try manifest.setVersion(c.a, manifest_text, version) });
-    const environ = try c.a.create(std.process.Environ.Map);
-    environ.* = try c.environ.clone(c.a);
-    if (c.environ.get("ZIG_LOCAL_CACHE_DIR") == null) {
-        const here = try Io.Dir.cwd().realPathFileAlloc(c.io, c.package, c.a);
-        try environ.put("ZIG_LOCAL_CACHE_DIR", try std.fs.path.join(c.a, &.{ here, ".zig-cache" }));
-    }
-    const there: Context = .{ .io = c.io, .a = c.a, .environ = environ, .package = copy.package };
+    const there = try inCopy(c, copy.package);
     try bayIn(there, &.{"tidy"});
     const inputs = if (proven) |p| try p.inputs(there) else null;
     if (inputs) |name| if (try proven.?.holds(c, name)) {
@@ -2099,6 +2098,35 @@ fn releaseCopy(c: Context, manifest_text: [:0]const u8, log: []const u8, version
     if (inputs) |name| try proven.?.keep(c, name);
     try Io.Dir.cwd().deleteTree(c.io, copy.top);
     try say.note(c.io, "its release commit, at {f}, builds (made in a copy: bay fetch, bay check)", .{version});
+}
+
+/// Where a release commit is built in a copy: by a train's plan (`releaseCopy`), and again as
+/// the train lands it (`checkLanding`), at one directory, so the landing finds in the cache
+/// what the plan compiled.
+const release_copy = "release-candidate";
+
+/// The context of a build in the copy at `package`: in the package's own cache
+/// (`ZIG_LOCAL_CACHE_DIR`, which bay run in it passes on), so it compiles only what the
+/// package's builds have not.
+fn inCopy(c: Context, package: []const u8) !Context {
+    const environ = try c.a.create(std.process.Environ.Map);
+    environ.* = try c.environ.clone(c.a);
+    if (c.environ.get("ZIG_LOCAL_CACHE_DIR") == null) {
+        const here = try Io.Dir.cwd().realPathFileAlloc(c.io, c.package, c.a);
+        try environ.put("ZIG_LOCAL_CACHE_DIR", try std.fs.path.join(c.a, &.{ here, ".zig-cache" }));
+    }
+    return .{ .io = c.io, .a = c.a, .environ = environ, .package = package };
+}
+
+/// The version commit at HEAD configured and built (`checkBuild`): with `as_planned`, a train's
+/// landing, in the release copy, where its plan built the release commit (`releaseCopy`), so
+/// what the plan compiled is found there; else here. False where it does not build.
+fn checkLanding(c: Context, as_planned: bool) !bool {
+    if (!as_planned) return checkBuild(c);
+    const copy = try checkout(c, release_copy);
+    const built = try checkBuild(try inCopy(c, copy.package));
+    try Io.Dir.cwd().deleteTree(c.io, copy.top);
+    return built;
 }
 
 /// A car's release commit, made in a copy at the version it would tag, the re-pins of what it

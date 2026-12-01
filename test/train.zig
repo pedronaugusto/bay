@@ -257,6 +257,77 @@ test "a train builds each member on the pins it moved it to, and one that does n
     try std.testing.expectEqual(0, try w.gated(head));
 }
 
+/// A development `check` that compiles a program of the package's own, `probe.zig`: each
+/// compile Zig makes of it, rather than finds in its cache, is a directory of its own there.
+const probed_build =
+    \\const std = @import("std");
+    \\pub fn dev(b: *std.Build, _: type) void {
+    \\    const p = b.dependencyFromBuildZig(@This(), .{}).builder;
+    \\    const probe = b.addExecutable(.{ .name = "probe", .root_module = b.createModule(.{ .root_source_file = p.path("probe.zig"), .target = b.graph.host }) });
+    \\    // The program made, not only analysed: Zig emits a binary only where something takes it.
+    \\    _ = probe.getEmittedBin();
+    \\    b.step("check", "Compile the package").dependOn(&probe.step);
+    \\}
+    \\pub fn build(b: *std.Build) void {
+    \\    const exe = b.addExecutable(.{ .name = "gate", .root_module = b.createModule(.{ .root_source_file = b.path("gate.zig"), .target = b.graph.host }) });
+    \\    const run = b.addRunArtifact(exe);
+    \\    run.setCwd(b.path("."));
+    \\    run.has_side_effects = true;
+    \\    b.step("gate", "Gate the package").dependOn(&run.step);
+    \\    const generated = b.addUpdateSourceFiles();
+    \\    generated.addCopyFileToSource(b.path("build.zig.zon"), "pins.txt");
+    \\    b.step("generate", "Make what follows from the pins").dependOn(&generated.step);
+    \\}
+    \\
+;
+
+test "a train lands each release commit built where its plan built it, so its landing compiles nothing its plan compiled" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // A cache of this test's own, so the compiles counted in it are this train's.
+    try w.f.env.put("ZIG_LOCAL_CACHE_DIR", try w.path("cache"));
+    // x, and y shipping it: y's landing pins x at its version commit, where its plan could not.
+    try w.package("x", "0.1.0", "");
+    try w.package("y", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("y", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("x")}) })));
+    for ([_][]const u8{ "x", "y" }) |dir| {
+        try w.f.write(dir, "build.zig", probed_build);
+        try w.f.write(dir, "probe.zig", try w.f.a.print("pub fn main() void {{}}\n// {s}\n", .{dir}));
+        try w.git(dir, &.{ "add", "." });
+        try w.git(dir, &.{ "commit", "--quiet", "-m", "Probe the check" });
+        try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
+        try w.change(dir, "### Fixed\n\n- A fix.\n");
+        try familyPolicy(&w, dir, "family");
+    }
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"x\", \"y\" } }\n");
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    if (!succeeded(train)) {
+        std.debug.print("the train refused:\n{s}\n", .{train.stderr});
+        return error.TestUnexpectedResult;
+    }
+    for ([_][]const u8{ "x", "y" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
+    // Each member's program compiled once, in its plan: its landing found it in the cache.
+    var outputs = try w.f.tmp.dir.openDir(w.f.io, "cache/o", .{ .iterate = true });
+    defer outputs.close(w.f.io);
+    var compiles: usize = 0;
+    var entries = outputs.iterate();
+    while (try entries.next(w.f.io)) |entry| {
+        var output = try outputs.openDir(w.f.io, entry.name, .{});
+        defer output.close(w.f.io);
+        output.access(w.f.io, "probe", .{}) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        compiles += 1;
+    }
+    if (compiles != 2) {
+        std.debug.print("the members' programs compiled {d} times, where each compiles once, in its plan:\n{s}\n", .{ compiles, train.stderr });
+        return error.TestUnexpectedResult;
+    }
+}
+
 test "a train run again builds only the release commits whose inputs changed since its plan built them, and forgets them once it releases everything" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
