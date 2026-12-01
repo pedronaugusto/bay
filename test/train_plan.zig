@@ -1,8 +1,8 @@
 //! A train's plan and dry run end to end: the plan is what its run tags and refuses what
-//! its run refuses, holds each package at one version under one hash, and moves or pins
-//! every member in every tree it reaches, as the run does; the dry run runs each closing
-//! re-pin's generate against the trees being released and refuses a member off its
-//! remote's default branch.
+//! its run refuses, holds each package at one version under one hash, resolves each member
+//! as its run on GitHub does, and moves or pins every member in every tree it reaches, as
+//! the run does; the dry run runs each closing re-pin's generate against the trees being
+//! released and refuses a member off its remote's default branch.
 const std = @import("std");
 const fixture = @import("fixture.zig");
 const refused = fixture.refused;
@@ -397,4 +397,64 @@ test "a train's dry run refuses a member not on its remote's default branch, as 
     if (!succeeded(clean)) std.debug.print("{s}\n{s}\n", .{ clean.stdout, clean.stderr });
     try std.testing.expect(succeeded(clean));
     try std.testing.expect(contains(clean.stdout, "1. lib 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n"));
+}
+
+test "a train's plan resolves each member as its run on GitHub does: a released tool's pin its batch's version commit does not contain is refused" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // lib released 0.1.0, then a commit on a line of its own, which lib's main never takes.
+    try w.package("lib", "0.1.0", "");
+    try w.git("lib", &.{ "checkout", "--quiet", "-b", "line" });
+    try w.f.write("lib", "line.txt", "line\n");
+    try w.git("lib", &.{ "add", "line.txt" });
+    try w.git("lib", &.{ "commit", "--quiet", "-m", "On the line" });
+    const aside = try w.head("lib");
+    try w.git("lib", &.{ "push", "--quiet", "origin", "line" });
+    try w.git("lib", &.{ "checkout", "--quiet", "main" });
+    // tool, no member, released at a commit pinning lib on that line, as preflight 0.19.0 pins
+    // glint at line/0.8's 348f70.
+    try w.package("tool", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("tool", &.{ "add", try w.f.a.print("{s}#{s}", .{ try w.pinUrl("lib"), aside }) })));
+    try w.git("tool", &.{ "add", "." });
+    try w.git("tool", &.{ "commit", "--quiet", "-m", "Pin lib on its line" });
+    try w.git("tool", &.{ "tag", "--force", "v0.1.0" });
+    try w.git("tool", &.{ "push", "--quiet", "--force", "origin", "main", "v0.1.0" });
+    // user ships lib and develops with tool, as gantry ships glint and develops with preflight.
+    try w.package("user", "0.1.0", "");
+    for ([_][]const []const u8{ &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("lib")}) }, &.{ "add", "--dev", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("tool")}) } }) |args|
+        try std.testing.expect(succeeded(try w.f.bay("user", args)));
+    try w.git("user", &.{ "add", "." });
+    try w.git("user", &.{ "commit", "--quiet", "-m", "Pin lib, develop with tool" });
+    try w.git("user", &.{ "push", "--quiet", "origin", "main" });
+    for ([_][]const u8{ "lib", "user" }) |dir| try familyPolicy(&w, dir, "family");
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    try w.change("user", "### Fixed\n\n- A fix.\n");
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"lib\", \"user\" } }\n");
+    // In the workspace, lib's tree wins over every pin of it; on GitHub, user's run takes lib
+    // 0.1.1's version commit, made on lib's main, and tool's pin on the line beside it.
+    const plan = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
+    if (!refused(plan)) std.debug.print("the plan passed:\n{s}\n{s}\n", .{ plan.stdout, plan.stderr });
+    try std.testing.expect(refused(plan));
+    try std.testing.expect(contains(plan.stderr, "lib is pinned at commits that diverge"));
+    try std.testing.expect(contains(plan.stderr, aside[0..12]));
+    try std.testing.expect(contains(plan.stderr, "user: its run on GitHub resolves it with its own pins, no workspace, and the batch members before it at their version commits"));
+    // tool on a commit lib's main holds: lib's version commit contains it, and the plan passes.
+    try w.git("tool", &.{ "fetch", "--quiet", "origin" });
+    try w.git("lib", &.{ "fetch", "--quiet", "origin" });
+    const held = try w.out("lib", &.{ "rev-parse", "v0.1.0^{commit}" });
+    try std.testing.expect(succeeded(try w.f.bay("tool", &.{ "add", try w.f.a.print("{s}#{s}", .{ try w.pinUrl("lib"), held }) })));
+    try w.git("tool", &.{ "add", "." });
+    try w.git("tool", &.{ "commit", "--quiet", "-m", "Pin lib on main" });
+    try w.git("tool", &.{ "tag", "--force", "v0.1.0" });
+    try w.git("tool", &.{ "push", "--quiet", "--force", "origin", "main", "v0.1.0" });
+    try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--dev", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("tool")}) })));
+    try w.git("user", &.{ "add", "." });
+    try w.git("user", &.{ "commit", "--quiet", "-m", "Develop with tool on lib's main" });
+    try w.git("user", &.{ "push", "--quiet", "origin", "main" });
+    const clean = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
+    if (!succeeded(clean)) std.debug.print("the plan refused:\n{s}\n{s}\n", .{ clean.stdout, clean.stderr });
+    try std.testing.expect(succeeded(clean));
+    try std.testing.expect(contains(clean.stdout, "2. user 0.1.0 -> 0.1.1 (fix): its [Unreleased] section, and pins lib 0.1.1"));
 }
