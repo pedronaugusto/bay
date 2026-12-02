@@ -298,12 +298,17 @@ test "the account's other runs leave out the batch's, found or dispatched and no
 /// Null where its dispatch does not offer it: the package runs no full tier on GitHub. Read from
 /// the generated workflow, never assumed.
 pub fn tierOf(ci: []const u8) ?[]const u8 {
+    return if (offers(ci, "release")) "release" else null;
+}
+
+/// Whether ci.yml's dispatch offers `tier` among its tiers (`options: [...]`).
+pub fn offers(ci: []const u8, tier: []const u8) bool {
     const key = "options: [";
-    const at = std.mem.find(u8, ci, key) orelse return null;
-    const end = std.mem.findScalarPos(u8, ci, at, ']') orelse return null;
+    const at = std.mem.find(u8, ci, key) orelse return false;
+    const end = std.mem.findScalarPos(u8, ci, at, ']') orelse return false;
     var names = std.mem.tokenizeAny(u8, ci[at + key.len .. end], ", ");
-    while (names.next()) |name| if (std.mem.eql(u8, name, "release")) return "release";
-    return null;
+    while (names.next()) |name| if (std.mem.eql(u8, name, tier)) return true;
+    return false;
 }
 
 test "the full tier is release where ci.yml's dispatch offers it, and none where it does not" {
@@ -311,6 +316,8 @@ test "the full tier is release where ci.yml's dispatch offers it, and none where
     try std.testing.expect(tierOf("        options: [ci, full, fuzz]\n") == null);
     try std.testing.expect(tierOf("        options: [ci, fuzz]\n") == null);
     try std.testing.expect(tierOf("on: push\n") == null);
+    try std.testing.expect(offers("        options: [ci, release]\n", "ci"));
+    try std.testing.expect(!offers("        options: [release, fuzz]\n", "ci"));
 }
 
 /// What a run of `tier` asks of the runners at its most, from the matrices ci.yml hands
@@ -461,6 +468,35 @@ const State = union(enum) {
     done,
 };
 
+/// What a batch's runs are for.
+const Purpose = enum {
+    /// A release's proof: the full run of the head its tag names, recorded under its commit and
+    /// waited on to its end (`prove`).
+    proof,
+    /// The default branch's caches warmed after a train (`warm`): a ci run, never recorded, and
+    /// the batch done once its last run is dispatched.
+    warm,
+
+    /// What its runs are called where bay names one.
+    fn noun(purpose: Purpose) []const u8 {
+        return switch (purpose) {
+            .proof => "full run",
+            .warm => "ci run",
+        };
+    }
+};
+
+/// Warms the caches of each of `heads`' default branch: its ci run dispatched there, paced to
+/// `budget` as a batch's proofs are, so the runs going leave room for each before it goes. The
+/// runs are neither recorded nor waited on: once the last is dispatched, the batch is done, and
+/// a run that ends red, or one GitHub refuses to dispatch, is said, never a failure. preflight's
+/// ci tier saves its caches only on the default branch, where no push runs it: these runs keep
+/// a landing after a train from compiling cold.
+pub fn warm(io: Io, a: std.mem.Allocator, api: github.Api, heads: []const Head, budget: Budget, poll: Io.Duration) !void {
+    var source: Listed = .{ .heads = heads, .ended = null };
+    _ = try drive(io, a, api, "", &source, budget, poll, .warm);
+}
+
 /// Proves each of `heads`: its recorded run waited on, or its full run dispatched on its
 /// candidate ref as the budget allows and waited on, each job said as it ends. A head not yet
 /// dispatched that depends on a head whose run is red is never dispatched (it `waits` on that
@@ -470,7 +506,7 @@ const State = union(enum) {
 /// head's outcome as it ends, while the other runs go on.
 pub fn prove(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, heads: []const Head, budget: Budget, poll: Io.Duration, ended: ?Ended) ![]Outcome {
     var source: Listed = .{ .heads = heads, .ended = ended };
-    return drive(io, a, api, data, &source, budget, poll);
+    return drive(io, a, api, data, &source, budget, poll, .proof);
 }
 
 /// Heads given at once, each one's end told to `ended`.
@@ -577,7 +613,7 @@ pub fn proveFed(io: Io, api: github.Api, data: []const u8, feed: *Feed, budget: 
     var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
     // The outcomes' text lives in it: its owner reads the events once the prover has finished.
     var source: Fed = .{ .feed = feed, .io = io, .a = arena.allocator() };
-    _ = drive(io, arena.allocator(), api, data, &source, budget, poll) catch |err| return feed.finish(io, err);
+    _ = drive(io, arena.allocator(), api, data, &source, budget, poll, .proof) catch |err| return feed.finish(io, err);
     feed.finish(io, null);
 }
 
@@ -597,7 +633,7 @@ const Fed = struct {
 
 /// Proves the heads `source` gives (`source.more()`, the heads arrived and whether more may
 /// come), as `prove` says, each one's end told to `source.tell` as it ends.
-fn drive(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, source: anytype, budget: Budget, poll: Io.Duration) ![]Outcome {
+fn drive(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, source: anytype, budget: Budget, poll: Io.Duration, purpose: Purpose) ![]Outcome {
     var heads: std.ArrayList(Head) = .empty;
     var states: std.ArrayList(State) = .empty;
     var outcomes: std.ArrayList(Outcome) = .empty;
@@ -609,7 +645,9 @@ fn drive(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, source
             try heads.append(a, head);
             // Read only once its state is done, which sets it.
             try outcomes.append(a, .{ .green = "" });
-            try states.append(a, if (try recorded(io, a, try recordPath(a, data, head.repository, head.sha))) |id| running: {
+            // A proof's run is recorded under its commit; a warm-up's never is.
+            const kept = if (purpose == .proof) try recorded(io, a, try recordPath(a, data, head.repository, head.sha)) else null;
+            try states.append(a, if (kept) |id| running: {
                 try say.note(io, "{s}: its full run at {s} is run {d}, dispatched before: waiting on it", .{ head.name, head.sha[0..12], id });
                 break :running .{ .running = .{ .id = id, .attempt = 0 } };
             } else .pending);
@@ -639,20 +677,24 @@ fn drive(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, source
             const inputs = try a.print("{{\"tier\":\"{s}\"}}", .{head.tier});
             github.dispatch(api, head.repository, workflow, head.ref, inputs, &problem) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                outcome.* = .{ .red = try a.print("its full run could not be dispatched: {s}", .{problem.what}) };
+                outcome.* = .{ .red = try a.print("its {s} could not be dispatched: {s}", .{ purpose.noun(), problem.what }) };
                 try say.note(io, "{s}: {s}", .{ head.name, outcome.red });
                 state.* = .done;
                 try source.tell(index, outcome.*);
                 continue;
             };
-            try say.note(io, "{s}: its full run ({s} tier, {d} jobs, {d} on macOS) dispatched at {s}", .{ head.name, head.tier, head.demand.jobs, head.demand.macos, head.sha[0..12] });
+            try say.note(io, "{s}: its {s} ({s} tier, {d} jobs, {d} on macOS) dispatched at {s}", .{ head.name, purpose.noun(), head.tier, head.demand.jobs, head.demand.macos, head.sha[0..12] });
             state.* = .{ .looking = .{ .since = since } };
         }
         var open = !arrived.closed;
         for (states.items, outcomes.items, heads.items, 0..) |*state, *outcome, head, index| {
             const was_done = state.* == .done;
-            try step(io, a, api, data, head, state, outcome);
-            if (state.* != .done) open = true;
+            try step(io, a, api, data, head, state, outcome, purpose);
+            // A proof's batch goes on until every run has ended; a warm-up's until the last is dispatched.
+            if (switch (purpose) {
+                .proof => state.* != .done,
+                .warm => state.* == .pending,
+            }) open = true;
             if (!was_done and state.* == .done) try source.tell(index, outcome.*);
         }
         if (!open) break;
@@ -678,7 +720,7 @@ fn redNeed(head: Head, states: []const State, outcomes: []const Outcome) ?usize 
 /// One look at a head that is looking for its run or running it: the run found and recorded,
 /// its jobs said as they end, and its end taken (green, red, or its jobs with no runner run
 /// again, a bounded number of times).
-fn step(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, head: Head, state: *State, outcome: *Outcome) !void {
+fn step(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, head: Head, state: *State, outcome: *Outcome, purpose: Purpose) !void {
     var problem: github.Problem = .{};
     if (state.* == .looking) {
         const looking = &state.looking;
@@ -696,8 +738,8 @@ fn step(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, head: H
             }
             return;
         };
-        try record(io, a, try recordPath(a, data, head.repository, head.sha), found.id);
-        try say.note(io, "{s}: its full run is {s}", .{ head.name, found.html_url });
+        if (purpose == .proof) try record(io, a, try recordPath(a, data, head.repository, head.sha), found.id);
+        try say.note(io, "{s}: its {s} is {s}", .{ head.name, purpose.noun(), found.html_url });
         state.* = .{ .running = .{ .id = found.id, .attempt = found.run_attempt } };
     }
     if (state.* != .running) return;
@@ -716,7 +758,7 @@ fn step(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, head: H
         .waiting => return,
         .green => {
             outcome.* = .{ .green = now.html_url };
-            try say.note(io, "{s}: its full run is green, {s}", .{ head.name, now.html_url });
+            try say.note(io, "{s}: its {s} is green, {s}", .{ head.name, purpose.noun(), now.html_url });
             state.* = .done;
             return;
         },
@@ -741,9 +783,9 @@ fn step(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, head: H
     }
     const red = try notPassed(a, job_list);
     outcome.* = .{ .red = if (stands == .unacquired)
-        try a.print("GitHub gave {s} no runner, re-run {d} times ({s}): they never ran, so the full run neither passed nor failed", .{ red, unacquired_reruns, now.html_url })
+        try a.print("GitHub gave {s} no runner, re-run {d} times ({s}): they never ran, so the {s} neither passed nor failed", .{ red, unacquired_reruns, now.html_url, purpose.noun() })
     else
-        try a.print("its full run is {s} ({s}): {s}", .{ now.conclusion orelse "unfinished", if (red.len == 0) "no job named" else red, now.html_url }) };
+        try a.print("its {s} is {s} ({s}): {s}", .{ purpose.noun(), now.conclusion orelse "unfinished", if (red.len == 0) "no job named" else red, now.html_url }) };
     try say.note(io, "{s}: {s}", .{ head.name, outcome.red });
     state.* = .done;
 }

@@ -649,6 +649,61 @@ fn candidateHead(c: Context, one: Landed) !?proof.Head {
     return .{ .name = try c.a.print("{s} {s}", .{ std.fs.path.basename(one.member.package), one.tag }), .repository = hosted.repository, .ref = candidate["refs/heads/".len..], .sha = one.commit, .tier = hosted.tier, .demand = hosted.demand };
 }
 
+/// The ci runs that warm the caches of each member a train moved on its default branch: its
+/// version commit released there, or its closing re-pin pushed. preflight's ci tier saves its
+/// caches only on the default branch, where no push runs it, so without these the next landing
+/// of each compiles cold. Dispatched within the release budget once the train's own runs are
+/// done (`proof.warm`), and never waited on: a member it cannot warm is said, never a failure.
+fn warmMoved(c: Context, cars: []const each.Car, done: []const Done) !void {
+    var heads: std.ArrayList(proof.Head) = .empty;
+    for (cars, done) |car, outcome| {
+        if (outcome != .released and outcome != .pushed) continue;
+        try heads.append(c.a, try warmHead(c, car) orelse continue);
+    }
+    if (heads.items.len == 0) return;
+    const token = try githubToken(c);
+    if (token.len == 0) return say.note(c.io, "the caches of the members moved are left cold: no GitHub access to dispatch their ci runs (gh auth login, or GITHUB_TOKEN)", .{});
+    const poll = pollInterval(c);
+    const data = try dirs.data(c.io, c.a, c.environ);
+    var queue = try lock.wait(c.io, c.a, c.environ, .release_queue, data, poll);
+    defer queue.release(c.io);
+    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
+    defer client.deinit();
+    const base = c.environ.get("GITHUB_API_URL") orelse "";
+    const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token };
+    proof.warm(c.io, c.a, api, heads.items, proof.releases, poll) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => try say.note(c.io, "the members' ci runs stopped being dispatched: {t}", .{err}),
+    };
+}
+
+/// The ci run that warms a member's caches on its remote's default branch, where the train
+/// moved it: null where the remote is not on github.com, the branch it moved is an older line's,
+/// or its ci.yml offers no ci tier for a dispatch.
+fn warmHead(c: Context, car: each.Car) !?proof.Head {
+    const member: Context = .{ .io = c.io, .a = c.a, .environ = c.environ, .package = car.directory };
+    const up = try upstream(member);
+    if (!std.mem.eql(u8, up.merge, try defaultBranch(member, up.remote))) return null;
+    const repository = github.slug(up.url) orelse return null;
+    const top = try must(member, &.{ "rev-parse", "--show-toplevel" });
+    var dir = try Io.Dir.cwd().openDir(c.io, top, .{});
+    defer dir.close(c.io);
+    const text = if (intake.readFile(c.io, dir, ".github/workflows/" ++ proof.workflow, c.a, .fromRaw(4 << 20))) |taken| taken.readForParse() else |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+    if (std.mem.find(u8, text, "workflow_dispatch:") == null or !proof.offers(text, "ci")) return null;
+    const demand = proof.demandOf(c.a, text, "ci") catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Unreadable => {
+            try say.note(c.io, "{s}: its caches are left cold: .github/workflows/{s} carries a ci matrix bay cannot read", .{ car.name, proof.workflow });
+            return null;
+        },
+    };
+    const branch = up.merge["refs/heads/".len..];
+    return .{ .name = try c.a.print("{s} on {s}", .{ car.name, branch }), .repository = repository, .ref = branch, .sha = try must(member, &.{ "rev-parse", "HEAD" }), .tier = "ci", .demand = demand };
+}
+
 /// A train's proofs as its members land: each landed head GitHub proves dispatched as soon as
 /// it lands (`proof.Feed`), within the release budget, while the next member lands, and each
 /// one gated here proved as it lands; each proof given to the batch's tags (`Tags`) by the
@@ -1910,6 +1965,7 @@ pub fn train(c: Context, options: Options) !u8 {
             if (again == .failed or outcome.* != .released) outcome.* = again;
         }
     }
+    try warmMoved(c, cars, done);
     var failed = false;
     for (cars, done, landed, proved) |car, outcome, one, p| {
         switch (outcome) {

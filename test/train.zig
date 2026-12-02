@@ -445,6 +445,14 @@ fn runRoutes(a: std.mem.Allocator, repository: []const u8, id: u64, end: []const
     });
 }
 
+/// Whether `fake` was asked to dispatch `repository`'s ci run on main, as a train warms the
+/// caches of a member it moved there.
+fn warmed(fake: *const FakeGitHub, a: std.mem.Allocator, repository: []const u8) !bool {
+    const target = try a.print("/repos/o/{s}/actions/workflows/ci.yml/dispatches", .{repository});
+    for (fake.seen.items) |seen| if (seen.method == .POST and std.mem.eql(u8, seen.target, target) and std.mem.eql(u8, seen.body, "{\"ref\":\"main\",\"inputs\":{\"tier\":\"ci\"}}")) return true;
+    return false;
+}
+
 /// Where in what `fake` was asked the first request whose target starts with `target` is.
 fn askedAt(fake: *const FakeGitHub, target: []const u8) ?usize {
     for (fake.seen.items, 0..) |seen, index| if (std.mem.startsWith(u8, seen.target, target)) return index;
@@ -488,6 +496,10 @@ test "a train dispatches a member's run as it lands after a red run, where it do
     for ([_][]const u8{ "core", "b" }) |dir| try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/heads/release/v0.1.1"));
     try std.testing.expect(contains(run.stderr, "core: red"));
     try std.testing.expect(contains(run.stderr, "b: released v0.1.1"));
+    // b, released, has its caches on main warmed by a ci run there; core, red, none.
+    try std.testing.expect(try warmed(&fake, a, "b"));
+    try std.testing.expect(!try warmed(&fake, a, "core"));
+    try std.testing.expect(contains(run.stderr, "b on main: its ci run (ci tier"));
 }
 
 test "a train lands each version commit pinned at those before it, proves the heads on GitHub as they land, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents undispatched until its fix" {
@@ -501,6 +513,10 @@ test "a train lands each version commit pinned at those before it, proves the he
     const bare_core = try onGitHub(&w, "core");
     try w.package("b", "0.1.0", "");
     const bare_b = try onGitHub(&w, "b");
+    // b's workflow offers no ci tier: no ci run warms its caches.
+    try w.f.write("b", ".github/workflows/ci.yml", try std.mem.replaceOwned(u8, a, release_world.hosted_workflow, "options: [ci, release, fuzz]", "options: [release, fuzz]"));
+    try w.git("b", &.{ "commit", "--quiet", "-am", "No ci tier" });
+    try w.git("b", &.{ "push", "--quiet", "origin", "main" });
     const core_url = try std.mem.replaceOwned(u8, a, bare_core, "\\", "/");
     try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try a.print("git+file://{s}{s}#v0.1.0", .{ if (core_url[0] == '/') "" else "/", core_url }) })));
     try w.git("b", &.{ "add", "." });
@@ -565,4 +581,8 @@ test "a train lands each version commit pinned at those before it, proves the he
     try std.testing.expectEqual(1, std.mem.count(u8, try w.read("b", "CHANGELOG.md"), "Pins core 0.1.1."));
     try std.testing.expect(std.mem.find(u8, second.stderr, "released core v0.1.1").? < std.mem.find(u8, second.stderr, "released b v0.1.1").?);
     try std.testing.expectEqualStrings(try a.print("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/22", .{}), try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
+    // core, released, has its caches on main warmed by a ci run there; b, whose workflow offers no
+    // ci tier, none.
+    try std.testing.expect(try warmed(&fake, a, "core"));
+    try std.testing.expect(!try warmed(&fake, a, "b"));
 }
