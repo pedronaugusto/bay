@@ -136,11 +136,11 @@ pub const Store = struct {
     }
 
     /// Whether Zig finds the package `hash` without fetching it: unpacked in the
-    /// project's zig-pkg, or kept in Zig's cache.
+    /// project's zig-pkg, or kept in Zig's cache as its archive (`p/<hash>.tar.gz`, the one
+    /// form Zig 0.17 keeps a package in there).
     pub fn withZig(store: *Store, hash: []const u8) !bool {
         const places = [_][]const u8{
             try std.fs.path.join(store.a, &.{ store.directories[0], hash }),
-            try std.fs.path.join(store.a, &.{ store.global, "p", hash }),
             try std.fs.path.join(store.a, &.{ store.global, "p", try store.a.print("{s}.tar.gz", .{hash}) }),
         };
         for (places) |place| {
@@ -302,4 +302,34 @@ fn placedPrebuilt(a: std.mem.Allocator, directory: []const u8, fields: manifest.
         .minisign, .nuget, .none => {},
     }
     return placed_pin;
+}
+
+test "Zig finds a package unpacked in the project's zig-pkg or kept as its archive in its cache, never in a directory there it does not read" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var environ = try std.testing.environ.createMap(a);
+    defer environ.deinit();
+    const hash = "pkg-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    var store: Store = .{
+        .io = io,
+        .a = a,
+        .zig = "zig",
+        .environ = &environ,
+        .directories = &.{ try std.fs.path.join(a, &.{ root, "zig-pkg" }), try std.fs.path.join(a, &.{ root, unpacked_directory }) },
+        .global = try std.fs.path.join(a, &.{ root, "global" }),
+        .unpacked = try std.fs.path.join(a, &.{ root, unpacked_directory }),
+    };
+    // A directory under the cache's `p` is no package of Zig 0.17's: it keeps them as archives.
+    try tmp.dir.createDirPath(io, "global/p/" ++ hash);
+    try std.testing.expect(!try store.withZig(hash));
+    try tmp.dir.writeFile(io, .{ .sub_path = "global/p/" ++ hash ++ ".tar.gz", .data = "" });
+    try std.testing.expect(try store.withZig(hash));
+    try tmp.dir.deleteFile(io, "global/p/" ++ hash ++ ".tar.gz");
+    try tmp.dir.createDirPath(io, "zig-pkg/" ++ hash);
+    try std.testing.expect(try store.withZig(hash));
 }
