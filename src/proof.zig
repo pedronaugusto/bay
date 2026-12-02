@@ -1,9 +1,9 @@
 //! A release's proof: the full run of the head its tag names, on GitHub. The tier is the one
-//! the package's ci.yml offers its dispatch for the full matrix, as the preflight it pins
-//! generated it (`full`, or `release` before preflight 0.20.0); it runs on a candidate ref
-//! (`release/vX.Y.Z`) at that exact commit, so a push to the default branch meanwhile cannot
-//! move what it proves. Each run found is recorded on this machine under its commit, so a
-//! batch stopped while it waits takes the same run up again rather than dispatching another.
+//! the package's ci.yml offers its dispatch for the full matrix, `release` as preflight
+//! generates it; it runs on a candidate ref (`release/vX.Y.Z`) at that exact commit, so a push
+//! to the default branch meanwhile cannot move what it proves. Each run found is recorded on
+//! this machine under its commit, so a batch stopped while it waits takes the same run up again
+//! rather than dispatching another.
 //!
 //! A batch's runs are paced to the account's runners. GitHub Free runs 20 jobs at once, 5 of
 //! them on macOS, and a job left queued past its runner's wait is cancelled unrun (almanac
@@ -293,25 +293,21 @@ test "the account's other runs leave out the batch's, found or dispatched and no
     try std.testing.expectEqualStrings("o", ownerOf("o/a"));
 }
 
-/// The tier ci.yml's dispatch offers for the full matrix: `full`, or `release`, which preflight
-/// named it before 0.20.0. Null where its dispatch offers neither: the package runs no full
-/// tier on GitHub. Read from the generated workflow, never assumed.
+/// The tier ci.yml's dispatch offers for the full matrix, `release` as preflight generates it.
+/// Null where its dispatch does not offer it: the package runs no full tier on GitHub. Read from
+/// the generated workflow, never assumed.
 pub fn tierOf(ci: []const u8) ?[]const u8 {
     const key = "options: [";
     const at = std.mem.find(u8, ci, key) orelse return null;
     const end = std.mem.findScalarPos(u8, ci, at, ']') orelse return null;
     var names = std.mem.tokenizeAny(u8, ci[at + key.len .. end], ", ");
-    var release = false;
-    while (names.next()) |name| {
-        if (std.mem.eql(u8, name, "full")) return "full";
-        if (std.mem.eql(u8, name, "release")) release = true;
-    }
-    return if (release) "release" else null;
+    while (names.next()) |name| if (std.mem.eql(u8, name, "release")) return "release";
+    return null;
 }
 
-test "the full tier is the one ci.yml's dispatch offers, full before release, and none where it offers neither" {
-    try std.testing.expectEqualStrings("full", tierOf("        options: [ci, full, fuzz]\n").?);
-    try std.testing.expectEqualStrings("release", tierOf("        options: [ci, release, fuzz]\n").?);
+test "the full tier is release where ci.yml's dispatch offers it, and none where it does not" {
+    try std.testing.expectEqualStrings("release", tierOf("        options: [ci, release, nightly, fuzz]\n").?);
+    try std.testing.expect(tierOf("        options: [ci, full, fuzz]\n") == null);
     try std.testing.expect(tierOf("        options: [ci, fuzz]\n") == null);
     try std.testing.expect(tierOf("on: push\n") == null);
 }
@@ -369,8 +365,8 @@ test "a run's demand is its gate beside the larger of its compile and run matric
     try std.testing.expectEqual(4 + 3 + 1, demand.jobs);
     try std.testing.expectEqual(2 + 1, demand.macos);
     // No matrix of the tier: the one job beside them.
-    try std.testing.expectEqual(1, (try demandOf(arena.allocator(), ci, "full")).jobs);
-    try std.testing.expectError(error.Unreadable, demandOf(arena.allocator(), "      full-matrix: >-\n        {\"include\":[\n", "full"));
+    try std.testing.expectEqual(1, (try demandOf(arena.allocator(), ci, "nightly")).jobs);
+    try std.testing.expectError(error.Unreadable, demandOf(arena.allocator(), "      nightly-matrix: >-\n        {\"include\":[\n", "nightly"));
     try std.testing.expectEqual(20, (Demand{ .jobs = 37, .macos = 1 }).within(account).jobs);
 }
 

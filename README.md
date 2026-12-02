@@ -336,9 +336,9 @@ without becoming the repository's latest. A branch with no upstream goes where
 `git push -u` would send it, under its own name on the remote git pushes to by default or
 the one remote there is, and keeps that as its upstream.
 
-On GitHub, where the package's `ci.yml` (preflight's) dispatches a full tier (`full`, or
-`release` before preflight 0.20.0, read from the workflow the package's preflight
-generated), that tier's run proves the release. The version commit is configured and built
+On GitHub, where the package's `ci.yml` (preflight's) dispatches a full tier (`release`,
+read from the workflow the package's preflight generated), that tier's run proves the
+release. The version commit is configured and built
 here (`bay fetch`, then its `check` step) and lands on the default branch as any change
 does; then bay pushes it to `release/vX.Y.Z` too, so a push to main meanwhile cannot move
 what is proved, dispatches the tier there with your own login (`GITHUB_TOKEN`, else `gh auth
