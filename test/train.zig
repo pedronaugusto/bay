@@ -317,7 +317,8 @@ test "a train lands each release commit built where its plan built it, so its la
     while (try entries.next(w.f.io)) |entry| {
         var output = try outputs.openDir(w.f.io, entry.name, .{});
         defer output.close(w.f.io);
-        output.access(w.f.io, "probe", .{}) catch |err| switch (err) {
+        // The program as the host names it: `probe.exe` on Windows.
+        output.access(w.f.io, "probe" ++ comptime @import("builtin").target.exeFileExt(), .{}) catch |err| switch (err) {
             error.FileNotFound => continue,
             else => return err,
         };
