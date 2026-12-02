@@ -29,6 +29,7 @@
 //! its jobs start.
 const std = @import("std");
 const aegis = @import("aegis");
+const airlock = @import("airlock");
 const Io = std.Io;
 const github = @import("github.zig");
 const intake = @import("intake.zig");
@@ -408,7 +409,7 @@ fn recorded(io: Io, a: std.mem.Allocator, path: []const u8) !?u64 {
 
 fn record(io: Io, a: std.mem.Allocator, path: []const u8, id: u64) !void {
     try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try a.print("{d}\n", .{id}) });
+    _ = try airlock.writeFile(io, Io.Dir.cwd(), path, try a.print("{d}\n", .{id}), .{});
 }
 
 /// A minute before now in GitHub's form, `YYYY-MM-DDTHH:MM:SSZ`: the earliest a run of a

@@ -280,7 +280,7 @@ fn save(c: Context, records: []const Record) !void {
     var out: Io.Writer.Allocating = .init(c.a);
     try std.zon.stringify.serialize(Records{ .installs = records }, .{}, &out.writer);
     try out.writer.writeByte('\n');
-    try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.fs.path.join(c.a, &.{ data, "installed.zon" }), .data = out.written() });
+    _ = try airlock.writeFile(c.io, Io.Dir.cwd(), try std.fs.path.join(c.a, &.{ data, "installed.zon" }), out.written(), .{});
 }
 
 /// Whether `name` is a Zig identifier: what a manifest's `.name` must be.

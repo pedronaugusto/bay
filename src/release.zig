@@ -21,6 +21,8 @@
 //! directory on this machine, so the next run lands it without gating it again.
 const std = @import("std");
 const aegis = @import("aegis");
+const airlock = @import("airlock");
+const own = @import("own");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const changelog = @import("changelog.zig");
@@ -277,7 +279,7 @@ fn recorded(io: Io, a: std.mem.Allocator, path: []const u8) !?[]const u8 {
 
 fn record(io: Io, path: []const u8, commit: []const u8) !void {
     try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = commit });
+    _ = try airlock.writeFile(io, Io.Dir.cwd(), path, commit, .{});
 }
 
 fn forget(io: Io, path: []const u8) !void {
@@ -300,7 +302,7 @@ fn read(c: Context, name: []const u8) !?[:0]const u8 {
 fn write(c: Context, name: []const u8, text: []const u8) !void {
     var dir = try Io.Dir.cwd().openDir(c.io, c.package, .{});
     defer dir.close(c.io);
-    try dir.writeFile(c.io, .{ .sub_path = name, .data = text });
+    _ = try airlock.writeFile(c.io, dir, name, text, .{});
 }
 
 fn section(c: Context, text: []const u8) !changelog.Section {
@@ -2311,9 +2313,10 @@ const Cut = enum { cut, under_way };
 
 /// The release commits a train's plan has built, each kept by its inputs: the copy's tree,
 /// the trees of the workspace members its build reaches (built from those trees at the
-/// member's pins), the members the train builds at their pins, its Zig and this bay. A plan
-/// run again, as a train restarted once a member is fixed runs it, builds only the copies
-/// whose inputs changed. Kept in the workspace's bay cache until a train releases everything.
+/// member's pins), the members the train builds at their pins, its Zig and this bay's
+/// version. A plan run again, as a train restarted once a member is fixed runs it, builds only
+/// the copies whose inputs changed. Kept in the workspace's bay cache until a train releases
+/// everything.
 const Proven = struct {
     /// Where the inputs built are kept, an empty file named by each.
     directory: []const u8,
@@ -2329,7 +2332,9 @@ const Proven = struct {
         };
         digest.update(c.environ.get(workspace.pinned_variable) orelse "");
         digest.update(try toolchain.forPackage(c.io, c.a, c.environ, c.package));
-        try resolve.digestFile(c.io, Io.Dir.cwd(), c.environ.get("BAY").?, &digest); // safe: main sets BAY before any command
+        // bay by its version, not its binary's bytes, which change with every build of the same
+        // bay: what it made is the copy's tree, digested above.
+        digest.update(own.version);
         return c.a.print("{x:0>16}", .{digest.final()});
     }
 

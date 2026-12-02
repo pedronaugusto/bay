@@ -26,6 +26,7 @@ const own = @import("own");
 const release = @import("release.zig");
 const tidying = @import("tidy.zig");
 const machines = @import("machines.zig");
+const airlock = @import("airlock");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
 const ensign = @import("ensign");
@@ -697,11 +698,9 @@ fn writeManifestAt(env: Env, path: []const u8, text: []const u8) !void {
     var dir = try env.dir();
     defer dir.deinit(env.io);
     const package = dir.borrow().*;
-    // Written beside and renamed over: a member resolving at the same moment reads
-    // the old manifest or the new one, never half of one.
-    const partial = try env.a.print("{s}.bay-partial", .{path});
-    try package.writeFile(env.io, .{ .sub_path = partial, .data = text });
-    try package.rename(partial, package, path, env.io);
+    // Through airlock: a member resolving at the same moment reads the old manifest or the new
+    // one, never half of one, and the new one is on disk once bay says it is written.
+    _ = try airlock.writeFile(env.io, package, path, text, .{});
 }
 
 /// `bay tidy`: the package's manifest pins each workspace member at its release
@@ -1251,13 +1250,13 @@ fn prepare(io: Io, a: std.mem.Allocator, zig: []const u8, path: []const u8) !u8 
         if (code != 0) return code;
     }
     const text = (try intake.readFile(io, dir, "build.zig.zon", a, .fromRaw(1 << 20))).readForParse();
-    if (try manifest.ensureList(a, try a.dupeSentinel(u8, text, 0), .dev)) |edited| try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = edited });
+    if (try manifest.ensureList(a, try a.dupeSentinel(u8, text, 0), .dev)) |edited| _ = try airlock.writeFile(io, dir, "build.zig.zon", edited, .{});
     const build = if (intake.readFile(io, dir, "build.zig", a, .fromRaw(1 << 20))) |taken| taken.readForParse() else |err| switch (err) {
         error.FileNotFound => try say.fail(io, "build.zig.zon has no build.zig beside it", .{}),
         else => return err,
     };
     if (std.mem.find(u8, build, "pub fn dev(") == null) {
-        try dir.writeFile(io, .{ .sub_path = "build.zig", .data = try std.mem.concat(a, u8, &.{ build, dev_function }) });
+        _ = try airlock.writeFile(io, dir, "build.zig", try std.mem.concat(a, u8, &.{ build, dev_function }), .{});
     }
     try say.note(io, "{s} is ready; bay add --dev <url> pins a development tool, bay <step> runs its steps", .{path});
     return 0;
