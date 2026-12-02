@@ -316,6 +316,81 @@ pub fn readRuns(a: std.mem.Allocator, body: []const u8) ![]const Run {
     return (try std.json.parseFromSliceLeaky(Listing, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })).workflow_runs;
 }
 
+/// How many runs `GET /repos/{owner}/{repo}/actions/runs` holds in all (`total_count`), where
+/// its page shows only the first.
+pub fn readRunCount(a: std.mem.Allocator, body: []const u8) !u64 {
+    const Listing = struct { total_count: u64 = 0 };
+    return (try std.json.parseFromSliceLeaky(Listing, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })).total_count;
+}
+
+/// The repositories as `GET /user/repos` and `GET /users/{owner}/repos` answer them, `owner/name`
+/// each.
+pub fn readRepositories(a: std.mem.Allocator, body: []const u8) ![]const []const u8 {
+    const Listed = struct { full_name: []const u8 };
+    const listed = try std.json.parseFromSliceLeaky([]const Listed, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    const names = try a.alloc([]const u8, listed.len);
+    for (listed, names) |one, *name| name.* = one.full_name;
+    return names;
+}
+
+/// The repositories `owner` holds, `owner/name` each, all of whose runs take the account's
+/// runners. With a token of `owner`'s, every one (`GET /user/repos?affiliation=owner`), private
+/// ones included; else, or with another user's token, the public ones (`GET /users/{owner}/repos`).
+pub fn repositories(api: Api, owner: []const u8, problem: *Problem) Error![]const []const u8 {
+    const a = api.a;
+    var held: std.ArrayList([]const u8) = .empty;
+    const prefix = try a.print("{s}/", .{owner});
+    if (api.token.len != 0) try pages(api, "{s}/user/repos?affiliation=owner&per_page=100&page={d}", .{api.base}, prefix, &held, problem);
+    if (held.items.len == 0) try pages(api, "{s}/users/{s}/repos?type=owner&per_page=100&page={d}", .{ api.base, owner }, prefix, &held, problem);
+    return held.items;
+}
+
+/// Each page of a repository listing, `page` the last of `url_args`' place, until one holds fewer
+/// than a hundred: the names under `prefix` added to `held`.
+fn pages(api: Api, comptime url_format: []const u8, url_args: anytype, prefix: []const u8, held: *std.ArrayList([]const u8), problem: *Problem) Error!void {
+    const a = api.a;
+    var page: u32 = 1;
+    while (true) : (page += 1) {
+        const url = try a.print(url_format, url_args ++ .{page});
+        const answer = try request(api, .GET, url, null, "application/json", problem);
+        if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
+        const names = readRepositories(a, answer.body) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return fail(a, problem, "{s} answered repositories bay cannot read ({t})", .{ url, err }),
+        };
+        for (names) |name| if (std.mem.startsWith(u8, name, prefix)) try held.append(a, name);
+        if (names.len < 100) return;
+    }
+}
+
+/// Whether `repository` has ever run a workflow: one that has not runs nothing now either.
+pub fn hasRuns(api: Api, repository: []const u8, problem: *Problem) Error!bool {
+    const a = api.a;
+    const url = try a.print("{s}/repos/{s}/actions/runs?per_page=1", .{ api.base, repository });
+    const answer = try request(api, .GET, url, null, "application/json", problem);
+    if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
+    return (readRunCount(a, answer.body) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return fail(a, problem, "{s} answered runs bay cannot read ({t})", .{ url, err }),
+    }) != 0;
+}
+
+/// The runs of `repository` going now, queued or in progress, up to a hundred of each.
+pub fn runsGoing(api: Api, repository: []const u8, problem: *Problem) Error![]const Run {
+    const a = api.a;
+    var going: std.ArrayList(Run) = .empty;
+    for ([_][]const u8{ "in_progress", "queued" }) |status| {
+        const url = try a.print("{s}/repos/{s}/actions/runs?status={s}&per_page=100", .{ api.base, repository, status });
+        const answer = try request(api, .GET, url, null, "application/json", problem);
+        if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
+        try going.appendSlice(a, readRuns(a, answer.body) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return fail(a, problem, "{s} answered runs bay cannot read ({t})", .{ url, err }),
+        });
+    }
+    return going.items;
+}
+
 /// Starts `workflow` (its file name, `ci.yml`) on `ref` with `inputs` (a JSON object), as its
 /// `workflow_dispatch` takes them. GitHub answers no run: `newestRun` finds it.
 pub fn dispatch(api: Api, repository: []const u8, workflow: []const u8, ref: []const u8, inputs: []const u8, problem: *Problem) Error!void {

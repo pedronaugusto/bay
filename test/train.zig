@@ -381,6 +381,10 @@ fn runRoutes(a: std.mem.Allocator, repository: []const u8, id: u64, end: []const
     const made = try a.print("{{\"id\":{d},\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/{s}/releases/tag/v0.1.1\"}}", .{ id, repository });
     const Reply = FakeGitHub.Reply;
     return a.dupe(FakeGitHub.Route, &.{
+        // The account's other runs, read before a run with macOS jobs goes: no repository of its
+        // own holds any.
+        .{ .target = "/user/repos", .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = "[]" }}) },
+        .{ .target = "/users/o/repos", .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = "[]" }}) },
         .{ .target = try a.print("{s}/actions/workflows/ci.yml/dispatches", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .no_content, .body = "" }}) },
         .{ .target = try a.print("{s}/actions/runs?", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = listed, .head = head }}) },
         .{ .target = try a.print("{s}/actions/runs/{d}/jobs", .{ at, id }), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = jobs, .mark = mark }}) },
@@ -468,7 +472,7 @@ test "a train lands each version commit pinned at those before it, proves the he
     // and never dispatched, as it could not be tagged; named waiting on core's red run.
     const first = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try runRoutes(a, "core", 11, "failure", core_head, red_seen));
     try std.testing.expect(refused(first));
-    for (fake.seen.items) |seen| try std.testing.expect(std.mem.startsWith(u8, seen.target, "/repos/o/core/actions/"));
+    for (fake.seen.items) |seen| try std.testing.expect(std.mem.startsWith(u8, seen.target, "/repos/o/core/actions/") or std.mem.startsWith(u8, seen.target, "/user/repos") or std.mem.startsWith(u8, seen.target, "/users/o/repos"));
     try std.testing.expect(askedAt(&fake, "/repos/o/core/actions/runs/11/jobs") != null);
     const core_landed = try w.head("core");
     const b_landed = try w.head("b");

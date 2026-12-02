@@ -92,3 +92,16 @@ test "a published release is read as the GitHub Release step reads it: its id, i
     for (release.assets) |asset| try std.testing.expect(asset.name.len != 0);
     try std.testing.expect(release.body != null);
 }
+
+test "an owner's repositories are read as owner/name, and a repository's runs counted in all where its page shows one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const names = try github.readRepositories(a, @embedFile("github/owner-public.repos.json"));
+    try std.testing.expectEqual(2, names.len);
+    try std.testing.expectEqualStrings("pedronaugusto/aegis", names[0]);
+    try std.testing.expectEqualStrings("pedronaugusto/airlock", names[1]);
+    const one = @embedFile("github/bay-one.runs.json");
+    try std.testing.expectEqual(163, try github.readRunCount(a, one));
+    try std.testing.expectEqual(1, (try github.readRuns(a, one)).len);
+}

@@ -55,6 +55,7 @@ const release_halves_list = [2][]const Share{
             "a machine gates the release beside this one, and its red stops it",
             "the version is the section's largest change, and a dry run changes nothing",
             "a full run whose jobs GitHub gave no runner runs them again, three times at most, then refuses naming them; a run a person cancelled is refused at once",
+            "a release's run with macOS jobs waits while the account's other runs hold its macOS runners, and goes once they leave",
             "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
         } },
         .{ .root = "test/train.zig", .tests = &.{

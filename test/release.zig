@@ -22,6 +22,7 @@ const refusePushes = release_world.refusePushes;
 const FakeGitHub = release_world.FakeGitHub;
 const dist_build = release_world.dist_build;
 const onGitHub = release_world.onGitHub;
+const quietAccount = release_world.quietAccount;
 
 test "a release whose git fails to reach its remote twice, as a network briefly not there, is released at the third try" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -640,7 +641,7 @@ test "a release whose ci.yml runs a full tier lands its version commit, proves t
     fake.head_from = try std.fs.path.join(a, &.{ bare, "refs", "heads", "release", "v1.1.0" });
     const runs = "{\"workflow_runs\":[{\"id\":4,\"head_sha\":\"0000\",\"status\":\"completed\",\"created_at\":\"2999-01-01T00:00:00Z\"},{\"id\":5,\"head_sha\":\"{head}\",\"status\":\"queued\",\"created_at\":\"2999-01-01T00:00:00Z\",\"html_url\":\"https://github.com/o/h/actions/runs/5\"}]}";
     const page = "https://github.com/o/h/actions/runs/5";
-    const green = try fake.release(&w, "h", "t", &.{
+    const green = try fake.release(&w, "h", "t", try quietAccount(a, &.{
         .{ .status = .no_content, .body = "" },
         .{ .status = .ok, .body = "{\"workflow_runs\":[]}" },
         .{ .status = .ok, .body = runs },
@@ -650,20 +651,25 @@ test "a release whose ci.yml runs a full tier lands its version commit, proves t
         .{ .status = .ok, .body = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"success\"},{\"name\":\"macos\",\"status\":\"completed\",\"conclusion\":\"success\"}]}" },
         .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" },
         .{ .status = .created, .body = "{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/h/releases/tag/v1.1.0\"}" },
-    });
+    }));
     try std.testing.expect(succeeded(green));
     const commit = try w.head("h");
     const seen = fake.seen.items;
-    try std.testing.expectEqual(9, seen.len);
-    try std.testing.expectEqual(std.http.Method.POST, seen[0].method);
-    try std.testing.expectEqualStrings("/repos/o/h/actions/workflows/ci.yml/dispatches", seen[0].target);
-    try std.testing.expectEqualStrings("Bearer t", seen[0].authorization);
+    try std.testing.expectEqual(13, seen.len);
+    // Its run has a macOS job: the account's other runs read first, its macOS runners held by none.
+    try std.testing.expectEqualStrings("/user/repos?affiliation=owner&per_page=100&page=1", seen[0].target);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs?per_page=1", seen[1].target);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs?status=in_progress&per_page=100", seen[2].target);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs?status=queued&per_page=100", seen[3].target);
+    try std.testing.expectEqual(std.http.Method.POST, seen[4].method);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/workflows/ci.yml/dispatches", seen[4].target);
+    try std.testing.expectEqualStrings("Bearer t", seen[4].authorization);
     // The tier ci.yml's dispatch offers for the full matrix, named as the preflight it pins names it.
-    try std.testing.expectEqualStrings("{\"ref\":\"release/v1.1.0\",\"inputs\":{\"tier\":\"release\"}}", seen[0].body);
-    try std.testing.expectEqualStrings("/repos/o/h/actions/runs?branch=release%2Fv1.1.0&event=workflow_dispatch&per_page=20", seen[1].target);
-    try std.testing.expectEqualStrings("/repos/o/h/actions/runs/5", seen[3].target);
-    try std.testing.expectEqualStrings("/repos/o/h/actions/runs/5/jobs?per_page=100", seen[4].target);
-    try std.testing.expect(contains(seen[8].body, try a.print("Proved by its full run on GitHub: {s}", .{page})));
+    try std.testing.expectEqualStrings("{\"ref\":\"release/v1.1.0\",\"inputs\":{\"tier\":\"release\"}}", seen[4].body);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs?branch=release%2Fv1.1.0&event=workflow_dispatch&per_page=20", seen[5].target);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs/5", seen[7].target);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs/5/jobs?per_page=100", seen[8].target);
+    try std.testing.expect(contains(seen[12].body, try a.print("Proved by its full run on GitHub: {s}", .{page})));
     // Landed before its run, the run's jobs and plan said as they go.
     try std.testing.expect(std.mem.find(u8, green.stderr, try a.print("v1.1.0's version commit {s} landed on origin/main", .{commit[0..12]})).? < std.mem.find(u8, green.stderr, "dispatched at").?);
     try std.testing.expect(contains(green.stderr, try a.print("h v1.1.0: its full run (release tier, 3 jobs, 1 on macOS) dispatched at {s}", .{commit[0..12]})));
@@ -686,12 +692,12 @@ test "a release whose ci.yml runs a full tier lands its version commit, proves t
     const red_runs = try std.mem.replaceOwned(u8, a, runs, "runs/5", "runs/6");
     const red_run = "{\"id\":6,\"head_sha\":\"{head}\",\"status\":\"completed\",\"conclusion\":\"failure\",\"html_url\":\"https://github.com/o/h/actions/runs/6\"}";
     const red_jobs = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"success\"},{\"name\":\"windows\",\"status\":\"completed\",\"conclusion\":\"failure\"},{\"name\":\"freebsd\",\"status\":\"completed\",\"conclusion\":\"skipped\"}]}";
-    const red = try fake.release(&w, "h", "t", &.{
+    const red = try fake.release(&w, "h", "t", try quietAccount(a, &.{
         .{ .status = .no_content, .body = "" },
         .{ .status = .ok, .body = try std.mem.replaceOwned(u8, a, red_runs, "\"id\":5", "\"id\":6") },
         .{ .status = .ok, .body = red_run },
         .{ .status = .ok, .body = red_jobs },
-    });
+    }));
     try std.testing.expect(refused(red));
     const landed = try w.head("h");
     try std.testing.expect(contains(red.stderr, "h v1.1.1: windows: failure"));
@@ -728,14 +734,14 @@ test "a release whose ci.yml runs a full tier lands its version commit, proves t
     try w.git("h", &.{ "add", "." });
     try w.git("h", &.{ "commit", "--quiet", "-m", "The fix" });
     const fixed = try w.head("h");
-    const resumed = try fake.release(&w, "h", "t", &.{
+    const resumed = try fake.release(&w, "h", "t", try quietAccount(a, &.{
         .{ .status = .no_content, .body = "" },
         .{ .status = .ok, .body = try std.mem.replaceOwned(u8, a, runs, "runs/5", "runs/8") },
         .{ .status = .ok, .body = "{\"id\":5,\"head_sha\":\"{head}\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://github.com/o/h/actions/runs/8\"}" },
         .{ .status = .ok, .body = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"success\"}]}" },
         .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" },
         .{ .status = .created, .body = "{\"id\":9,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/h/releases/tag/v1.1.1\"}" },
-    });
+    }));
     try std.testing.expect(succeeded(resumed));
     try std.testing.expect(contains(resumed.stderr, try a.print("v1.1.1 is under way at {s}: landing, proving and tagging it", .{fixed[0..12]})));
     try std.testing.expectEqualStrings(fixed, try w.head("h"));
@@ -764,7 +770,7 @@ test "a full run whose jobs GitHub gave no runner runs them again, three times a
     // Run again once, the new attempt read only once GitHub shows it, then green: tagged.
     fake.head_from = try std.fs.path.join(a, &.{ bare, "refs", "heads", "release", "v1.1.0" });
     try w.change("h", "### Added\n\n- A step.\n");
-    const green = try fake.release(&w, "h", "t", &.{
+    const green = try fake.release(&w, "h", "t", try quietAccount(a, &.{
         .{ .status = .no_content, .body = "" },
         .{ .status = .ok, .body = runs },
         .{ .status = .ok, .body = try std.mem.replaceOwned(u8, a, failed_at, "N", "1") },
@@ -776,10 +782,10 @@ test "a full run whose jobs GitHub gave no runner runs them again, three times a
         .{ .status = .ok, .body = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"success\",\"runner_id\":3,\"steps\":[{\"name\":\"Set up job\"}]},{\"name\":\"macos\",\"status\":\"completed\",\"conclusion\":\"success\",\"runner_id\":4,\"steps\":[{\"name\":\"Set up job\"}]},{\"name\":\"profile\",\"status\":\"completed\",\"conclusion\":\"success\",\"runner_id\":5,\"steps\":[{\"name\":\"Set up job\"}]}]}" },
         .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" },
         .{ .status = .created, .body = "{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/h/releases/tag/v1.1.0\"}" },
-    });
+    }));
     try std.testing.expect(succeeded(green));
-    try std.testing.expectEqual(std.http.Method.POST, fake.seen.items[4].method);
-    try std.testing.expectEqualStrings("/repos/o/h/actions/runs/5/rerun-failed-jobs", fake.seen.items[4].target);
+    try std.testing.expectEqual(std.http.Method.POST, fake.seen.items[8].method);
+    try std.testing.expectEqualStrings("/repos/o/h/actions/runs/5/rerun-failed-jobs", fake.seen.items[8].target);
     try std.testing.expect(contains(green.stderr, "h v1.1.0: GitHub gave macos no runner; re-running its jobs, 1 of 3"));
     try std.testing.expectEqual(1, std.mem.count(u8, green.stderr, "h v1.1.0: macos: cancelled"));
     try std.testing.expect(contains(green.stderr, "h v1.1.0: macos: success"));
@@ -792,7 +798,7 @@ test "a full run whose jobs GitHub gave no runner runs them again, three times a
     fake.head_from = try std.fs.path.join(a, &.{ bare, "refs", "heads", "release", "v1.1.1" });
     try w.change("h", "### Fixed\n\n- A bug.\n");
     var replies: std.ArrayList(FakeGitHub.Reply) = .empty;
-    try replies.appendSlice(a, &.{ .{ .status = .no_content, .body = "" }, .{ .status = .ok, .body = runs } });
+    try replies.appendSlice(a, try quietAccount(a, &.{ .{ .status = .no_content, .body = "" }, .{ .status = .ok, .body = runs } }));
     for ([_][]const u8{ "1", "2", "3", "4" }, 0..) |n, k| {
         try replies.append(a, .{ .status = .ok, .body = try std.mem.replaceOwned(u8, a, failed_at, "N", n) });
         try replies.append(a, .{ .status = .ok, .body = unacquired });
@@ -814,16 +820,76 @@ test "a full run whose jobs GitHub gave no runner runs them again, three times a
     const log = try w.read("h", "CHANGELOG.md");
     try w.f.write("h", "CHANGELOG.md", try std.mem.replaceOwned(u8, a, log, "- A bug.\n", "- A bug.\n- Another.\n"));
     try w.git("h", &.{ "commit", "--quiet", "-am", "Another fix" });
-    const cancelled = try fake.release(&w, "h", "t", &.{
+    const cancelled = try fake.release(&w, "h", "t", try quietAccount(a, &.{
         .{ .status = .no_content, .body = "" },
         .{ .status = .ok, .body = runs },
         .{ .status = .ok, .body = "{\"id\":5,\"head_sha\":\"{head}\",\"status\":\"completed\",\"conclusion\":\"cancelled\",\"run_attempt\":1,\"html_url\":\"https://github.com/o/h/actions/runs/5\"}" },
         .{ .status = .ok, .body = unacquired },
-    });
+    }));
     try std.testing.expect(refused(cancelled));
-    try std.testing.expectEqual(4, fake.seen.items.len);
+    try std.testing.expectEqual(8, fake.seen.items.len);
     try std.testing.expect(std.mem.find(u8, cancelled.stderr, "re-running") == null);
     try std.testing.expect(contains(cancelled.stderr, try a.print("v1.1.1: its full run is cancelled (macos): {s}; v1.1.1 landed", .{page})));
+}
+
+test "a release's run with macOS jobs waits while the account's other runs hold its macOS runners, and goes once they leave" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    try w.package("h", "1.0.0", "");
+    const bare = try onGitHub(&w, "h");
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    fake.head_from = try std.fs.path.join(a, &.{ bare, "refs", "heads", "release", "v1.1.0" });
+    try w.change("h", "### Added\n\n- A step.\n");
+    const page = "https://github.com/o/h/actions/runs/5";
+    const none = "{\"total_count\":0,\"workflow_runs\":[]}";
+    // o/x's nightly holds all five macOS runners at the first reading, and has ended by a later one.
+    const nightly = "{\"total_count\":1,\"workflow_runs\":[{\"id\":99,\"head_sha\":\"1111111111111111111111111111111111111111\",\"status\":\"in_progress\"}]}";
+    const mac_job = "{\"name\":\"macos\",\"status\":\"in_progress\",\"labels\":[\"macos-latest\"]}";
+    const five = try a.print("{{\"jobs\":[{s},{s},{s},{s},{s}]}}", .{ mac_job, mac_job, mac_job, mac_job, mac_job });
+    const routes = [_]FakeGitHub.Route{
+        .{ .target = "/user/repos", .replies = &.{.{ .status = .ok, .body = "[{\"full_name\":\"o/h\"},{\"full_name\":\"o/x\"}]" }} },
+        .{ .target = "/repos/o/h/actions/runs?per_page=1", .replies = &.{.{ .status = .ok, .body = "{\"total_count\":3,\"workflow_runs\":[]}" }} },
+        .{ .target = "/repos/o/x/actions/runs?per_page=1", .replies = &.{.{ .status = .ok, .body = "{\"total_count\":8,\"workflow_runs\":[]}" }} },
+        .{ .target = "/repos/o/h/actions/runs?status=", .replies = &.{.{ .status = .ok, .body = none }} },
+        .{ .target = "/repos/o/x/actions/runs?status=in_progress", .replies = &.{ .{ .status = .ok, .body = nightly }, .{ .status = .ok, .body = none } } },
+        .{ .target = "/repos/o/x/actions/runs?status=queued", .replies = &.{.{ .status = .ok, .body = none }} },
+        .{ .target = "/repos/o/x/actions/runs/99/jobs", .replies = &.{.{ .status = .ok, .body = five }} },
+        .{ .target = "/repos/o/h/actions/workflows/ci.yml/dispatches", .replies = &.{.{ .status = .no_content, .body = "" }} },
+        .{ .target = "/repos/o/h/actions/runs?branch=", .replies = &.{.{ .status = .ok, .body = "{\"workflow_runs\":[{\"id\":5,\"head_sha\":\"{head}\",\"status\":\"queued\",\"created_at\":\"2999-01-01T00:00:00Z\",\"html_url\":\"https://github.com/o/h/actions/runs/5\"}]}" }} },
+        .{ .target = "/repos/o/h/actions/runs/5/jobs", .replies = &.{.{ .status = .ok, .body = "{\"jobs\":[{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"success\"},{\"name\":\"macos\",\"status\":\"completed\",\"conclusion\":\"success\"}]}" }} },
+        .{ .target = "/repos/o/h/actions/runs/5", .replies = &.{.{ .status = .ok, .body = "{\"id\":5,\"head_sha\":\"{head}\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://github.com/o/h/actions/runs/5\"}" }} },
+        .{ .target = "/repos/o/h/releases/tags/", .replies = &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }} },
+        .{ .target = "/repos/o/h/releases", .replies = &.{.{ .status = .created, .body = "{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/h/releases/tag/v1.1.0\"}" }} },
+    };
+    const released = try fake.routed(&w, "h", &.{"release"}, "t", try a.dupe(FakeGitHub.Route, &routes));
+    if (!succeeded(released)) std.debug.print("{s}\n", .{released.stderr});
+    try std.testing.expect(succeeded(released));
+    try std.testing.expect(contains(released.stderr, "o's other runs hold 5 of its 5 macOS runners"));
+    try std.testing.expect(contains(released.stderr, "o's other runs hold 0 of its 5 macOS runners"));
+    // Dispatched only after the reading that found the runners free, never beside the nightly.
+    var readings: usize = 0;
+    var dispatched: ?usize = null;
+    var freed: ?usize = null;
+    for (fake.seen.items, 0..) |seen, index| {
+        if (std.mem.startsWith(u8, seen.target, "/repos/o/x/actions/runs?status=in_progress")) {
+            readings += 1;
+            if (readings == 2) freed = index;
+        }
+        if (dispatched == null and std.mem.endsWith(u8, seen.target, "/dispatches")) dispatched = index;
+    }
+    try std.testing.expect(freed.? < dispatched.?);
+    // The repositories are listed once, the batch's own repository read beside the others.
+    var listings: usize = 0;
+    for (fake.seen.items) |seen| if (std.mem.startsWith(u8, seen.target, "/user/repos")) {
+        listings += 1;
+    };
+    try std.testing.expectEqual(1, listings);
+    try std.testing.expect(contains(released.stderr, try a.print("h v1.1.0: its full run is green, {s}", .{page})));
+    try std.testing.expectEqualStrings(try w.head("h"), try w.remoteAt("h", "refs/tags/v1.1.0"));
 }
 
 test "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once" {

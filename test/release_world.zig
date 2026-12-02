@@ -404,6 +404,19 @@ pub const FakeGitHub = struct {
     }
 };
 
+/// What a release asks before it dispatches a run with macOS jobs, answered for an account
+/// whose one repository, `o/h`, has runs and none going: the owner's repositories, whether `o/h`
+/// has runs, then its runs in progress and queued. Followed by `replies`.
+pub fn quietAccount(a: std.mem.Allocator, replies: []const FakeGitHub.Reply) ![]const FakeGitHub.Reply {
+    const reading = [_]FakeGitHub.Reply{
+        .{ .status = .ok, .body = "[{\"full_name\":\"o/h\"}]" },
+        .{ .status = .ok, .body = "{\"total_count\":1,\"workflow_runs\":[]}" },
+        .{ .status = .ok, .body = "{\"total_count\":0,\"workflow_runs\":[]}" },
+        .{ .status = .ok, .body = "{\"total_count\":0,\"workflow_runs\":[]}" },
+    };
+    return std.mem.concat(a, FakeGitHub.Reply, &.{ &reading, replies });
+}
+
 /// The package's build with a `dist` step: its program, `p-program`, the release's file.
 pub const dist_build = gate_build[0 .. gate_build.len - "}\n".len] ++
     "    b.step(\"dist\", \"Build the release programs\").dependOn(&b.addInstallFile(b.path(\"lib.zig\"), \"dist/p-program\").step);\n}\n";

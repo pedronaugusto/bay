@@ -16,10 +16,17 @@
 //! jobs, 3 of them on macOS (`releases`): the rest are kept for the account's landings, whose ci
 //! runs never wait behind a release's.
 //!
-//! The account's runners are shared with every other run of the account, and with GitHub's own
-//! pace, which the batch does not see. It reads them from its own runs instead: a run going
-//! that has a job queued at two looks in a row waits for a runner the account does not have,
-//! whoever holds them, and nothing more is dispatched until its jobs start.
+//! The account's runners are shared with every other run of the account. Its 5 macOS runners
+//! are the ones that run out: a landing's ci, a nightly and a hand dispatch each hold some, and
+//! a macOS job left waiting past its runner's wait is cancelled unrun, so its run is red (22
+//! runs of the family in three days). A run with macOS jobs is dispatched only while they fit
+//! beside every macOS job the account's runs hold, the batch's and every other's, read from the
+//! runs going in each of the owner's repositories (`Account`). That reading costs two requests
+//! a repository with runs, so it is made only for a macOS run about to go, and at most once in
+//! `account_looks` looks (five minutes at the 30 seconds between looks). GitHub's own pace the
+//! batch still does not see: a run going that has a job queued at two looks in a row waits for
+//! a runner the account does not have, whoever holds them, and nothing more is dispatched until
+//! its jobs start.
 const std = @import("std");
 const aegis = @import("aegis");
 const Io = std.Io;
@@ -61,7 +68,77 @@ pub const Demand = struct {
         const takes = demand.within(budget);
         return busy.jobs + takes.jobs <= budget.jobs and busy.macos + takes.macos <= budget.macos;
     }
+
+    /// Whether the run's macOS jobs fit in the account's macOS runners beside those the batch
+    /// holds (`busy`) and those the account's other runs hold (`others`): all of them at once
+    /// where its plan has no more than the account runs, else with none held.
+    fn macosFits(demand: Demand, busy: Demand, others: u32) bool {
+        if (demand.macos == 0) return true;
+        return busy.macos + others + @min(demand.macos, account.macos) <= account.macos;
+    }
 };
+
+/// How long a reading of the account's other runs stands before it is made again.
+/// How many looks a reading of the account's other runs stands before it is made again: five
+/// minutes at the 30 seconds between looks, where each reading costs two requests a repository.
+const account_looks = 10;
+
+/// What the account's runs outside the batch hold of its macOS runners, as last read.
+pub const Account = struct {
+    owner: []const u8,
+    /// The owner's repositories with runs, listed at the first reading.
+    repositories: ?[]const []const u8 = null,
+    /// The macOS jobs the account's other runs held, queued or in progress, at the last reading.
+    macos: u32 = 0,
+    /// The look the last reading was made at; null before any.
+    read_at: ?u64 = null,
+};
+
+/// The owner of `repository` (`owner/name`).
+fn ownerOf(repository: []const u8) []const u8 {
+    return repository[0 .. std.mem.findScalar(u8, repository, '/') orelse repository.len];
+}
+
+/// Whether the run `ran` of `repository` is one of the batch's: a head's run found, or one at
+/// the commit a head dispatched and has not found yet.
+fn batchRun(states: []const State, heads: []const Head, repository: []const u8, ran: github.Run) bool {
+    for (states, heads) |state, head| switch (state) {
+        .running => |running| if (running.id == ran.id) return true,
+        .looking => if (std.mem.eql(u8, head.repository, repository) and std.mem.eql(u8, head.sha, ran.head_sha)) return true,
+        .pending, .done => {},
+    };
+    return false;
+}
+
+/// Reads what the account's runs outside the batch hold of its macOS runners: the jobs queued or
+/// in progress of every run going in each of the owner's repositories, but the batch's. A
+/// reading GitHub refuses is said and stands as the last, to be made again `account_looks` looks on.
+fn readAccount(io: Io, a: std.mem.Allocator, api: github.Api, held: *Account, looks: u64, states: []const State, heads: []const Head) !void {
+    held.read_at = looks;
+    var problem: github.Problem = .{};
+    const macos = count: {
+        const repositories = held.repositories orelse listed: {
+            var with_runs: std.ArrayList([]const u8) = .empty;
+            const all = github.repositories(api, held.owner, &problem) catch |err| break :count err;
+            for (all) |repository| if (github.hasRuns(api, repository, &problem) catch |err| break :count err) try with_runs.append(a, repository);
+            held.repositories = with_runs.items;
+            break :listed with_runs.items;
+        };
+        var macos: u32 = 0;
+        for (repositories) |repository| for (github.runsGoing(api, repository, &problem) catch |err| break :count err) |ran| {
+            if (batchRun(states, heads, repository, ran)) continue;
+            for (github.jobs(api, repository, ran.id, &problem) catch |err| break :count err) |job| {
+                if (job.active() and job.onMacos()) macos += 1;
+            }
+        };
+        break :count macos;
+    } catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.GitHub => return say.note(io, "{s}'s other runs could not be read, so their macOS jobs stand at the last reading's {d}: {s}", .{ held.owner, held.macos, problem.what }),
+    };
+    if (macos != held.macos) try say.note(io, "{s}'s other runs hold {d} of its {d} macOS runners", .{ held.owner, macos, account.macos });
+    held.macos = macos;
+}
 
 /// What a run going holds of the runners, as GitHub lists its jobs: those queued or in
 /// progress. Null where none is (a run not started, or between its phases): its plan counts.
@@ -86,8 +163,9 @@ fn look(running: *Running, job_list: []const github.Job) void {
 
 /// The head to dispatch now, if any: none while a run going has had a job queued past one look
 /// (the account is full, whoever fills it); else the first one pending whose plan fits beside
-/// what the runs going hold.
-fn next(states: []const State, heads: []const Head, budget: Budget) ?usize {
+/// what the runs going hold, its macOS jobs beside those of its owner's other runs as last read
+/// (`accounts`; an owner not read holds none).
+fn next(states: []const State, heads: []const Head, budget: Budget, accounts: []const Account) ?usize {
     var busy: Demand = .{};
     for (states, heads) |state, head| {
         const holds = switch (state) {
@@ -101,8 +179,27 @@ fn next(states: []const State, heads: []const Head, budget: Budget) ?usize {
         busy.jobs += holds.jobs;
         busy.macos += holds.macos;
     }
-    for (states, heads, 0..) |state, head, index| if (state == .pending and head.demand.fits(busy, budget)) return index;
+    for (states, heads, 0..) |state, head, index| {
+        if (state != .pending or !head.demand.fits(busy, budget)) continue;
+        const others = for (accounts) |held| {
+            if (std.mem.eql(u8, held.owner, ownerOf(head.repository))) break held.macos;
+        } else 0;
+        if (head.demand.macosFits(busy, others)) return index;
+    }
     return null;
+}
+
+/// The account of `owner` among `accounts`, added where it is not there yet.
+fn accountOf(a: std.mem.Allocator, accounts: *std.ArrayList(Account), owner: []const u8) !*Account {
+    for (accounts.items) |*held| if (std.mem.eql(u8, held.owner, owner)) return held;
+    try accounts.append(a, .{ .owner = owner });
+    return &accounts.items[accounts.items.len - 1];
+}
+
+/// Whether the reading of `held` has stood `account_looks` looks by look `looks`, or was never made.
+fn stale(held: Account, looks: u64) bool {
+    const at = held.read_at orelse return true;
+    return looks - at >= account_looks;
 }
 
 test "a run going with a job queued past one look holds back the batch's dispatches, whoever fills the account" {
@@ -119,15 +216,15 @@ test "a run going with a job queued past one look holds back the batch's dispatc
     };
     // Queued at one look: a job GitHub has not started yet, which says nothing of the account.
     look(&running, &waiting);
-    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, account).?);
+    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, account, &.{}).?);
     // Queued at the next look too: the account has no runner for it, and nothing is dispatched.
     look(&running, &waiting);
-    try std.testing.expect(next(&.{ .{ .running = running }, .pending }, &heads, account) == null);
+    try std.testing.expect(next(&.{ .{ .running = running }, .pending }, &heads, account, &.{}) == null);
     // Its jobs started: room again.
     look(&running, &started);
-    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, account).?);
+    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, account, &.{}).?);
     // Room by the plan matters still: a plan past what is left waits.
-    try std.testing.expect(next(&.{ .{ .running = running }, .pending }, &.{ head, .{ .name = "b", .repository = "o/b", .ref = "release/v0.2.0", .sha = "1111111111111111111111111111111111111111", .tier = "release", .demand = .{ .jobs = 19 } } }, account) == null);
+    try std.testing.expect(next(&.{ .{ .running = running }, .pending }, &.{ head, .{ .name = "b", .repository = "o/b", .ref = "release/v0.2.0", .sha = "1111111111111111111111111111111111111111", .tier = "release", .demand = .{ .jobs = 19 } } }, account, &.{}) == null);
 }
 
 test "a run going holds its jobs queued or in progress, and the next starts once they leave room" {
@@ -158,6 +255,42 @@ test "a batch leaves 6 jobs and 2 macOS jobs of the account's runners to its lan
     try std.testing.expect(!(Demand{ .jobs = 10 }).fits(held, releases));
     try std.testing.expect((Demand{ .jobs = 10 }).fits(held, account));
     try std.testing.expect(!(Demand{ .jobs = 2, .macos = 3 }).fits(held, releases));
+}
+
+test "a run with macOS jobs waits while its owner's other runs hold the account's macOS runners" {
+    const sha = "0000000000000000000000000000000000000000";
+    const mac: Head = .{ .name = "m", .repository = "o/m", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4, .macos = 2 } };
+    const linux: Head = .{ .name = "l", .repository = "o/l", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4 } };
+    const elsewhere: Head = .{ .name = "e", .repository = "p/e", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4, .macos = 2 } };
+    const pending = [_]State{.pending};
+    // Nothing else going: it goes. Four of five held by landings and a nightly: its two wait.
+    try std.testing.expectEqual(0, next(&pending, &.{mac}, releases, &.{.{ .owner = "o", .macos = 3 }}).?);
+    try std.testing.expectEqual(null, next(&pending, &.{mac}, releases, &.{.{ .owner = "o", .macos = 4 }}));
+    // A run with no macOS job goes beside them, and another owner's run is held to its own account.
+    try std.testing.expectEqual(0, next(&pending, &.{linux}, releases, &.{.{ .owner = "o", .macos = 5 }}).?);
+    try std.testing.expectEqual(0, next(&pending, &.{elsewhere}, releases, &.{.{ .owner = "o", .macos = 5 }}).?);
+    // The batch's own macOS jobs count beside the others': one going with two, two others, a third waits.
+    const states = [_]State{ .{ .looking = .{ .since = "" } }, .pending };
+    try std.testing.expectEqual(null, next(&states, &.{ mac, mac }, account, &.{.{ .owner = "o", .macos = 2 }}));
+    try std.testing.expectEqual(1, next(&states, &.{ mac, mac }, account, &.{.{ .owner = "o", .macos = 1 }}).?);
+    // A plan of more macOS jobs than the account runs takes all five: it waits for every one.
+    const wide: Head = .{ .name = "w", .repository = "o/w", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 9, .macos = 7 } };
+    try std.testing.expectEqual(null, next(&pending, &.{wide}, account, &.{.{ .owner = "o", .macos = 1 }}));
+    try std.testing.expectEqual(0, next(&pending, &.{wide}, account, &.{.{ .owner = "o", .macos = 0 }}).?);
+}
+
+test "the account's other runs leave out the batch's, found or dispatched and not yet found" {
+    const sha = "0000000000000000000000000000000000000000";
+    const heads = [_]Head{
+        .{ .name = "a", .repository = "o/a", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } },
+        .{ .name = "b", .repository = "o/b", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } },
+    };
+    const states = [_]State{ .{ .running = .{ .id = 7, .attempt = 1 } }, .{ .looking = .{ .since = "" } } };
+    try std.testing.expect(batchRun(&states, &heads, "o/a", .{ .id = 7, .head_sha = "1111111111111111111111111111111111111111" }));
+    try std.testing.expect(batchRun(&states, &heads, "o/b", .{ .id = 8, .head_sha = sha }));
+    try std.testing.expect(!batchRun(&states, &heads, "o/a", .{ .id = 9, .head_sha = sha }));
+    try std.testing.expect(!batchRun(&states, &heads, "o/c", .{ .id = 8, .head_sha = sha }));
+    try std.testing.expectEqualStrings("o", ownerOf("o/a"));
 }
 
 /// The tier ci.yml's dispatch offers for the full matrix: `full`, or `release`, which preflight
@@ -471,7 +604,9 @@ fn drive(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, source
     var heads: std.ArrayList(Head) = .empty;
     var states: std.ArrayList(State) = .empty;
     var outcomes: std.ArrayList(Outcome) = .empty;
-    while (true) {
+    var accounts: std.ArrayList(Account) = .empty;
+    var looks: u64 = 0;
+    while (true) : (looks += 1) {
         const arrived = try source.more();
         for (arrived.heads) |head| {
             try heads.append(a, head);
@@ -491,8 +626,14 @@ fn drive(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, source
             state.* = .done;
             try source.tell(index, outcome.*);
         }
+        // The owner's other runs read where the head that would go next by the batch's own room
+        // has macOS jobs and the last reading has stood its time.
+        if (next(states.items, heads.items, budget, &.{})) |ready| if (heads.items[ready].demand.macos != 0) {
+            const held = try accountOf(a, &accounts, ownerOf(heads.items[ready].repository));
+            if (stale(held.*, looks)) try readAccount(io, a, api, held, looks, states.items, heads.items);
+        };
         // Dispatched while the runs going leave room (`next`), each taking its plan until it shows.
-        while (next(states.items, heads.items, budget)) |index| {
+        while (next(states.items, heads.items, budget, accounts.items)) |index| {
             const head = heads.items[index];
             const state = &states.items[index];
             const outcome = &outcomes.items[index];
@@ -637,21 +778,21 @@ test "heads that arrive while runs go are dispatched within the release budget, 
         try states.append(gpa, .pending);
     }
     // Two fit beside each other (12 of 14 jobs); a third arriving waits.
-    try std.testing.expectEqual(0, next(states.items, heads.items, releases).?);
+    try std.testing.expectEqual(0, next(states.items, heads.items, releases, &.{}).?);
     states.items[0] = .{ .looking = .{ .since = "" } };
-    try std.testing.expectEqual(1, next(states.items, heads.items, releases).?);
+    try std.testing.expectEqual(1, next(states.items, heads.items, releases, &.{}).?);
     states.items[1] = .{ .looking = .{ .since = "" } };
     try heads.append(gpa, .{ .name = "b", .repository = "o/b", .ref = "release/v0.2.0", .sha = sha, .tier = "release", .demand = linux });
     try states.append(gpa, .pending);
-    try std.testing.expectEqual(null, next(states.items, heads.items, releases));
+    try std.testing.expectEqual(null, next(states.items, heads.items, releases, &.{}));
     // One ends: the head that arrived goes.
     states.items[0] = .done;
-    try std.testing.expectEqual(2, next(states.items, heads.items, releases).?);
+    try std.testing.expectEqual(2, next(states.items, heads.items, releases, &.{}).?);
     // macOS is held to its own share: two runs of two macOS jobs each never go at once.
     const mac: Demand = .{ .jobs = 2, .macos = 2 };
     const pair = [_]Head{ .{ .name = "m", .repository = "o/m", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = mac }, .{ .name = "n", .repository = "o/n", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = mac } };
     var pair_states = [_]State{ .{ .looking = .{ .since = "" } }, .pending };
-    try std.testing.expectEqual(null, next(&pair_states, &pair, releases));
+    try std.testing.expectEqual(null, next(&pair_states, &pair, releases, &.{}));
     try std.testing.expect(releases.jobs <= 14 and releases.macos <= 3);
 }
 
