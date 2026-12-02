@@ -52,6 +52,31 @@ pub fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map
     return plain;
 }
 
+/// What every git that fetches only what bay reads (a pin, its tags, a pin's history, a gate
+/// machine's bundle) is given beside `environment`'s: an ssh that asks nothing either, as Go's
+/// `cmd/go` fetches a module. Where the person names no ssh of their own (`GIT_SSH`,
+/// `GIT_SSH_COMMAND`, or git's `core.sshCommand` outside a repository's own configuration), git's
+/// is `ssh -o ControlMaster=no -o BatchMode=yes`: a key that wants its passphrase, or a host not
+/// yet known, fails at once with ssh's error rather than asking, and no shared connection is left
+/// behind. A release's fetch and push of the person's own remote keep ssh as the person has it,
+/// which may ask for their passphrase.
+pub fn fetching(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !*const std.process.Environ.Map {
+    const reads = try a.create(std.process.Environ.Map);
+    reads.* = try environ.clone(a);
+    if (environ.get("GIT_SSH") != null or environ.get("GIT_SSH_COMMAND") != null) return reads;
+    // Each value of `core.sshCommand` with where it is set: one in the system's, the person's or
+    // a `-c` given to git applies to every git bay runs; a repository's own is that repository's.
+    const ran = try run(a, io, environ, null, &.{ "git", "config", "--show-scope", "--get-all", "core.sshCommand" });
+    if (ran.term == .exited and ran.term.exited == 0) {
+        var lines = std.mem.tokenizeAny(u8, ran.stdout.readForParse(), "\r\n");
+        while (lines.next()) |line| for ([_][]const u8{ "system\t", "global\t", "command\t" }) |scope| {
+            if (std.mem.startsWith(u8, line, scope)) return reads;
+        };
+    }
+    try reads.put("GIT_SSH_COMMAND", "ssh -o ControlMaster=no -o BatchMode=yes");
+    return reads;
+}
+
 /// `argv`, a git, run with `environ` as every git bay runs (`environment`); in `cwd` when given;
 /// stopped at the remote deadline as a request is. Run again, as a request is asked again
 /// (`download.retried`), while it says it never reached the remote: a push that never reached
@@ -124,7 +149,8 @@ pub const Fetched = struct { url: []const u8, hash: []const u8 };
 
 /// Fetches `url` at its commit into Zig's cache through a directory under
 /// `scratch`; the recorded URL names the commit.
-pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8) !Fetched {
+pub fn fetch(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8) !Fetched {
+    const environ = try fetching(io, a, given);
     const p = parts(url);
     // A commit is taken as it is; a ref is followed to the commit it names now,
     // and recorded as Zig records one.
@@ -158,7 +184,7 @@ pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.M
 
 /// The repository's tag listing, as `git ls-remote --tags` prints it.
 pub fn tagListing(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const u8 {
-    return git(io, a, environ, null, &.{ "ls-remote", "--tags", parts(url).repository });
+    return git(io, a, try fetching(io, a, environ), null, &.{ "ls-remote", "--tags", parts(url).repository });
 }
 
 /// A git pin as a release names one: `?ref=` a version (`v1.2.3`, or without the `v`) and
@@ -346,6 +372,7 @@ const Objects = struct {
 pub const History = struct {
     io: Io,
     a: std.mem.Allocator,
+    /// The environment its fetch is given, as every git that fetches what bay reads (`fetching`).
     environ: *const std.process.Environ.Map,
     /// `environ` for a git that only reads the history: a partial clone, whose git would fetch
     /// an object it lacks from the remote it came from (its promisor), here fetches nothing
@@ -354,7 +381,8 @@ pub const History = struct {
     directory: []const u8,
 
     /// The history kept in `directory`, made empty when it is not there yet.
-    pub fn open(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: []const u8) !History {
+    pub fn open(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, directory: []const u8) !History {
+        const environ = try fetching(io, a, given);
         const head = try std.fs.path.join(a, &.{ directory, "HEAD" });
         if (Io.Dir.cwd().access(io, head, .{})) |_| {} else |err| switch (err) {
             error.FileNotFound => {
@@ -528,6 +556,45 @@ test "a fetch from a remote that answers 401 fails with git's own error, never w
     }
     // Git Credential Manager, where it is git's helper, is told the same.
     try std.testing.expectEqualStrings("never", (try environment(a, &environ)).get("GCM_INTERACTIVE").?);
+}
+
+test "a git fetching what bay reads runs an ssh that asks nothing where the person names none, and a release's git keeps the person's ssh" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // git reads none of the person's configuration: only what a case writes in its global one.
+    var environ = try std.testing.environ.createMap(a);
+    const global = try std.fs.path.join(a, &.{ root, "gitconfig" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "gitconfig", .data = "" });
+    try environ.put("GIT_CONFIG_NOSYSTEM", "1");
+    try environ.put("GIT_CONFIG_GLOBAL", global);
+    for ([_][]const u8{ "GIT_SSH", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT" }) |name| _ = environ.swapRemove(name);
+    const history_dir = try std.fs.path.join(a, &.{ root, "history.git" });
+    const sshOf = struct {
+        fn of(arena_a: std.mem.Allocator, env: *const std.process.Environ.Map) ![]const u8 {
+            const ran = try run(arena_a, std.testing.io, env, null, &.{ "git", "-c", "alias.ssh-of=!printenv GIT_SSH_COMMAND || true", "ssh-of" });
+            try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
+            return std.mem.trim(u8, ran.stdout.readForParse(), " \r\n");
+        }
+    }.of;
+
+    // The history's fetch, where the person names no ssh: one that asks nothing.
+    try std.testing.expectEqualStrings("ssh -o ControlMaster=no -o BatchMode=yes", try sshOf(a, (try History.open(io, a, &environ, history_dir)).environ));
+    // A release's git: ssh as the person has it.
+    try std.testing.expectEqualStrings("", try sshOf(a, &environ));
+    // An ssh the person names is theirs, never replaced.
+    var named = try environ.clone(a);
+    try named.put("GIT_SSH_COMMAND", "ssh -i key");
+    try std.testing.expectEqualStrings("ssh -i key", try sshOf(a, (try History.open(io, a, &named, history_dir)).environ));
+    var program = try environ.clone(a);
+    try program.put("GIT_SSH", "plink");
+    try std.testing.expectEqualStrings("", try sshOf(a, (try History.open(io, a, &program, history_dir)).environ));
+    try tmp.dir.writeFile(io, .{ .sub_path = "gitconfig", .data = "[core]\n\tsshCommand = ssh -i key\n" });
+    try std.testing.expectEqualStrings("", try sshOf(a, (try History.open(io, a, &environ, history_dir)).environ));
 }
 
 test "a pinned git URL's repository, ref and commit" {

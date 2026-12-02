@@ -245,16 +245,18 @@ pub fn receive(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ
     const bundle = try a.print("{s}.bundle", .{std.mem.trimEnd(u8, directory, "/\\")});
     if (std.fs.path.dirname(bundle)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = bundle, .data = bytes });
+    // A gate machine fetches what it gates from the bundle, as git fetches what bay reads (`git_source.fetching`).
+    const reads = try git_source.fetching(io, a, environ);
     const git_dir = try std.fs.path.join(a, &.{ directory, ".git" });
     if (Io.Dir.cwd().access(io, git_dir, .{})) |_| {} else |err| switch (err) {
-        error.FileNotFound => try git(io, a, environ, null, &.{ "init", "--quiet", directory }),
+        error.FileNotFound => try git(io, a, reads, null, &.{ "init", "--quiet", directory }),
         else => return err,
     }
-    try git(io, a, environ, directory, &.{ "fetch", "--quiet", "--force", "--tags", bundle, "+HEAD:refs/bay/gate" });
-    try git(io, a, environ, directory, &.{ "checkout", "--quiet", "--force", "--detach", "refs/bay/gate" });
+    try git(io, a, reads, directory, &.{ "fetch", "--quiet", "--force", "--tags", bundle, "+HEAD:refs/bay/gate" });
+    try git(io, a, reads, directory, &.{ "checkout", "--quiet", "--force", "--detach", "refs/bay/gate" });
     // What an earlier gate left that git tracks not, but ignored files: its caches.
-    try git(io, a, environ, directory, &.{ "clean", "--quiet", "-ffd" });
-    const head = try gitOutput(io, a, environ, directory, &.{ "rev-parse", "HEAD" });
+    try git(io, a, reads, directory, &.{ "clean", "--quiet", "-ffd" });
+    const head = try gitOutput(io, a, reads, directory, &.{ "rev-parse", "HEAD" });
     try say.note(io, "gating {s} in {s}", .{ head[0..@min(head.len, 12)], directory });
     const bay = environ.get("BAY").?; // safe: main sets BAY before any command
     // The machine that releases runs the jobs that say the same on any machine (the
