@@ -16,6 +16,7 @@ const intake = @import("intake.zig");
 const dirs = @import("dirs.zig");
 const say = @import("say.zig");
 const lock = @import("lock.zig");
+const git_source = @import("git.zig");
 
 pub const Machine = struct {
     name: []const u8,
@@ -271,7 +272,7 @@ fn git(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, cw
 
 fn gitOutput(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, cwd: ?[]const u8, args: []const []const u8) ![]const u8 {
     const argv = try std.mem.concat(a, []const u8, &.{ &.{"git"}, args });
-    const result = intake.run(a, io, .{ .argv = argv, .cwd = if (cwd) |path| .{ .path = path } else .inherit, .environ_map = environ }) catch |err|
+    const result = intake.run(a, io, .{ .argv = argv, .cwd = if (cwd) |path| .{ .path = path } else .inherit, .environ_map = try git_source.environment(a, environ) }) catch |err|
         try say.fail(io, "could not run git: {t}", .{err});
     if (result.term != .exited or result.term.exited != 0) try say.fail(io, "git {s}: {s}", .{ args[0], std.mem.trim(u8, result.stderr.readForParse(), " \r\n") });
     return std.mem.trim(u8, result.stdout.readForParse(), " \r\n");

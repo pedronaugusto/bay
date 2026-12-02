@@ -111,7 +111,6 @@ pub const Fixture = struct {
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "gitconfig", .data = "" });
         for ([_][]const u8{ "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME" }) |name| try env.put(name, "bay test");
         for ([_][]const u8{ "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL" }) |name| try env.put(name, "test@example.org");
-        try env.put("GIT_TERMINAL_PROMPT", "0");
         return .{ .a = a, .io = std.testing.io, .bay_path = try Io.Dir.cwd().realPathFileAlloc(std.testing.io, options.bay, a), .tmp = tmp, .root = root, .env = env };
     }
 

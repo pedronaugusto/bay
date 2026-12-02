@@ -38,16 +38,28 @@ pub fn unreached(stderr: []const u8) bool {
     return false;
 }
 
-/// `argv`, a git, run with `environ` and `LC_ALL=C`, so what it says is in the words
-/// `unreached` reads; in `cwd` when given; stopped at the remote deadline as a request is. Run
-/// again, as a request is asked again (`download.retried`), while it says it never reached the
-/// remote: a push that never reached it changed nothing there, and run again pushes the same
-/// commit. Any other failure, a refusal among them, is the outcome at once. The last run's
-/// outcome; `error.Timeout` where it did not end within the deadline, never run again.
-pub fn run(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, cwd: ?[]const u8, argv: []const []const u8) !intake.Ran {
+/// The environment of every git bay runs: `environ`, with `LC_ALL=C`, so what git says is in
+/// the words `unreached` reads, and with no way to ask for a credential, as Go's `cmd/go` runs
+/// git: `GIT_TERMINAL_PROMPT=0` stops git's own prompt and `GCM_INTERACTIVE=never` Git Credential
+/// Manager's. A remote that wants a credential no helper gives fails at once with git's own
+/// error, rather than waiting on a prompt in a terminal bay may not have, or on a person mid-run.
+pub fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map) !*std.process.Environ.Map {
     const plain = try a.create(std.process.Environ.Map);
     plain.* = try environ.clone(a);
     try plain.put("LC_ALL", "C");
+    try plain.put("GIT_TERMINAL_PROMPT", "0");
+    try plain.put("GCM_INTERACTIVE", "never");
+    return plain;
+}
+
+/// `argv`, a git, run with `environ` as every git bay runs (`environment`); in `cwd` when given;
+/// stopped at the remote deadline as a request is. Run again, as a request is asked again
+/// (`download.retried`), while it says it never reached the remote: a push that never reached
+/// it changed nothing there, and run again pushes the same commit. Any other failure, a refusal
+/// among them, is the outcome at once. The last run's outcome; `error.Timeout` where it did not
+/// end within the deadline, never run again.
+pub fn run(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, cwd: ?[]const u8, argv: []const []const u8) !intake.Ran {
+    const plain = try environment(a, environ);
     const Ask = struct {
         a: std.mem.Allocator,
         io: Io,
@@ -201,7 +213,7 @@ fn checkout(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
     const listing = try git(io, a, environ, repository, &.{ "ls-tree", "-r", "-z", "--full-tree", commit });
     var out = try Io.Dir.cwd().openDir(io, into, .{});
     defer out.close(io);
-    var reader = try Objects.open(io, a, repository);
+    var reader = try Objects.open(io, a, environ, repository);
     // A tree that fails to write ends git with it; one written lets git end as asked.
     write(io, a, listing, out, reader) catch |err| {
         reader.child.deinit(io);
@@ -281,10 +293,11 @@ const Objects = struct {
     in: Io.File.Writer = undefined,
     out: Io.File.Reader = undefined,
 
-    fn open(io: Io, a: std.mem.Allocator, repository: []const u8) !*Objects {
+    fn open(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8) !*Objects {
         const objects = try a.create(Objects);
         objects.* = .{ .io = io, .a = a, .child = .init(try std.process.spawn(io, .{
             .argv = &.{ "git", "-C", repository, "cat-file", "--batch" },
+            .environ_map = try environment(a, environ),
             .stdin = .pipe,
             .stdout = .pipe,
         })) };
@@ -334,6 +347,10 @@ pub const History = struct {
     io: Io,
     a: std.mem.Allocator,
     environ: *const std.process.Environ.Map,
+    /// `environ` for a git that only reads the history: a partial clone, whose git would fetch
+    /// an object it lacks from the remote it came from (its promisor), here fetches nothing
+    /// (`GIT_NO_LAZY_FETCH=1`), so a read asks nothing of the network and finds what is held.
+    reading: *const std.process.Environ.Map,
     directory: []const u8,
 
     /// The history kept in `directory`, made empty when it is not there yet.
@@ -346,14 +363,17 @@ pub const History = struct {
             },
             else => |e| return e,
         }
-        return .{ .io = io, .a = a, .environ = environ, .directory = directory };
+        const reading = try a.create(std.process.Environ.Map);
+        reading.* = try environ.clone(a);
+        try reading.put("GIT_NO_LAZY_FETCH", "1");
+        return .{ .io = io, .a = a, .environ = environ, .reading = reading, .directory = directory };
     }
 
     /// Makes `commit` held, fetching it from `repository` when no ref holds it yet;
     /// `error.FetchFailed` once what git said is passed on.
     pub fn hold(history: History, repository: []const u8, commit: []const u8) !void {
         const ref = try history.a.print("refs/pins/{s}", .{commit});
-        if ((try status(history.io, history.a, history.environ, history.directory, &.{ "show-ref", "--verify", "--quiet", ref })).code == 0) return;
+        if ((try status(history.io, history.a, history.reading, history.directory, &.{ "show-ref", "--verify", "--quiet", ref })).code == 0) return;
         const spec = try history.a.print("{s}:{s}", .{ commit, ref });
         const fetched = try status(history.io, history.a, history.environ, history.directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=tree:0", repository, spec });
         if (fetched.code == 0) return;
@@ -365,7 +385,7 @@ pub const History = struct {
     /// (`merge-base --independent`): one when they lie on one line, its newest. Every one
     /// must be held.
     pub fn heads(history: History, commits: []const []const u8) ![]const []const u8 {
-        const out = try git(history.io, history.a, history.environ, history.directory, try std.mem.concat(history.a, []const u8, &.{ &.{ "merge-base", "--independent" }, commits }));
+        const out = try git(history.io, history.a, history.reading, history.directory, try std.mem.concat(history.a, []const u8, &.{ &.{ "merge-base", "--independent" }, commits }));
         var list: std.ArrayList([]const u8) = .empty;
         var lines = std.mem.tokenizeAny(u8, out, "\r\n");
         while (lines.next()) |line| {
@@ -444,6 +464,70 @@ test "git that never reached its remote is told from a refusal the remote gave, 
         std.debug.print("taken for a remote never reached, where it refused or failed here:\n{s}\n", .{said});
         return error.TestUnexpectedResult;
     };
+}
+
+test "a fetch from a remote that answers 401 fails with git's own error, never waiting on a prompt for a credential" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // git reads none of the person's configuration, so no credential helper or keychain answers,
+    // and has no askpass program: only a prompt could ask for the credential.
+    var environ = try std.testing.environ.createMap(a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "gitconfig", .data = "" });
+    try environ.put("GIT_CONFIG_NOSYSTEM", "1");
+    try environ.put("GIT_CONFIG_GLOBAL", try std.fs.path.join(a, &.{ root, "gitconfig" }));
+    try environ.put("HOME", root);
+    try environ.put("XDG_CONFIG_HOME", root);
+    for ([_][]const u8{ "GIT_ASKPASS", "SSH_ASKPASS", "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE" }) |name| _ = environ.swapRemove(name);
+
+    // A remote that asks every request for a credential.
+    const loopback: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var server = try loopback.listen(io, .{});
+    defer server.deinit(io);
+    const Serve = struct {
+        fn run(s: *std.Io.net.Server, done: *std.atomic.Value(bool)) void {
+            while (!done.load(.acquire)) {
+                const stream = s.accept(std.testing.io) catch return;
+                defer stream.close(std.testing.io);
+                var in: [4096]u8 = undefined;
+                var reader = stream.reader(std.testing.io, &in);
+                var tail: [4]u8 = @splat(0);
+                while (!std.mem.eql(u8, &tail, "\r\n\r\n")) {
+                    const byte = reader.interface.takeByte() catch break;
+                    tail = .{ tail[1], tail[2], tail[3], byte };
+                }
+                var out: [256]u8 = undefined;
+                var writer = stream.writer(std.testing.io, &out);
+                writer.interface.writeAll("HTTP/1.1 401 Unauthorized\r\nwww-authenticate: Basic realm=\"bay test\"\r\ncontent-length: 0\r\nconnection: close\r\n\r\n") catch continue;
+                writer.interface.flush() catch continue;
+            }
+        }
+    };
+    var done: std.atomic.Value(bool) = .init(false);
+    const thread = try std.Thread.spawn(.{}, Serve.run, .{ &server, &done });
+    defer {
+        // The server's last accept is ended by a connection of its own.
+        done.store(true, .release);
+        if (server.socket.address.connect(io, .{ .mode = .stream })) |stream| stream.close(io) else |_| {}
+        thread.join();
+    }
+
+    const history = try History.open(io, a, &environ, try std.fs.path.join(a, &.{ root, "history.git" }));
+    const repository = try a.print("http://127.0.0.1:{d}/owner/repo.git", .{server.socket.address.getPort()});
+    const commit = "5d2a92141f0298d76dc5fd602526d55a62b4e11a";
+    const ran = try run(a, io, history.environ, null, &.{ "git", "-C", history.directory, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=tree:0", repository, commit ++ ":refs/pins/" ++ commit });
+    try std.testing.expect(!(ran.term == .exited and ran.term.exited == 0));
+    const said = ran.stderr.readForParse();
+    if (std.mem.find(u8, said, "terminal prompts disabled") == null) {
+        std.debug.print("git asked for a credential otherwise than failing at once:\n{s}\n", .{said});
+        return error.TestUnexpectedResult;
+    }
+    // Git Credential Manager, where it is git's helper, is told the same.
+    try std.testing.expectEqualStrings("never", (try environment(a, &environ)).get("GCM_INTERACTIVE").?);
 }
 
 test "a pinned git URL's repository, ref and commit" {
