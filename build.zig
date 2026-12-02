@@ -106,6 +106,8 @@ const release_halves_list = [2][]const Share{
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a train run again builds only the release commits whose inputs changed since its plan built them, and forgets them once it releases everything",
+            "a train run again with another value of a variable its build reads builds its release commits again",
+            "a train run again from another shell, its TERM another, builds no release commit its plan built",
             "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch",
             "a train builds each member on the pins it moved it to, and one that does not build goes no further",
             "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold",

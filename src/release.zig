@@ -542,15 +542,31 @@ fn checkBuild(c: Context) !bool {
 }
 
 fn checkBuildOr(c: Context) !bool {
-    try bayIn(c, &.{"fetch"});
-    // A train's plan builds a member with its share of the train's jobs (`planBuilds`).
-    const share: []const []const u8 = if (c.environ.get(build_jobs_variable)) |n| &.{try c.a.print("-j{s}", .{n})} else &.{};
-    if (hasStep(try bayOut(c, &.{ "build", "-l" }), "check")) {
-        try bayIn(c, try std.mem.concat(c.a, []const u8, &.{ &.{"check"}, share }));
-    } else if (try listedQuietly(c, &.{ "dev", "-l" })) |listing| {
-        try bayIn(c, try std.mem.concat(c.a, []const u8, &.{ &.{ "dev", if (hasStep(listing, "check")) "check" else "install" }, share }));
-    } else try bayIn(c, try std.mem.concat(c.a, []const u8, &.{ &.{"build"}, share }));
+    try runBuild(c, try buildCommands(c));
     return true;
+}
+
+/// The commands that build the package here, each its exact argv: `bay fetch`, run already, as
+/// the listing that picks the step needs it, then the step. A train's plan keys a copy on them
+/// (`Proven.inputs`).
+fn buildCommands(c: Context) ![]const []const []const u8 {
+    const bay = c.environ.get("BAY").?; // safe: main sets BAY before any command
+    try bayIn(c, &.{"fetch"});
+    const step: []const []const u8 = if (hasStep(try bayOut(c, &.{ "build", "-l" }), "check"))
+        &.{ bay, "check" }
+    else if (try listedQuietly(c, &.{ "dev", "-l" })) |listing|
+        try c.a.dupe([]const u8, &.{ bay, "dev", if (hasStep(listing, "check")) "check" else "install" })
+    else
+        &.{ bay, "build" };
+    return c.a.dupe([]const []const u8, &.{ &.{ bay, "fetch" }, step });
+}
+
+/// `commands`' step run (`buildCommands` ran the fetch): a train's plan with the member's share
+/// of the train's jobs (`planBuilds`), a count of what runs at once and nothing of what is built.
+fn runBuild(c: Context, commands: []const []const []const u8) !void {
+    const step = commands[commands.len - 1];
+    const share: []const []const u8 = if (c.environ.get(build_jobs_variable)) |n| &.{try c.a.print("-j{s}", .{n})} else &.{};
+    try bayIn(c, try std.mem.concat(c.a, []const u8, &.{ step[1..], share }));
 }
 
 /// What `bay <args>` writes to its output, run in the package; null where it fails, which is
@@ -2251,14 +2267,23 @@ fn releaseCopy(c: Context, manifest_text: [:0]const u8, log: []const u8, version
     try dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try manifest.setVersion(c.a, manifest_text, version) });
     const there = try inCopy(c, copy.package);
     try bayIn(there, &.{"tidy"});
-    const inputs = if (proven) |p| try p.inputs(there) else null;
-    if (inputs) |name| if (try proven.?.holds(c, name)) {
-        try Io.Dir.cwd().deleteTree(c.io, copy.top);
-        try say.note(c.io, "its release commit, at {f}, built before at these inputs (its tree, the trees of the members it builds with, its Zig and this bay), so it is not built again", .{version});
-        return;
-    };
-    if (!try checkBuild(there)) return error.Reported;
-    if (inputs) |name| try proven.?.keep(c, name);
+    if (proven) |p| {
+        const commands = buildCommands(there) catch |err| switch (err) {
+            error.Reported => return error.Reported,
+            else => return err,
+        };
+        const name = try p.inputs(there, commands);
+        if (try p.holds(c, name)) {
+            try Io.Dir.cwd().deleteTree(c.io, copy.top);
+            try say.note(c.io, "its release commit, at {f}, built before at these inputs (its tree, the trees of the members it builds with, the build's commands and environment, its Zig and this bay's version), so it is not built again", .{version});
+            return;
+        }
+        runBuild(there, commands) catch |err| switch (err) {
+            error.Reported => return error.Reported,
+            else => return err,
+        };
+        try p.keep(c, name);
+    } else if (!try checkBuild(there)) return error.Reported;
     try Io.Dir.cwd().deleteTree(c.io, copy.top);
     try say.note(c.io, "its release commit, at {f}, builds (made in a copy: bay fetch, bay check)", .{version});
 }
@@ -2313,29 +2338,55 @@ const Cut = enum { cut, under_way };
 
 /// The release commits a train's plan has built, each kept by its inputs: the copy's tree,
 /// the trees of the workspace members its build reaches (built from those trees at the
-/// member's pins), the members the train builds at their pins, its Zig and this bay's
-/// version. A plan run again, as a train restarted once a member is fixed runs it, builds only
-/// the copies whose inputs changed. Kept in the workspace's bay cache until a train releases
-/// everything.
+/// member's pins), the commands that build it and the variables of bay, preflight and Zig they
+/// are given (`keyed_variables`), the members the train builds at their pins among them, the
+/// version its Zig says and this bay's version. A plan run again, as a train restarted once a
+/// member is fixed runs it, builds only the copies whose inputs changed. Kept in the
+/// workspace's bay cache until a train releases everything.
 const Proven = struct {
     /// Where the inputs built are kept, an empty file named by each.
     directory: []const u8,
     /// The directories of the workspace members the copy's build reaches.
     reaches: []const []const u8,
 
-    /// The copy at `c.package`'s inputs, as a name.
-    fn inputs(p: Proven, c: Context) ![]const u8 {
+    /// The copy at `c.package`'s inputs, as a name: built by `commands` (`buildCommands`).
+    fn inputs(p: Proven, c: Context, commands: []const []const []const u8) ![]const u8 {
         var digest = std.hash.Wyhash.init(0);
         for ([_][]const []const u8{ &.{c.package}, p.reaches }) |directories| for (directories) |directory| {
             digest.update(directory);
             digest.update(std.mem.asBytes(&try resolve.treeDigest(c.io, c.a, directory)));
         };
-        digest.update(c.environ.get(workspace.pinned_variable) orelse "");
-        digest.update(try toolchain.forPackage(c.io, c.a, c.environ, c.package));
+        for (commands) |argv| {
+            for (argv) |arg| field(&digest, arg);
+            digest.update("\n");
+        }
+        // The variables the build reads (`keyed_variables`), in name order.
+        const names = try c.a.dupe([]const u8, c.environ.keys());
+        std.mem.sort([]const u8, names, {}, struct {
+            fn less(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.order(u8, x, y) == .lt;
+            }
+        }.less);
+        for (names) |name| if (keyed(name)) {
+            field(&digest, name);
+            field(&digest, c.environ.get(name).?); // safe: a name the map holds
+        };
+        // The Zig by the version it says it is, wherever it is found.
+        const zig = try toolchain.forPackage(c.io, c.a, c.environ, c.package);
+        const said = intake.run(c.a, c.io, .{ .argv = &.{ zig, "version" }, .environ_map = c.environ }) catch |err|
+            try say.fail(c.io, "could not run {s} version: {t}", .{ zig, err });
+        if (said.term != .exited or said.term.exited != 0) try say.fail(c.io, "{s} version failed", .{zig});
+        field(&digest, std.mem.trim(u8, said.stdout.readForParse(), " \r\n"));
         // bay by its version, not its binary's bytes, which change with every build of the same
         // bay: what it made is the copy's tree, digested above.
-        digest.update(own.version);
+        field(&digest, own.version);
         return c.a.print("{x:0>16}", .{digest.final()});
+    }
+
+    /// `bytes` into `digest` with its length first, so no two lists of fields digest alike.
+    fn field(digest: *std.hash.Wyhash, bytes: []const u8) void {
+        digest.update(std.mem.asBytes(&@as(u64, bytes.len)));
+        digest.update(bytes);
     }
 
     fn holds(p: Proven, c: Context, inputs_name: []const u8) !bool {
@@ -2539,6 +2590,37 @@ const PlanSpec = struct {
 /// builds with (`-j`): named by bay for its own children, never a person's.
 const build_jobs_variable = "BAY_TRAIN_BUILD_JOBS";
 
+/// Where a plan's member build is told its share: bay's own variable and those of the tools it
+/// runs (`planBuilds`). How many run at once, nothing of what is built, so the key of what a
+/// build is made of (`Proven.inputs`) leaves them out.
+const job_share_variables = [_][]const u8{ build_jobs_variable, "HEAVY_CORES", "PREFLIGHT_JOBS" };
+
+/// The variables a copy's build reads, which a train's plan keys it on (`Proven.inputs`), as Go
+/// keys on its GO* variables: bay's (`BAY`, the bay the build runs, and `BAY_*`), preflight's
+/// (`PREFLIGHT_*`) and Zig's (`ZIG`, `ZIG_*`), but the share of the train's jobs. The others
+/// either bay or preflight reads choose no part of what is built: `PATH` finds the Zig, keyed by
+/// the version it says; `HOME`, `USERPROFILE`, `XDG_*`, `APPDATA` and `LOCALAPPDATA` place
+/// bay's data and the caches, whose contents go by their hashes; `GITHUB_*` are a hosted
+/// job's and GitHub's API's; and a shell's own (`TERM`, `SHLVL`, `PWD`, an agent's socket)
+/// change from one shell to the next and are read by none.
+const keyed_variables = struct {
+    const names = [_][]const u8{ "BAY", "ZIG" };
+    const prefixes = [_][]const u8{ "BAY_", "PREFLIGHT_", "ZIG_" };
+};
+
+/// Whether a train's plan keys a copy on the variable `name` (`keyed_variables`).
+fn keyed(name: []const u8) bool {
+    for (job_share_variables) |share| if (std.mem.eql(u8, name, share)) return false;
+    for (keyed_variables.names) |one| if (std.mem.eql(u8, name, one)) return true;
+    for (keyed_variables.prefixes) |prefix| if (std.mem.startsWith(u8, name, prefix)) return true;
+    return false;
+}
+
+test "a train's plan keys a copy on bay's, preflight's and Zig's variables, but the share of the train's jobs" {
+    for ([_][]const u8{ "BAY", "BAY_TRAIN_PINNED", "PREFLIGHT_TIER", "ZIG", "ZIG_GLOBAL_CACHE_DIR" }) |name| try std.testing.expect(keyed(name));
+    for ([_][]const u8{ "BAY_TRAIN_BUILD_JOBS", "HEAVY_CORES", "PREFLIGHT_JOBS", "TERM", "SHLVL", "PWD", "SSH_AUTH_SOCK", "PATH", "HOME", "ZIGGY", "BAYS" }) |name| try std.testing.expect(!keyed(name));
+}
+
 /// The jobs a train builds with at once: `jobs`, else the cores the machine gave it
 /// (`HEAVY_CORES`, as preflight reads it), else its CPUs.
 fn trainJobs(c: Context, jobs: ?usize) usize {
@@ -2583,7 +2665,7 @@ fn planBuilds(c: Context, cars: []const each.Car, builds: []const PlanBuild, kep
         const environ = try c.a.create(std.process.Environ.Map);
         environ.* = try build.planned.environ.clone(c.a);
         // Its share, which it builds with, and which the tools it runs read as theirs.
-        for ([_][]const u8{ build_jobs_variable, "HEAVY_CORES", "PREFLIGHT_JOBS" }) |name| try environ.put(name, share);
+        for (job_share_variables) |name| try environ.put(name, share);
         task.* = .{ .directory = car.directory, .name = car.name, .needs = car.needs, .argv = try c.a.dupe([]const u8, &.{ bay, "release", "--plan-member", try std.fs.path.join(c.a, &.{ directory, "spec.json" }) }), .environ = environ };
     }
     try say.out(c.io, "the members built at once, {d} at most, {d} jobs each:\n", .{ sized.width, sized.share });

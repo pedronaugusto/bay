@@ -369,6 +369,57 @@ test "a train run again builds only the release commits whose inputs changed sin
     try std.testing.expectError(error.FileNotFound, w.f.tmp.dir.access(w.f.io, ".zig-cache/bay/train-proven", .{}));
 }
 
+/// A workspace of core and app, app shipping core and not building, whose train stopped at
+/// app once, core's release commit built: the start of a train run again.
+fn stoppedAtApp(w: *World) !void {
+    try w.package("core", "0.1.0", "");
+    try w.package("app", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("app", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("core")}) })));
+    try w.f.write("app", "check.zig", "comptime {\n    @compileError(\"app is not fixed yet\");\n}\n");
+    try w.git("app", &.{ "add", "." });
+    try w.git("app", &.{ "commit", "--quiet", "-m", "Pin core" });
+    try w.git("app", &.{ "push", "--quiet", "origin", "main" });
+    for ([_][]const u8{ "core", "app" }) |dir| {
+        try w.change(dir, "### Fixed\n\n- A fix.\n");
+        try familyPolicy(w, dir, "family");
+    }
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"app\" } }\n");
+    const first = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(refused(first));
+    try std.testing.expectEqual(1, std.mem.count(u8, first.stderr, "its release commit, at 0.1.1, builds (made in a copy"));
+}
+
+test "a train run again with another value of a variable its build reads builds its release commits again" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try stoppedAtApp(&w);
+    try w.f.env.put("BAY_TEST_FLAVOUR", "another");
+    const again = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(refused(again));
+    if (std.mem.count(u8, again.stderr, "its release commit, at 0.1.1, builds (made in a copy") != 1 or contains(again.stderr, "built before at these inputs")) {
+        std.debug.print("core's release commit was not built again with another BAY_TEST_FLAVOUR:\n{s}\n", .{again.stderr});
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "a train run again from another shell, its TERM another, builds no release commit its plan built" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try stoppedAtApp(&w);
+    try w.f.env.put("TERM", "another-terminal");
+    try w.f.env.put("SHLVL", "7");
+    const again = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(refused(again));
+    if (std.mem.count(u8, again.stderr, "its release commit, at 0.1.1, built before at these inputs") != 1 or contains(again.stderr, "builds (made in a copy")) {
+        std.debug.print("core's release commit was built again from another shell:\n{s}\n", .{again.stderr});
+        return error.TestUnexpectedResult;
+    }
+}
+
 /// What GitHub answers of `repository`'s full run `id` on the candidate ref whose file is
 /// `head`: its dispatch, its run listed and ended `end` ("success" or "failure"), its jobs (the
 /// last look at it, which writes `mark` where given), and its GitHub Release, made.
