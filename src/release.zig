@@ -3,15 +3,18 @@
 //! the manifest takes the version, and both are committed as `Release vX.Y.Z`,
 //! the version commit. A release goes only to the remote's default branch.
 //!
-//! A package on GitHub whose ci.yml runs a full tier (preflight's) is proved there:
-//! its version commit is configured and built here (`bay fetch`, `bay check`) and
-//! lands on the default branch as any change does, and then the full run of that
-//! head, dispatched through GitHub's API with the person's own login (`gh auth
-//! token`, or GITHUB_TOKEN) on a candidate ref at that commit, is waited on. Only a
-//! green run tags it: an annotated tag on that very head, whose `Proved-by:` names
-//! the run. Nothing is built twice and nothing is tagged that its run did not run.
-//! A package with no full tier on GitHub is gated here instead, and on each of the
-//! person's machines, by its own `gate` step, and then landed and tagged.
+//! A package on GitHub whose ci.yml runs preflight's tiers is proved by the runs of
+//! the head its release is cut from, its base: the default branch's head on the
+//! remote, whose ci, release and nightly runs must be green, read through GitHub's
+//! API with the person's own login (`gh auth token`, or GITHUB_TOKEN) before
+//! anything is made. Its version commit must be that head cut (`proof.notCut`): the
+//! same tree but the `.version`, the CHANGELOG's cut and, in a train, the batch's
+//! pins moved onto their version commits. It is configured and built here (`bay
+//! fetch`, `bay check`), then lands on the default branch with its annotated tag,
+//! whose `Proved-by:` lines name the three runs. No run is made for a release, and
+//! nothing is tagged that its runs did not run. A package with no such tiers on
+//! GitHub is gated here instead, and on each of the person's machines, by its own
+//! `gate` step, and then landed and tagged.
 //!
 //! git is the record of a release under way: a version commit that fails here puts
 //! the branch back where it was; a version CHANGELOG.md releases and no tag names is
@@ -373,34 +376,31 @@ fn releasable(c: Context) !struct { Upstream, bool } {
 }
 
 /// The package released alone, its pins resolved as wherever it stands resolves them: its
-/// version commit landed, proved and tagged, a batch of one.
+/// version commit proved, landed and tagged.
 fn releaseOne(c: Context, options: Options) !Outcome {
-    const landed = switch (try land(c, options, &.{})) {
+    const landed = switch (try land(c, options, &.{}, &.{})) {
         .nothing => return .nothing,
         .pushed => return .pushed,
         .held => |version| return .{ .held = version },
         .landed => |landed| landed,
     };
-    const proved = (try proveLanded(c, &.{landed}, null))[0];
-    switch (proved) {
-        .gated => try tagLanded(landed, null),
-        .green => |page| try tagLanded(landed, page),
-        .red => |what| try say.fail(c.io, "{s}: {s}; {s} landed on {s} at {s} and is not tagged: fix it there, the fix's line in {s}'s section of CHANGELOG.md, and bay release proves the new head and tags it", .{ landed.tag, what, landed.tag, landed.up.onto, landed.commit[0..12], landed.tag }),
-        .waits => unreachable, // unreachable: a batch of one has no other run to wait on
-    }
+    try tagLanded(landed);
     return .{ .released = landed.version };
 }
 
-/// A version commit landed on the default branch: the head its proof runs on and its tag
-/// names, with where it is and how it is proved.
+/// How a version commit is proved: gated here and on the machines, or by the runs of the head
+/// it is cut from, each tier's run page (`proof.tiers`).
+const Proof = union(enum) { gated, runs: [proof.tiers.len][]const u8 };
+
+/// A version commit landed on the default branch: the head its tag names, with where it is and
+/// how it is proved.
 const Landed = struct {
     member: Context,
     up: Upstream,
     version: std.SemanticVersion,
     tag: []const u8,
     commit: []const u8,
-    /// Its full run on GitHub, or null where it was gated here before it landed.
-    hosted: ?Hosted,
+    proof: Proof,
 };
 
 /// What landing a package did: nothing; its commits pushed with no release (development pins
@@ -408,12 +408,15 @@ const Landed = struct {
 const Landing = union(enum) { nothing, pushed, held: std.SemanticVersion, landed: Landed };
 
 /// The package's version commit made (its section cut, unless a release under way already
-/// made it), checked (configured and built here where its full run proves it, else gated) and
-/// landed on the default branch with whatever HEAD holds that the remote has not. `batch`
-/// names the members of the batch this one pins at their version commits, which have no tag
-/// yet: their pins are checked once those are tagged (`tagLanded`).
-fn land(c: Context, options: Options, batch: []const Released) !Landing {
+/// made it), proved (where GitHub's runs prove it, by its base's runs and as its base cut;
+/// else gated), configured and built here, and landed on the default branch. `batch` names
+/// the members of the batch this one pins at their version commits, made by the same train and
+/// tagged before it; `members`, the workspace's, whose clones show whether a pin it moves is
+/// moved onto a commit cut from the one it pinned.
+fn land(c: Context, options: Options, batch: []const Released, members: []const each.Car) !Landing {
     const up, const remote_has_branch = try releasable(c);
+    // The head on the remote the release is cut from: what its runs ran.
+    const base: ?[]const u8 = if (remote_has_branch) try must(c, &.{ "rev-parse", up.tracking }) else null;
     const head = try must(c, &.{ "rev-parse", "HEAD" });
     const manifest_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
@@ -470,38 +473,21 @@ fn land(c: Context, options: Options, batch: []const Released) !Landing {
     };
     try pinsAreReleases(c, parsed, batch);
     const hosted = try hostedOf(c, up);
-    // Where the full run proves it on GitHub, a login to dispatch it is asked for before
-    // anything is made.
-    if (hosted) |h| if (!options.dry_run and !options.no_push and (try githubToken(c)).len == 0)
-        try say.fail(c.io, "{s}'s ci.yml runs a full tier, whose run on GitHub proves a release before its tag: log in with gh auth login, or set GITHUB_TOKEN", .{h.repository});
+    // Where GitHub's runs prove it, its base's runs are read before anything is made; a release
+    // held here (`no_push`) has them read by the run that lands it.
+    const runs: ?[proof.tiers.len][]const u8 = if (hosted) |h| if (!options.dry_run and !options.no_push) try baseRuns(c, h, up, base, plan.tag) else null else null;
     const gate_machines = try machines.load(c.io, c.a, c.environ);
     if (options.dry_run) {
         try dryRun(c, up, plan, hosted, gate_machines, options);
         return .nothing;
     }
-    if (plan.cut) |cut| {
-        var problem: changelog.Problem = undefined;
-        const cut_log = changelog.cut(c.a, cut.text, plan.version, try today(c.a, c.io), &problem) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => try say.fail(c.io, "CHANGELOG.md:{d}: {s}", .{ problem.line, problem.what }),
-        };
-        try write(c, "CHANGELOG.md", cut_log);
-        const released = try manifest.setVersion(c.a, cut.manifest, plan.version);
-        try write(c, "build.zig.zon", released);
-        // What the build makes from the manifest, made again for the version it names now, in
-        // the version commit. A release moves no pin: a tidy that would is refused, and the
-        // tree, clean when the release began, is put back.
-        try bayIn(c, &.{"tidy"});
-        if (!std.mem.eql(u8, try read(c, "build.zig.zon") orelse "", released)) {
-            _ = try must(c, &.{ "checkout", "--quiet", "--", "." });
-            _ = try must(c, &.{ "clean", "--quiet", "-fd" });
-            try say.fail(c.io, "build.zig.zon is not tidy: bay tidy moves its pins, which a release does not; tidy and commit it first", .{});
-        }
-        _ = try must(c, &.{ "add", "--all" });
-        _ = try must(c, &.{ "commit", "--quiet", "-m", try c.a.print("Release {s}", .{plan.tag}) });
-        try say.note(c.io, "{s} {f} -> {f}: committed as Release {s}", .{ parsed.name, cut.from, plan.version, plan.tag });
-    }
+    if (plan.cut) |cut| try commitCut(c, plan.version, plan.tag, cut, parsed.name);
     const commit = try must(c, &.{ "rev-parse", "HEAD" });
+    // Where GitHub's runs prove it, it is the remote's head cut: its runs ran nothing else.
+    if (hosted != null) if (if (base) |from| try cutFrom(c, from, commit, members) else "nothing of it is on the remote") |why| {
+        _ = try must(c, &.{ "reset", "--quiet", "--keep", plan.start });
+        try say.fail(c.io, "{s} at {s} is not {s}'s head cut: {s}. Its runs there ran none of it: land it on {s} first, its runs green there, then release; nothing was landed or tagged, and {s} is back at {s}", .{ plan.tag, commit[0..12], up.onto, why, up.onto, up.branch, plan.start[0..12] });
+    };
     const gated = try gatedRecord(c, plan.tag);
     const held = try recorded(c.io, c.a, gated);
     if (held != null and std.mem.eql(u8, held.?, commit)) {
@@ -513,7 +499,7 @@ fn land(c: Context, options: Options, batch: []const Released) !Landing {
             _ = try must(c, &.{ "reset", "--quiet", "--keep", plan.start });
             try say.fail(c.io, "{s} at {s} does not build here (bay fetch, bay check): nothing was landed or tagged, and {s} is back at {s}", .{ plan.tag, commit[0..12], up.branch, plan.start[0..12] });
         }
-        // With no full run on GitHub to prove it, gated here and on the machines before it lands.
+        // With no runs on GitHub to prove it, gated here and on the machines before it lands.
         if (hosted == null) if (try gateEverywhere(c, gate_machines)) |red| {
             _ = try must(c, &.{ "reset", "--quiet", "--keep", plan.start });
             try say.fail(c.io, "the gate is red {s}: nothing was tagged or pushed, and {s} is back at {s}", .{ red, up.branch, plan.start[0..12] });
@@ -529,7 +515,91 @@ fn land(c: Context, options: Options, batch: []const Released) !Landing {
         try say.note(c.io, "{s}'s version commit {s} landed on {s}", .{ plan.tag, commit[0..12], up.onto });
     }
     try forget(c.io, gated);
-    return .{ .landed = .{ .member = c, .up = up, .version = plan.version, .tag = plan.tag, .commit = commit, .hosted = hosted } };
+    const proved: Proof = if (runs) |pages| .{ .runs = pages } else .gated;
+    return .{ .landed = .{ .member = c, .up = up, .version = plan.version, .tag = plan.tag, .commit = commit, .proof = proved } };
+}
+
+/// The version commit made: the section `at` holds cut from CHANGELOG.md, the manifest at
+/// `version` and what the build makes from it made again, committed as `Release <tag>`.
+fn commitCut(c: Context, version: std.SemanticVersion, tag: []const u8, at: std.meta.Child(@FieldType(Plan, "cut")), name: []const u8) !void {
+    var problem: changelog.Problem = undefined;
+    const cut_log = changelog.cut(c.a, at.text, version, try today(c.a, c.io), &problem) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => try say.fail(c.io, "CHANGELOG.md:{d}: {s}", .{ problem.line, problem.what }),
+    };
+    try write(c, "CHANGELOG.md", cut_log);
+    const released = try manifest.setVersion(c.a, at.manifest, version);
+    try write(c, "build.zig.zon", released);
+    // What the build makes from the manifest, made again for the version it names now, in the
+    // version commit. A release moves no pin: a tidy that would is refused, and the tree, clean
+    // when the release began, is put back.
+    try bayIn(c, &.{"tidy"});
+    if (!std.mem.eql(u8, try read(c, "build.zig.zon") orelse "", released)) {
+        _ = try must(c, &.{ "checkout", "--quiet", "--", "." });
+        _ = try must(c, &.{ "clean", "--quiet", "-fd" });
+        try say.fail(c.io, "build.zig.zon is not tidy: bay tidy moves its pins, which a release does not; tidy and commit it first", .{});
+    }
+    _ = try must(c, &.{ "add", "--all" });
+    _ = try must(c, &.{ "commit", "--quiet", "-m", try c.a.print("Release {s}", .{tag}) });
+    try say.note(c.io, "{s} {f} -> {f}: committed as Release {s}", .{ name, at.from, version, tag });
+}
+
+/// Null where `commit` is `base` cut (`proof.notCut`), read in the package's clone; else what is
+/// not. A pin it moves must move from a commit of a workspace member (`members`) onto that
+/// commit cut, read the same way in that member's clone (`MemberPins`).
+fn cutFrom(c: Context, base: []const u8, commit: []const u8, members: []const each.Car) anyerror!?[]const u8 {
+    const listing = try must(c, &.{ "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, commit });
+    var changed: std.ArrayList(proof.Changed) = .empty;
+    // Each entry: `:<mode> <mode> <blob> <blob> <status>` and the path, each ended by NUL.
+    var fields = std.mem.splitScalar(u8, listing, 0);
+    while (fields.next()) |entry| {
+        if (entry.len == 0) continue;
+        const path = fields.next() orelse break;
+        var parts = std.mem.tokenizeScalar(u8, std.mem.trimStart(u8, entry, ":"), ' ');
+        const modes = [2][]const u8{ parts.next() orelse "", parts.next() orelse "" };
+        const blobs = [2][]const u8{ parts.next() orelse "", parts.next() orelse "" };
+        var files: [2]?proof.Changed.File = .{ null, null };
+        for (modes, blobs, &files) |mode, blob, *file| {
+            if (std.mem.allEqual(u8, mode, '0')) continue;
+            file.* = .{ .mode = mode, .bytes = try c.a.dupeSentinel(u8, try catBlob(c, blob), 0) };
+        }
+        try changed.append(c.a, .{ .path = path, .base = files[0], .head = files[1] });
+    }
+    const prefix = try must(c, &.{ "rev-parse", "--show-prefix" });
+    // The version the commit's own manifest names: in a member's clone, its tree is elsewhere.
+    const manifest_text = try c.a.dupeSentinel(u8, try catBlob(c, try c.a.print("{s}:{s}build.zig.zon", .{ commit, prefix })), 0);
+    const version_text = (manifest.parse(c.a, manifest_text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return try c.a.print("{s}'s build.zig.zon is not a manifest bay reads", .{commit[0..12]}),
+    }).version;
+    const version = changelog.parseVersion(version_text) orelse return try c.a.print("{s}'s build.zig.zon's .version \"{s}\" is not major.minor.patch", .{ commit[0..12], version_text });
+    return proof.notCut(c.a, changed.items, prefix, version, MemberPins{ .c = c, .members = members });
+}
+
+/// Whether a commit of a workspace member is another cut, read in the member's own clone: what
+/// `proof.notCut` asks of each pin a version commit moves.
+const MemberPins = struct {
+    c: Context,
+    members: []const each.Car,
+
+    pub fn moved(pins: MemberPins, name: []const u8, from: []const u8, onto: []const u8) anyerror!?[]const u8 {
+        const c = pins.c;
+        const car = for (pins.members) |m| {
+            if (std.mem.eql(u8, m.name, name)) break m;
+        } else return try c.a.print("{s} is no member of the workspace, whose clone would show it", .{name});
+        var member = c;
+        member.package = car.directory;
+        for ([_][]const u8{ from, onto }) |sha| if (!(try git(member, &.{ "cat-file", "-e", try c.a.print("{s}^{{commit}}", .{sha}) })).ok)
+            return try c.a.print("{s}'s clone, {s}, holds no {s}", .{ name, car.directory, sha[0..12] });
+        return cutFrom(member, from, onto, pins.members);
+    }
+};
+
+/// A blob's bytes, whole: `git cat-file blob`, its output unchanged (`must` trims it).
+fn catBlob(c: Context, blob: []const u8) ![]const u8 {
+    const result = git_source.run(c.a, c.io, c.environ, c.package, &.{ "git", "cat-file", "blob", blob }) catch |err| try say.fail(c.io, "could not run git: {t}", .{err});
+    if (result.term != .exited or result.term.exited != 0) try say.fail(c.io, "git cat-file blob {s} failed: {s}", .{ blob, result.stderr.readForParse() });
+    return result.stdout.readForParse();
 }
 
 /// The package's builds configured and built, here: `bay fetch`, which fetches what each build
@@ -581,74 +651,43 @@ fn listedQuietly(c: Context, args: []const []const u8) !?[]const u8 {
     return result.stdout.readForParse();
 }
 
-/// How a landed head stands proved: gated here before it landed, its full run green (its
-/// page), red (what failed), or never run, as it depends on a batch member whose run is red
-/// (that member's name).
-const Proof = union(enum) { gated, green: []const u8, red: []const u8, waits: []const u8 };
-
-/// The full runs of the landed heads GitHub proves, at once as the account's runners allow,
-/// each on its candidate ref (`release/vX.Y.Z` at its commit), deleted once its run ends; one
-/// batch on this machine at a time (the release queue). A head gated here is proved already.
-/// `tags`, where given, is told each head's proof as it comes (`Tags.proved`), the gated ones
-/// first, so a member is tagged while the batch's other runs go on.
-fn proveLanded(c: Context, landed: []const Landed, tags: ?*Tags) ![]Proof {
-    const proofs = try c.a.alloc(Proof, landed.len);
-    var heads: std.ArrayList(proof.Head) = .empty;
-    var which: std.ArrayList(usize) = .empty;
-    for (landed, proofs) |one, *proved| {
-        proved.* = .gated;
-        if (one.hosted == null) if (tags) |t| try t.proved(one, .gated);
-    }
-    for (landed, 0..) |one, index| {
-        try heads.append(c.a, try candidateHead(c, one) orelse continue);
-        try which.append(c.a, index);
-    }
-    if (heads.items.len == 0) return proofs;
+/// The pages of `base`'s runs that prove a release of the package cut from it, its ci, release
+/// and nightly runs, each green; else the release is refused before anything is made, each tier
+/// whose run is not green named, with how to dispatch it.
+fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const u8) ![proof.tiers.len][]const u8 {
+    const at = base orelse try say.fail(c.io, "nothing of {s} is on {s} yet: a release is cut from a head landed there, whose ci, release and nightly runs are green; land it first", .{ h.repository, up.onto });
     const token = try githubToken(c);
-    if (token.len == 0) try say.fail(c.io, "a full run on GitHub proves each release before its tag: log in with gh auth login, or set GITHUB_TOKEN", .{});
-    const poll = pollInterval(c);
-    const data = try dirs.data(c.io, c.a, c.environ);
-    var queue = try lock.wait(c.io, c.a, c.environ, .release_queue, data, poll);
-    defer queue.release(c.io);
+    if (token.len == 0) try say.fail(c.io, "{s} is released on the green runs of the head it is cut from, read on GitHub: log in with gh auth login, or set GITHUB_TOKEN", .{h.repository});
     var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
     defer client.deinit();
-    const base = c.environ.get("GITHUB_API_URL") orelse "";
-    const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token };
-    // Each run's end: its candidate deleted, its proof kept, and `tags` told.
-    const Ends = struct {
-        c: Context,
-        landed: []const Landed,
-        which: []const usize,
-        proofs: []Proof,
-        tags: ?*Tags,
-
-        fn call(context: *anyopaque, head: usize, outcome: proof.Outcome) anyerror!void {
-            const ends: *@This() = @ptrCast(@alignCast(context));
-            const index = ends.which[head];
-            const one = ends.landed[index];
-            _ = try git(one.member, &.{ "push", "--quiet", one.up.remote, try ends.c.a.print(":{s}", .{try candidateRef(ends.c, one.tag)}) });
-            ends.proofs[index] = switch (outcome) {
-                .green => |page| .{ .green = page },
-                .red => |what| .{ .red = what },
-                .waits => unreachable, // unreachable: the heads proved here are given no needs
-            };
-            if (ends.tags) |t| try t.proved(one, ends.proofs[index]);
-        }
+    const api_base = c.environ.get("GITHUB_API_URL") orelse "";
+    const api: github.Api = .{ .client = &client, .a = c.a, .base = if (api_base.len == 0) github.default_api else api_base, .token = token };
+    var problem: github.Problem = .{};
+    const found = proof.seen(api, h.repository, at, &problem) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.GitHub => try say.fail(c.io, "the runs of {s} at {s} could not be read: {s}", .{ h.repository, at[0..12], problem.what }),
     };
-    var ends: Ends = .{ .c = c, .landed = landed, .which = which.items, .proofs = proofs, .tags = tags };
-    _ = try proof.prove(c.io, c.a, api, data, heads.items, proof.releases, poll, .{ .context = &ends, .call = Ends.call });
-    return proofs;
-}
-
-/// A landed head GitHub proves, on its candidate ref (`release/vX.Y.Z` at its commit), pushed
-/// now; null for one gated here.
-fn candidateHead(c: Context, one: Landed) !?proof.Head {
-    const hosted = one.hosted orelse return null;
-    const candidate = try candidateRef(c, one.tag);
-    // A candidate a stopped run left is this release's own: replaced, never pushed onto.
-    if ((try git(one.member, &.{ "ls-remote", "--exit-code", one.up.remote, candidate })).ok) _ = try must(one.member, &.{ "push", "--quiet", one.up.remote, try c.a.print(":{s}", .{candidate}) });
-    _ = try must(one.member, &.{ "push", "--quiet", one.up.remote, try c.a.print("{s}:{s}", .{ one.commit, candidate }) });
-    return .{ .name = try c.a.print("{s} {s}", .{ std.fs.path.basename(one.member.package), one.tag }), .repository = hosted.repository, .ref = candidate["refs/heads/".len..], .sha = one.commit, .tier = hosted.tier, .demand = hosted.demand };
+    var pages: [proof.tiers.len][]const u8 = undefined;
+    var short: std.ArrayList([]const u8) = .empty;
+    var missing: std.ArrayList([]const u8) = .empty;
+    for (proof.tiers, found, &pages) |tier, one, *page| switch (one) {
+        .green => |url| page.* = url,
+        .going => |url| try short.append(c.a, try c.a.print("its {s} run {s} has not ended", .{ tier, url })),
+        .red => |red| {
+            try short.append(c.a, try c.a.print("its {s} run {s} ended {s}", .{ tier, red.page, red.conclusion }));
+            try missing.append(c.a, tier);
+        },
+        .none => {
+            try short.append(c.a, try c.a.print("no {s} run of it is green", .{tier}));
+            try missing.append(c.a, tier);
+        },
+    };
+    if (short.items.len != 0) {
+        const dispatch = if (missing.items.len == 0) "" else try c.a.print(" (gh workflow run {s} --ref {s} -f tier={s})", .{ proof.workflow, up.merge["refs/heads/".len..], try std.mem.join(c.a, "|", missing.items) });
+        try say.fail(c.io, "{s} would be cut from {s} at {s}, and {s}: a release is proved by the ci, release and nightly runs of the head it is cut from, so run them green there{s} and release again; nothing was made", .{ tag, up.onto, at[0..12], try std.mem.join(c.a, "; ", short.items), dispatch });
+    }
+    for (proof.tiers, pages) |tier, page| try say.note(c.io, "{s}: its {s} run at {s} is green, {s}", .{ tag, tier, at[0..12], page });
+    return pages;
 }
 
 /// The ci runs that warm the caches of each member a train moved on its default branch: its
@@ -706,152 +745,18 @@ fn warmHead(c: Context, car: each.Car) !?proof.Head {
     return .{ .name = try c.a.print("{s} on {s}", .{ car.name, branch }), .repository = repository, .ref = branch, .sha = try must(member, &.{ "rev-parse", "HEAD" }), .tier = "ci", .demand = demand };
 }
 
-/// A train's proofs as its members land: each landed head GitHub proves dispatched as soon as
-/// it lands (`proof.Feed`), within the release budget, while the next member lands, and each
-/// one gated here proved as it lands; each proof given to the batch's tags (`Tags`) by the
-/// train itself, between its landings and after the last, so only the train touches them.
-/// Started at the first head GitHub proves: GitHub's access checked and the release queue
-/// waited for then.
-const Prover = struct {
-    feed: proof.Feed = .{},
-    group: Io.Group = .init,
-    started: bool = false,
-    client: std.http.Client = undefined,
-    queue: lock.Held = undefined,
-    /// The heads fed, in the order the feed numbers them, and each one's car.
-    fed: std.ArrayList(Landed) = .empty,
-    fed_cars: std.ArrayList(usize) = .empty,
-
-    /// The car at `index` in `tags`, landed: gated here, proved now; else its candidate pushed
-    /// and its run fed, with the heads fed before it that it depends on, directly or through
-    /// the batch's other members (a gated one among them), so it is never dispatched once one
-    /// of them is red: it could not be tagged.
-    fn landed(p: *Prover, c: Context, tags: *Tags, index: usize) !void {
-        const one = tags.landed[index].?; // safe: given only a car that landed
-        var head = try candidateHead(c, one) orelse return tags.proved(one, .gated);
-        const reaches = try c.a.alloc(bool, tags.cars.len);
-        @memset(reaches, false);
-        reach(tags.cars, index, reaches);
-        var needs: std.ArrayList(usize) = .empty;
-        for (p.fed_cars.items, 0..) |car, fed| if (reaches[car]) try needs.append(c.a, fed);
-        head.needs = needs.items;
-        if (!p.started) try p.start(c);
-        try p.fed.append(c.a, one);
-        try p.fed_cars.append(c.a, index);
-        try p.feed.add(c.io, head);
-    }
-
-    /// Marks in `reaches` every car the car at `index` depends on, directly or through others.
-    fn reach(cars: []const each.Car, index: usize, reaches: []bool) void {
-        for (cars[index].needs) |need| if (!reaches[need]) {
-            reaches[need] = true;
-            reach(cars, need, reaches);
-        };
-    }
-
-    fn start(p: *Prover, c: Context) !void {
-        const token = try githubToken(c);
-        if (token.len == 0) try say.fail(c.io, "a full run on GitHub proves each release before its tag: log in with gh auth login, or set GITHUB_TOKEN", .{});
-        const poll = pollInterval(c);
-        const data = try dirs.data(c.io, c.a, c.environ);
-        p.queue = try lock.wait(c.io, c.a, c.environ, .release_queue, data, poll);
-        errdefer p.queue.release(c.io);
-        p.client = .{ .allocator = std.heap.smp_allocator, .io = c.io };
-        errdefer p.client.deinit();
-        const base = c.environ.get("GITHUB_API_URL") orelse "";
-        const api: github.Api = .{ .client = &p.client, .a = std.heap.smp_allocator, .base = if (base.len == 0) github.default_api else base, .token = token };
-        try p.group.concurrent(c.io, proof.proveFed, .{ c.io, api, data, &p.feed, proof.releases, poll });
-        p.started = true;
-    }
-
-    /// The proofs ended since the last look, each one's candidate deleted and given to `tags`;
-    /// with `wait`, every one until the prover ends. An error the prover stopped at, returned.
-    fn drain(p: *Prover, c: Context, tags: *Tags, wait: bool) !void {
-        if (!p.started) return;
-        while (true) {
-            const got = try p.feed.take(c.io, c.a, wait);
-            for (got.events) |event| {
-                const one = p.fed.items[event.index];
-                _ = try git(one.member, &.{ "push", "--quiet", one.up.remote, try c.a.print(":{s}", .{try candidateRef(c, one.tag)}) });
-                try tags.proved(one, switch (event.outcome) {
-                    .green => |page| .{ .green = page },
-                    .red => |what| .{ .red = what },
-                    .waits => |red| .{ .waits = tags.cars[p.fed_cars.items[red]].name },
-                });
-            }
-            if (got.failure) |err| return err;
-            if (!wait or got.finished) return;
-        }
-    }
-
-    /// No head comes after the last landing: every proof waited for and given to `tags`.
-    fn end(p: *Prover, c: Context, tags: *Tags) !void {
-        if (!p.started) return;
-        p.feed.close(c.io);
-        defer p.stop(c);
-        try p.drain(c, tags, true);
-    }
-
-    /// The prover stopped (cancelled, where it has not ended), the queue left and the client
-    /// closed: on every way out of a train that started it.
-    fn stop(p: *Prover, c: Context) void {
-        if (!p.started) return;
-        p.started = false;
-        p.feed.close(c.io);
-        p.group.cancel(c.io);
-        p.queue.release(c.io);
-        p.client.deinit();
-    }
-};
-
-/// A batch's tags, made as its proofs come: a member is tagged once its head is proved and
-/// every batch member it pins at a version commit is tagged, while the other runs go on, where
-/// every member waited for the whole batch. `done` is each car's end, `proofs` its proof once
-/// it has one.
-const Tags = struct {
-    cars: []const each.Car,
-    landed: []const ?Landed,
-    done: []Done,
-    proofs: []?Proof,
-
-    /// `one`'s proof come: kept, and every member it leaves ready tagged, in train order.
-    fn proved(t: *Tags, one: Landed, got: Proof) !void {
-        for (t.landed, t.proofs) |l, *p| if (l) |is| if (std.mem.eql(u8, is.commit, one.commit) and std.mem.eql(u8, is.member.package, one.member.package)) {
-            p.* = got;
-        };
-        for (t.cars, t.done, t.landed, t.proofs) |car, *outcome, l, p| {
-            const landed = l orelse continue;
-            if (outcome.* != .landed) continue;
-            const page: ?[]const u8 = switch (p orelse continue) {
-                .green => |url| url,
-                .gated => null,
-                .red, .waits => continue,
-            };
-            const ready = for (car.needs) |need| {
-                if (t.landed[need] != null and t.done[need] != .released) break false;
-            } else true;
-            if (!ready) continue;
-            tagLanded(landed, page) catch |err| switch (err) {
-                error.Reported => {
-                    outcome.* = .failed;
-                    continue;
-                },
-                else => return err,
-            };
-            outcome.* = .released;
-        }
-    }
-};
-
 /// A landed head tagged: its pins first checked as a release's must be, now that the batch's
 /// members it pins at their version commits are tagged there; then its annotated tag (whose
-/// `Proved-by:` names its full run, where one proved it) pushed and read back, and its GitHub
-/// Release published.
-fn tagLanded(landed: Landed, proved_by: ?[]const u8) !void {
+/// `Proved-by:` lines name the runs that proved it, where runs did) pushed and read back, and
+/// its GitHub Release published.
+fn tagLanded(landed: Landed) !void {
     const c = landed.member;
     const parsed = try manifest.parse(c.a, try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package}));
     try pinsAreReleases(c, parsed, &.{});
-    try push(c, landed.up, landed.commit, .{ .name = landed.tag, .proved_by = proved_by });
+    try push(c, landed.up, landed.commit, .{ .name = landed.tag, .runs = switch (landed.proof) {
+        .runs => |pages| pages,
+        .gated => null,
+    } });
     try say.note(c.io, "released {s} {s} at {s}: the tag {s} on {s}", .{ parsed.name, landed.tag, landed.commit[0..12], landed.tag, landed.up.remote });
     // The tag is out, and never moves: a GitHub Release that cannot be finished now (its dist
     // build, GitHub's answer) is said and left for `bay release` at the tag, and the release
@@ -885,12 +790,13 @@ fn githubToken(c: Context) ![]const u8 {
     return std.mem.trim(u8, asked.stdout.readForParse(), " \r\n");
 }
 
-/// Where a release's full run proves it: its repository on GitHub, the tier ci.yml's dispatch
-/// offers for the full matrix, and what a run of it asks of the runners.
-const Hosted = struct { repository: []const u8, tier: []const u8, demand: proof.Demand };
+/// Where GitHub's runs prove a release: its repository there.
+const Hosted = struct { repository: []const u8 };
 
-/// The package's full run on GitHub, as its ci.yml (which the preflight it pins generated)
-/// says it: null where the remote is not on github.com or the workflow offers no full tier.
+/// The package's repository on GitHub where its ci.yml (which the preflight it pins generated)
+/// dispatches preflight's release tier, whose runs, with the ci and nightly runs, prove its
+/// releases: null where the remote is not on github.com or the workflow has no release tier. A
+/// workflow with a release tier and no nightly tier was made by an older preflight, and is refused.
 fn hostedOf(c: Context, up: Upstream) !?Hosted {
     const repository = github.slug(up.url) orelse return null;
     const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
@@ -901,20 +807,14 @@ fn hostedOf(c: Context, up: Upstream) !?Hosted {
         else => return err,
     };
     if (std.mem.find(u8, text, "workflow_dispatch:") == null) return null;
-    const tier = proof.tierOf(text) orelse return null;
-    const demand = proof.demandOf(c.a, text, tier) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Unreadable => try say.fail(c.io, ".github/workflows/{s} carries a {s} matrix bay cannot read: generate it again (bay generate)", .{ proof.workflow, tier }),
-    };
-    return .{ .repository = repository, .tier = tier, .demand = demand };
+    _ = proof.tierOf(text) orelse return null;
+    // The ci run is a landing's own; the release and nightly runs are dispatched.
+    if (!proof.offers(text, "nightly"))
+        try say.fail(c.io, ".github/workflows/{s} dispatches no nightly tier, whose run proves a release beside its ci and release runs: generate it again (bay generate)", .{proof.workflow});
+    return .{ .repository = repository };
 }
 
-/// The candidate ref a release's full run is dispatched on: `refs/heads/release/vX.Y.Z`.
-fn candidateRef(c: Context, tag: []const u8) ![]const u8 {
-    return c.a.print("refs/heads/release/{s}", .{tag});
-}
-
-/// How long a proof waits between two looks at GitHub: BAY_POLL_SECONDS, else 30.
+/// How long the runs bay dispatches wait between two looks at GitHub: BAY_POLL_SECONDS, else 30.
 fn pollInterval(c: Context) Io.Duration {
     const given = c.environ.get("BAY_POLL_SECONDS") orelse "";
     const seconds = std.fmt.parseInt(u32, given, 10) catch 30;
@@ -922,51 +822,55 @@ fn pollInterval(c: Context) Io.Duration {
 }
 
 /// The annotated tag object of a release, written into the repository and not yet named by any
-/// ref: the version as its message and, where its full run on GitHub proved it, a `Proved-by:`
-/// line with the run. The tagger is the committer git names.
+/// ref: the version as its message and, where GitHub's runs proved it, a `Proved-by:` line for
+/// each, in the order of `proof.tiers`. The tagger is the committer git names.
 fn annotate(c: Context, tag: Tag, commit: []const u8) ![]const u8 {
     const tagger = try must(c, &.{ "var", "GIT_COMMITTER_IDENT" });
-    const message = if (tag.proved_by) |url| try c.a.print("{s}\n\nProved-by: {s}\n", .{ tag.name, url }) else try c.a.print("{s}\n", .{tag.name});
+    var message: std.ArrayList(u8) = .empty;
+    try message.print(c.a, "{s}\n", .{tag.name});
+    if (tag.runs) |pages| {
+        try message.append(c.a, '\n');
+        for (pages) |page| try message.print(c.a, "Proved-by: {s}\n", .{page});
+    }
     const cache = try std.fs.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release" });
     try Io.Dir.cwd().createDirPath(c.io, cache);
     const file = try std.fs.path.join(c.a, &.{ cache, try c.a.print("tag-{s}", .{tag.name}) });
-    try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = file, .data = try c.a.print("object {s}\ntype commit\ntag {s}\ntagger {s}\n\n{s}", .{ commit, tag.name, tagger, message }) });
+    try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = file, .data = try c.a.print("object {s}\ntype commit\ntag {s}\ntagger {s}\n\n{s}", .{ commit, tag.name, tagger, message.items }) });
     return must(c, &.{ "hash-object", "-t", "tag", "-w", file });
 }
 
-/// The run a release tag's message names: `Proved-by:`, the full run of the very commit it
-/// tags, on its default branch's history; or `Gated-by:`, as bay tagged a release before, the
-/// release tier run on the tagged commit at its candidate branch `release/vX.Y.Z`.
-pub const TagRun = struct { page: []const u8, how: enum { proved, gated } };
-
-/// The run a tag's message names, or null.
-pub fn runOf(message: []const u8) ?TagRun {
+/// The runs a release tag's message names, its `Proved-by:` lines in order: the ci, release and
+/// nightly runs of the head it was cut from, as `bay release` writes them.
+pub fn runsOf(a: std.mem.Allocator, message: []const u8) ![]const []const u8 {
+    var pages: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.tokenizeAny(u8, message, "\r\n");
-    while (lines.next()) |line| for ([_]struct { key: []const u8, how: @FieldType(TagRun, "how") }{ .{ .key = "Proved-by: ", .how = .proved }, .{ .key = "Gated-by: ", .how = .gated } }) |kind| {
-        if (!std.mem.startsWith(u8, line, kind.key)) continue;
-        const page = std.mem.trim(u8, line[kind.key.len..], " \t");
-        if (page.len != 0) return .{ .page = page, .how = kind.how };
-    };
-    return null;
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "Proved-by: ")) continue;
+        const page = std.mem.trim(u8, line["Proved-by: ".len..], " \t");
+        if (page.len != 0) try pages.append(a, page);
+    }
+    return pages.items;
 }
 
-test "a tag's Proved-by or Gated-by line names its run, and a tag without one names none" {
-    const proved = runOf("v1.0.0\n\nProved-by: https://github.com/o/r/actions/runs/5\n").?;
-    try std.testing.expectEqualStrings("https://github.com/o/r/actions/runs/5", proved.page);
-    try std.testing.expectEqual(.proved, proved.how);
-    try std.testing.expectEqual(.gated, runOf("v1.0.0\n\nGated-by: https://github.com/o/r/actions/runs/4\n").?.how);
-    try std.testing.expect(runOf("v1.0.0\n") == null);
-    try std.testing.expect(runOf("v1.0.0\n\nProved-by: \n") == null);
-    try std.testing.expect(runOf("") == null);
+test "a tag's Proved-by lines name its runs in order, and a tag without one names none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const runs = try runsOf(a, "v1.0.0\n\nProved-by: https://github.com/o/r/actions/runs/5\nProved-by: https://github.com/o/r/actions/runs/6\nProved-by: https://github.com/o/r/actions/runs/7\n");
+    try std.testing.expectEqual(3, runs.len);
+    try std.testing.expectEqualStrings("https://github.com/o/r/actions/runs/6", runs[1]);
+    try std.testing.expectEqual(0, (try runsOf(a, "v1.0.0\n")).len);
+    try std.testing.expectEqual(0, (try runsOf(a, "v1.0.0\n\nProved-by: \n")).len);
+    try std.testing.expectEqual(0, (try runsOf(a, "")).len);
 }
 
 /// `bay audit releases`: whether each release tag of the package's repository on GitHub is one
-/// `bay release` made. A release made so is an annotated tag whose `Proved-by:` names its full
-/// run on GitHub, green, on that tag's very commit at its candidate ref `release/vX.Y.Z` (or,
-/// as bay made releases before, whose `Gated-by:` names its release tier run so), and a GitHub
-/// Release whose notes name the same run. The tags before the first release proved on GitHub
-/// came before the rule: they are named once, as history. Each later tag that falls short is
-/// named with what it lacks. True when none does.
+/// `bay release` made. A release made so is an annotated tag whose `Proved-by:` lines name the
+/// ci, release and nightly runs on GitHub of one commit, each green and each with the proof
+/// preflight uploads for its tier, that commit the tagged one or in its history; and a GitHub
+/// Release whose notes name the same runs. The tags before the first release proved so came
+/// before the rule: they are named once, as history. Each later tag that falls short is named
+/// with what it lacks. True when none does.
 pub fn audit(c: Context) !bool {
     const remote = try auditedRemote(c);
     const url = try must(c, &.{ "remote", "get-url", remote });
@@ -974,8 +878,8 @@ pub fn audit(c: Context) !bool {
     const releases = try releaseTags(c, remote);
     var first: ?usize = null;
     for (releases, 0..) |*one, n| {
-        if (one.annotated) one.run = runOf(try tagMessage(c, remote, one.*));
-        if (first == null and one.run != null) first = n;
+        if (one.annotated) one.runs = try runsOf(c.a, try tagMessage(c, remote, one.*));
+        if (first == null and one.runs.len == proof.tiers.len) first = n;
     }
     const start = first orelse {
         try say.out(c.io, "{s}: no release proved on GitHub yet, so its {d} release tag{s} history\n", .{ repository, releases.len, if (releases.len == 1) " is" else "s are" });
@@ -999,7 +903,7 @@ pub fn audit(c: Context) !bool {
     }
     const under = releases.len - start;
     if (short == 0)
-        try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag on a commit its full run on GitHub proved green, with the GitHub Release bay made\n", .{ repository, under, if (under == 1) "" else "s" })
+        try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag cut from a head whose ci, release and nightly runs on GitHub are green, with the GitHub Release bay made\n", .{ repository, under, if (under == 1) "" else "s" })
     else
         try say.out(c.io, "{s}: {d} of {d} releases since are not as bay release makes them\n", .{ repository, short, under });
     return short == 0;
@@ -1027,7 +931,8 @@ const ReleaseTag = struct {
     object: []const u8,
     commit: []const u8,
     annotated: bool = false,
-    run: ?TagRun = null,
+    /// The pages its `Proved-by:` lines name.
+    runs: []const []const u8 = &.{},
 
     fn before(_: void, x: ReleaseTag, y: ReleaseTag) bool {
         return x.version.order(y.version) == .lt;
@@ -1080,36 +985,59 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
     var problem: github.Problem = .{};
     if (!tag.annotated) {
         try lacks.append(c.a, "a lightweight tag, which names no run");
-    } else if (tag.run == null) try lacks.append(c.a, "no Proved-by line: no full run on GitHub proved it");
-    if (tag.run) |named| {
-        const page = named.page;
-        const runs = try c.a.print("https://github.com/{s}/actions/runs/", .{repository});
-        const id = if (std.mem.startsWith(u8, page, runs)) std.fmt.parseInt(u64, page[runs.len..], 10) catch null else null;
-        if (id) |run_id| {
-            if (github.run(api, repository, run_id, &problem)) |ran| {
-                const candidate = try c.a.print("release/{s}", .{tag.name});
-                if (ran.conclusion == null or !std.mem.eql(u8, ran.conclusion.?, "success"))
-                    try lacks.append(c.a, try c.a.print("its run {s} ended {s}, not green", .{ page, ran.conclusion orelse ran.status orelse "with no status" }));
-                if (!std.mem.eql(u8, ran.head_sha, tag.commit))
-                    try lacks.append(c.a, try c.a.print("its run {s} ran on {s}, not on the tagged {s}", .{ page, ran.head_sha[0..@min(12, ran.head_sha.len)], tag.commit[0..12] }));
-                if (ran.head_branch == null or !std.mem.eql(u8, ran.head_branch.?, candidate))
-                    try lacks.append(c.a, try c.a.print("its run {s} ran on {s}, not on {s}", .{ page, ran.head_branch orelse "no branch", candidate }));
-            } else |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.GitHub => try lacks.append(c.a, try c.a.print("its run {s} could not be read: {s}", .{ page, problem.what })),
-            }
-        } else try lacks.append(c.a, try c.a.print("its {s} names {s}, no run of {s}", .{ if (named.how == .proved) "Proved-by" else "Gated-by", page, repository }));
-    }
+    } else if (tag.runs.len != proof.tiers.len) try lacks.append(c.a, try c.a.print("its Proved-by lines name {d} run{s}, where a release names the ci, release and nightly runs of the head it is cut from", .{ tag.runs.len, if (tag.runs.len == 1) "" else "s" }));
+    const runs_at = try c.a.print("https://github.com/{s}/actions/runs/", .{repository});
+    var ran_on: ?[]const u8 = null;
+    if (tag.runs.len == proof.tiers.len) for (proof.tiers, tag.runs) |tier, page| {
+        const id = if (std.mem.startsWith(u8, page, runs_at)) std.fmt.parseInt(u64, page[runs_at.len..], 10) catch null else null;
+        const run_id = id orelse {
+            try lacks.append(c.a, try c.a.print("its Proved-by names {s}, no run of {s}", .{ page, repository }));
+            continue;
+        };
+        const ran = github.run(api, repository, run_id, &problem) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.GitHub => {
+                try lacks.append(c.a, try c.a.print("its {s} run {s} could not be read: {s}", .{ tier, page, problem.what }));
+                continue;
+            },
+        };
+        if (!std.mem.eql(u8, ran.conclusion orelse "", "success"))
+            try lacks.append(c.a, try c.a.print("its {s} run {s} ended {s}, not green", .{ tier, page, ran.conclusion orelse ran.status orelse "with no status" }));
+        if (ran_on) |sha| {
+            if (!std.mem.eql(u8, sha, ran.head_sha)) try lacks.append(c.a, try c.a.print("its {s} run {s} ran on {s}, not on {s} as the runs before it", .{ tier, page, abbreviated(ran.head_sha), abbreviated(sha) }));
+        } else ran_on = ran.head_sha;
+        const proof_name = try c.a.print("preflight-{s}-{s}", .{ tier, ran.head_sha });
+        const uploaded = github.runArtifacts(api, repository, run_id, &problem) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.GitHub => {
+                try lacks.append(c.a, try c.a.print("its {s} run {s}'s artifacts could not be read: {s}", .{ tier, page, problem.what }));
+                continue;
+            },
+        };
+        const has = for (uploaded) |artifact| {
+            if (std.mem.eql(u8, artifact.name, proof_name)) break true;
+        } else false;
+        if (!has) try lacks.append(c.a, try c.a.print("its {s} run {s} holds no {s}: it is no green {s} tier", .{ tier, page, proof_name, tier }));
+    };
+    if (ran_on) |sha| if (!std.mem.eql(u8, sha, tag.commit) and !(try git(c, &.{ "merge-base", "--is-ancestor", sha, tag.commit })).ok)
+        try lacks.append(c.a, try c.a.print("its runs ran on {s}, which is not in the history of the tagged {s}", .{ abbreviated(sha), abbreviated(tag.commit) }));
     if (github.releaseNotes(api, repository, tag.name, &problem)) |found| {
         if (found == null) {
             try lacks.append(c.a, "no GitHub Release");
-        } else if (tag.run) |named| if (std.mem.find(u8, found.?, named.page) == null)
-            try lacks.append(c.a, "a GitHub Release whose notes name not the run its tag names, which bay release did not make");
+        } else for (tag.runs) |page| if (std.mem.find(u8, found.?, page) == null) {
+            try lacks.append(c.a, "a GitHub Release whose notes name not the runs its tag names, which bay release did not make");
+            break;
+        };
     } else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try lacks.append(c.a, try c.a.print("its GitHub Release could not be read: {s}", .{problem.what})),
     }
     return lacks.items;
+}
+
+/// A commit's first twelve characters, as bay names one.
+fn abbreviated(sha: []const u8) []const u8 {
+    return sha[0..@min(12, sha.len)];
 }
 
 /// The GitHub Release of a version's tag: the section the CHANGELOG released it with as its
@@ -1127,10 +1055,9 @@ fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.Semant
     const log = try read(c, "CHANGELOG.md") orelse "";
     const section_notes = changelog.released(log, version) orelse try say.fail(c.io, "CHANGELOG.md has no section for {s}: the GitHub Release takes its notes from it", .{tag});
     const message = (try git(c, &.{ "for-each-ref", "--format=%(contents)", try c.a.print("refs/tags/{s}", .{tag}) })).out;
-    const notes = if (runOf(message)) |named| switch (named.how) {
-        .proved => try c.a.print("{s}\n\nProved by its full run on GitHub: {s}", .{ section_notes, named.page }),
-        .gated => try c.a.print("{s}\n\nGated by the release tier on GitHub: {s}", .{ section_notes, named.page }),
-    } else section_notes;
+    const runs = try runsOf(c.a, message);
+    var notes: []const u8 = section_notes;
+    if (runs.len != 0) notes = try c.a.print("{s}\n\nProved by the runs on GitHub of the head it is cut from: {s}", .{ section_notes, try std.mem.join(c.a, ", ", runs) });
     const assets = try programs(c, tag);
     var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
     defer client.deinit();
@@ -1283,7 +1210,7 @@ fn oneHashEach(c: Context, parsed: manifest.Manifest, before: []const Released) 
 /// version of the release, made by the train or there already.
 /// The context a member's turn runs in: every other member the train has not released (`done`
 /// false) named for bay's children (`workspace.pinned_variable`), so they build at its pins and
-/// not from their trees, as its release and its full run on GitHub build them; a member the train
+/// not from their trees, as its release and its runs on GitHub build them; a member the train
 /// moved is at its version commit, its tree, and is built from the tree. Gantry, developed with
 /// preflight a4c8d3c and gated in the workspace with preflight's tree, had its files made by
 /// preflight 72a0988 and refused, where its run on GitHub reads them with a4c8d3c.
@@ -1784,8 +1711,8 @@ fn gateThere(c: Context, machine: machines.Machine, request: machines.Request, o
 }
 
 /// A release's tag as the push makes it: an annotated tag, its message the version and, where
-/// its full run on GitHub proved it, a `Proved-by:` line naming the run.
-const Tag = struct { name: []const u8, proved_by: ?[]const u8 };
+/// GitHub's runs proved it, a `Proved-by:` line for each (`annotate`).
+const Tag = struct { name: []const u8, runs: ?[proof.tiers.len][]const u8 };
 
 /// The branch and, given one, the tag, onto the remote in one atomic push (the branch already
 /// at the commit, where it landed before its proof), then read back; the tag is made here only
@@ -1821,7 +1748,7 @@ fn push(c: Context, up: Upstream, commit: []const u8, tag: ?Tag) !void {
 }
 
 /// A member whose new commits release nothing (a train's development pins): checked as any
-/// landing is (and gated, where no full run on GitHub would prove the package's releases),
+/// landing is (and gated, where no runs on GitHub prove the package's releases),
 /// then the branch pushed with no tag. False for a dry run, which only says so.
 fn pushUnreleased(c: Context, up: Upstream, head: []const u8, options: Options) !bool {
     if (options.dry_run) {
@@ -1847,6 +1774,7 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
             else => return err,
         };
     } else try say.out(c.io, "{s} under way at HEAD\n", .{plan.tag});
+    if (hosted) |h| try say.out(c.io, "prove it by the ci, release and nightly runs on GitHub ({s}) of {s}'s head, which it must be cut from\n", .{ h.repository, up.onto });
     try say.out(c.io, "configure and build it here (bay fetch, bay check)", .{});
     if (hosted == null) {
         try say.out(c.io, "; gate it here", .{});
@@ -1857,7 +1785,6 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
         return;
     }
     try say.out(c.io, "\nland it on {s} ({s}){s}", .{ up.onto, up.url, if (up.set) ", which becomes the branch's upstream" else "" });
-    if (hosted) |h| try say.out(c.io, "\nrun its full run on GitHub ({s}, the {s} tier: {d} jobs at most at once, {d} on macOS) at that commit, on {s}, and wait for it green", .{ h.repository, h.tier, h.demand.jobs, h.demand.macos, (try candidateRef(c, plan.tag))["refs/heads/".len..] });
     try say.out(c.io, "\npush the tag {s} on it to {s}\n", .{ plan.tag, up.remote });
     if (github.slug(up.url)) |repository| {
         const unset = (try githubToken(c)).len == 0;
@@ -1875,13 +1802,13 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
 /// 1. each member in order, after the members it ships and is developed with, is pinned at
 ///    the version commits of the batch members it depends on (`?ref=v<X>#<commit>`: the pin
 ///    their tags make, which Zig fetches by its commit before the tag exists), and its version
-///    commit made, checked here and landed, or its development pins alone checked and pushed;
-/// 2. the landed heads' full runs on GitHub, at once as the account's runners allow;
-/// 3. each proved head tagged, in order, once the batch members it pins are tagged.
-/// A member that fails stops the members that depend on it. A red run leaves its version commit
-/// landed and untagged, and the members pinning it untagged, for the next run to take up: a
-/// member that depends on it and is not dispatched yet is never dispatched, and every other
-/// member's run is dispatched still.
+///    commit made, proved (its base's runs green, and it that base cut, the pins it moved onto
+///    the batch's version commits moved from the heads those were cut from), checked here,
+///    landed and tagged; or its development pins alone checked and pushed;
+/// 2. the closing pass: a development pin left out of the order moved onto the release made
+///    after it, checked and pushed with no tag.
+/// A member that fails stops the members that depend on it; every other member goes on, as its
+/// release stands alone.
 pub fn train(c: Context, options: Options) !u8 {
     const directories = try workspace.all(c.io, c.a, c.package) orelse try say.fail(c.io, "no {s} here or in any directory above", .{workspace.file_name});
     const cars = try each.train(c.io, c.a, directories);
@@ -1911,50 +1838,22 @@ pub fn train(c: Context, options: Options) !u8 {
     @memset(landed, null);
     const made = try c.a.alloc(bool, cars.len);
     @memset(made, false);
-    const proved = try c.a.alloc(?Proof, cars.len);
-    @memset(proved, null);
-    // Each proved head tagged as its proof comes, once every batch member it pins at a version
-    // commit is tagged (`Tags`); what is left untagged at the end is said here. Each landed
-    // head's run dispatched as it lands, while the next member lands (`Prover`).
-    var tags: Tags = .{ .cars = cars, .landed = landed, .done = done, .proofs = proved };
-    var prover: Prover = .{};
-    defer prover.stop(c);
-    for (cars, done, landed, made, 0..) |car, *outcome, *one, *is_made, index| {
+    // Each member proved before it lands (`land`), then tagged at once: the batch members it
+    // pins at their version commits came before it in the order, and are tagged.
+    for (cars, done, landed, made) |car, *outcome, *one, *is_made| {
         outcome.* = for (car.needs) |need| {
             if (done[need] == .failed or done[need] == .skipped) {
-                try say.note(c.io, "{s}: skipped, since {s} did not land", .{ car.name, cars[need].name });
+                try say.note(c.io, "{s}: skipped, since {s} did not release", .{ car.name, cars[need].name });
                 break .skipped;
             }
         } else try landCar(c, cars, landed, made, car, one);
         // Built from its tree by the members after it once its version commit is made, as they
         // pin it there; any other member builds at their pins.
         is_made.* = outcome.* == .landed;
-        if (outcome.* == .landed) try prover.landed(c, &tags, index);
-        try prover.drain(c, &tags, false);
-    }
-    try prover.end(c, &tags);
-    for (cars, done, landed, proved) |car, *outcome, one, p| {
-        const l = one orelse continue;
-        if (outcome.* != .landed) continue;
-        switch (p.?) { // safe: every landed head has a proof
-            .red => |what| {
-                try say.note(c.io, "{s}: {s}; its version commit {s} stays landed and untagged: fix it there, the fix's line in {s}'s section, and release again", .{ car.name, what, l.commit[0..12], l.tag });
-                outcome.* = .red;
-                continue;
-            },
-            .waits => |red| {
-                try say.note(c.io, "{s}: its full run was not dispatched, as it depends on {s}, whose run is red: release again once {s}'s fix lands", .{ car.name, red, red });
-                outcome.* = .waits;
-                continue;
-            },
-            .gated, .green => {},
-        }
-        // Proved, and still untagged: a batch member it pins at a version commit is not tagged.
-        const waiting = for (car.needs) |need| {
-            if (landed[need] != null and done[need] != .released) break cars[need].name;
-        } else unreachable; // unreachable: `Tags` tags a proved head whose batch pins are tagged
-        try say.note(c.io, "{s}: not tagged, as it pins {s}'s version commit, which is not", .{ car.name, waiting });
-        outcome.* = .waiting;
+        if (outcome.* == .landed) outcome.* = if (tagLanded(one.*.?)) .released else |err| switch (err) { // safe: landed
+            error.Reported => .failed,
+            else => return err,
+        };
     }
     // A development pin that would close a ring is left out of the order (a tool developed
     // with a release of a member that ships it): its member went first, and now pins the
@@ -1969,16 +1868,15 @@ pub fn train(c: Context, options: Options) !u8 {
     }
     try warmMoved(c, cars, done);
     var failed = false;
-    for (cars, done, landed, proved) |car, outcome, one, p| {
+    for (cars, done, landed) |car, outcome, one| {
         switch (outcome) {
             .released => try say.note(c.io, "{s}: released {s}", .{ car.name, one.?.tag }),
-            .waits => try say.note(c.io, "{s}: waits on {s}'s red run", .{ car.name, p.?.waits }),
             else => try say.note(c.io, "{s}: {t}", .{ car.name, outcome }),
         }
         switch (outcome) {
             .released, .pushed, .nothing => {},
-            .landed => unreachable, // unreachable: every landed head is tagged or stands as red, waiting on a red run, or waiting for a tag
-            .failed, .skipped, .red, .waits, .waiting => failed = true,
+            .landed => unreachable, // unreachable: every landed head is tagged, or failed at its tag
+            .failed, .skipped => failed = true,
         }
     }
     // Every member released: the plan's builds are not needed again.
@@ -2026,19 +1924,13 @@ fn policyOf(c: Context, directory: []const u8) !Policy {
 /// How a member's turn in a batch ended.
 const Done = enum {
     released,
-    /// Its version commit landed, waiting on its proof.
+    /// Its version commit proved and landed, its tag next.
     landed,
     /// Its development pins pushed, with no release.
     pushed,
     nothing,
     failed,
     skipped,
-    /// Its full run red: landed, untagged.
-    red,
-    /// Its full run not dispatched, as it depends on a batch member whose run is red.
-    waits,
-    /// Proved, and untagged: a batch member it pins at a version commit is not tagged.
-    waiting,
 };
 
 /// One member's turn in a batch: pinned at the version commits of the batch members it depends
@@ -2081,7 +1973,7 @@ fn landMember(member: Context, cars: []const each.Car, landed: []const ?Landed, 
     _ = try committed(member, before_text, into);
     const now = try manifest.parse(member.a, try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package}));
     try pinsFetchable(member, now, cars, made);
-    return land(member, .{ .push_unreleased = true, .as_planned = true }, batch);
+    return land(member, .{ .push_unreleased = true, .as_planned = true }, batch, cars);
 }
 
 /// Each pin, normal or development, of a batch member whose version commit landed, moved onto
@@ -2510,7 +2402,7 @@ fn trainPlan(c: Context, cars: []const each.Car, jobs: ?usize) !u8 {
     @memset(versions, null);
     // The version each member stands at before the train: its release, when it makes none.
     const currents = try c.a.alloc(std.SemanticVersion, cars.len);
-    // Where a car with no full run on GitHub is gated, as `land` gates it.
+    // Where a car with no runs on GitHub to prove it is gated, as `land` gates it.
     var gated: std.Io.Writer.Allocating = .init(c.a);
     try gated.writer.writeAll("here");
     for (try machines.load(c.io, c.a, c.environ)) |machine| try gated.writer.print(", on {s}", .{machine.name});
@@ -2605,12 +2497,13 @@ fn trainPlan(c: Context, cars: []const each.Car, jobs: ?usize) !u8 {
         const at: Cut = if (under_way) .under_way else .cut;
         try builds.append(c.a, .{ .planned = planned, .after_text = after_text, .log = log, .shipped = if (under_way) renamed else shipped.items, .version = version.*, .at = at, .reaches = reaches[number - 1] });
         if (version.*) |v| {
-            const proved = if (try hostedOf(member, up)) |h|
-                try c.a.print("its full run on GitHub ({s} tier, {d} jobs at most at once, {d} on macOS) proves that head, and its tag goes on it once green", .{ h.tier, h.demand.jobs, h.demand.macos })
+            // Proved before it is built where runs prove it; gated once built where none do.
+            const proved: []const u8, const gated_here: []const u8 = if (try hostedOf(member, up)) |h|
+                .{ try c.a.print("; proved by the ci, release and nightly runs on GitHub ({s}) of {s}'s head, which it is cut from", .{ h.repository, up.onto }), "," }
             else
-                try c.a.print("gated {s} before it lands, and tagged", .{gated.written()});
+                .{ "", try c.a.print(", gated {s} before it lands,", .{gated.written()}) };
             const made_how = if (under_way) try c.a.print("v{f} taken up at HEAD, never cut again", .{v}) else try c.a.print("v{f} written from its section and committed", .{v});
-            try say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; {s}; configured and built here (bay fetch, bay check) and landed on {s}; {s}, after the batch members it pins are tagged\n", .{ made_how, up.onto, proved });
+            try say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; {s}{s}; configured and built here (bay fetch, bay check){s} landed on {s} and tagged\n", .{ made_how, proved, gated_here, up.onto });
         } else if (developed.items.len != 0) {
             try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (try hostedOf(member, up) == null) try c.a.print(", gated {s},", .{gated.written()}) else "", up.onto });
         } else try say.out(c.io, "   then: nothing\n", .{});

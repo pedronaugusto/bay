@@ -207,6 +207,61 @@ test "a release's notes are its section's body, up to the next release; a versio
     try std.testing.expect(released(text, .{ .major = 0, .minor = 1, .patch = 0 }) == null);
 }
 
+/// `text` with what a cut to `version` writes taken out: the `[Unreleased]` section and
+/// `version`'s, each with its heading, and their link references. Two changelogs whose texts
+/// outside the cut are one differ only in what a release's cut moves: the base a version
+/// commit is cut from, and the version commit.
+pub fn outsideCut(a: std.mem.Allocator, text: []const u8, version: std.SemanticVersion) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    const label = try a.print("[{f}]: ", .{version});
+    const sections = [_]?Range{ findUnreleased(text), findReleased(text, version) };
+    var offset: usize = 0;
+    while (offset < text.len) {
+        const end = if (std.mem.findScalarPos(u8, text, offset, '\n')) |nl| nl + 1 else text.len;
+        const within = for (sections) |maybe| {
+            const range = maybe orelse continue;
+            if (offset >= range.heading and offset < range.end) break true;
+        } else false;
+        const line = text[offset..end];
+        if (!within and !std.mem.startsWith(u8, line, "[Unreleased]: ") and !std.mem.startsWith(u8, line, label)) try out.appendSlice(a, line);
+        offset = end;
+    }
+    return out.items;
+}
+
+test "the text outside a cut is the changelog less its Unreleased section, the version's and their links: the same before the cut and after" {
+    const a = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const before =
+        \\# Changelog
+        \\
+        \\## [Unreleased]
+        \\
+        \\### Added
+        \\
+        \\- A step.
+        \\
+        \\## [0.2.0] - 2026-10-01
+        \\
+        \\- A bug.
+        \\
+        \\[Unreleased]: https://example.com/compare/v0.2.0...HEAD
+        \\[0.2.0]: https://example.com/releases/tag/v0.2.0
+        \\
+    ;
+    const version: std.SemanticVersion = .{ .major = 0, .minor = 3, .patch = 0 };
+    var problem: Problem = undefined;
+    const after = try cut(arena.allocator(), before, version, "2026-12-03", &problem);
+    const outside = try outsideCut(arena.allocator(), before, version);
+    try std.testing.expectEqualStrings(outside, try outsideCut(arena.allocator(), after, version));
+    try std.testing.expect(std.mem.find(u8, outside, "## [0.2.0] - 2026-10-01\n\n- A bug.\n") != null);
+    try std.testing.expect(std.mem.find(u8, outside, "[0.2.0]: https://example.com/releases/tag/v0.2.0") != null);
+    // An older release's entry changed in the same commit is outside the cut, and seen.
+    const edited = try std.mem.replaceOwned(u8, arena.allocator(), after, "- A bug.", "- Another bug.");
+    try std.testing.expect(!std.mem.eql(u8, outside, try outsideCut(arena.allocator(), edited, version)));
+}
+
 fn lineOf(text: []const u8, offset: usize) usize {
     return std.mem.countScalar(u8, text[0..offset], '\n') + 1;
 }

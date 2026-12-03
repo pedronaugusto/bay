@@ -118,34 +118,36 @@ else reads them, and `bay audit releases` checks that it was so.
   or the maintenance branch of the line the version is on (`line/0.8`, `line/2`: made from the line's last tag, it
   takes that line's patches only, and its release is tagged there and is not GitHub's latest), a push URL that is not SSH, a version already tagged, or a pin at no release. Write
   `## [X.Y.Z] - date` and `.version`, commit `Release vX.Y.Z`: the version commit.
-- **The proof: the full run of the head the tag names.** A package on github.com whose `ci.yml` (preflight's)
-  dispatches a full tier (`full`, `release` before preflight 0.20.0, read from the generated workflow, never assumed)
-  is proved there. Its version commit is configured and built here (`bay fetch`, then its `check` step, or its install
-  step where neither build has one) and lands on the default branch as any change does: nothing on the Mac runs a full
-  suite. The commit is pushed to `refs/heads/release/vX.Y.Z` as well, so a push to main meanwhile cannot move what is
-  proved, and the tier is dispatched there through GitHub's API with the person's own login (`GITHUB_TOKEN`, else
-  `gh auth token`; bay stores none) and waited on, each job said as it ends (`BAY_POLL_SECONDS` between looks, 30 by
-  default). The run found is recorded in bay's data directory under its commit, so a stopped wait takes the same run
-  up again. A batch's runs are paced to the account's runners (GitHub Free: 20 jobs at once, 5 on macOS, of which the batch takes 14, 3 on macOS, leaving the rest to landings; a job queued
-  past its runner's wait is cancelled unrun): a run is dispatched only while the jobs its plan holds, read from the
-  matrices `ci.yml` carries, fit beside the jobs the runs going still have queued or in progress, read from GitHub
-  at each look (a run not yet shown, or with no job listed, holds its plan); one whose plan alone is larger starts
-  when the batch holds no runner; and a job of the batch's own runs queued at two looks in a row holds back every
-  dispatch until it starts, as the account's runners are shared with what the batch does not see. One batch at a time on the machine: the
-  `release_queue` lock, waited on. A login is asked for before anything is made.
-- **The tag goes on the proved head.** Green: an annotated tag on that very commit, its message the version and a
-  `Proved-by:` line with the run's page, pushed atomically with the branch (already there) and read back with
-  `git ls-remote`, and only then the local tag; the candidate is deleted. A GitHub Release follows, its notes the
-  CHANGELOG section and the run, and for programs, binaries and `SHA256SUMS`. Red: the failing jobs named, the
-  candidate deleted, the version commit left on main untagged. A package with no full tier on GitHub is gated here
+- **The proof: the green runs of the head the release is cut from.** A package on github.com whose `ci.yml`
+  (preflight's) dispatches the `release` and `nightly` tiers (read from the generated workflow, never assumed; one with
+  `release` and no `nightly` is refused, to be generated again) is proved by the runs of its base: the remote's
+  default-branch head the release starts on, whose `ci` run (its landing's), `release` run and `nightly` run must each
+  have ended green. Each tier's runs at that commit are found by the artifact preflight's `proof` job uploads once
+  the tier's gate is green (`preflight-<tier>-<commit>`, kept 90 days), then read for how they ended, through
+  GitHub's API with the person's own login (`GITHUB_TOKEN`, else `gh auth token`; bay stores none), before anything is
+  made: a tier with no green run, or one still going, is named with the `gh workflow run` that dispatches it, and the
+  release refused. No run is made for a release, as Go's and Rust's releases tag a commit their CI ran green; nothing
+  on the Mac runs a full suite.
+- **The version commit is its base cut** (`proof.notCut`): every file the same but the manifest's `.version`, the
+  CHANGELOG's `[Unreleased]` section and the version's (the text outside them byte for byte the base's), and any pin
+  that moves, moved from a commit onto that commit cut, read the same way in that workspace member's own clone, every
+  file naming the pin's URL, hash or commit naming the new ones (a nested manifest; the CI caller that names the
+  preflight it pins). A file added, deleted or with its mode changed is refused. So a change not landed is refused
+  (the branch put back): it lands first, as every change does, and its head's runs prove the release. Then the
+  version commit is configured and built here (`bay fetch`, then its `check` step, or its install step where neither
+  build has one).
+- **The tag goes on the version commit.** An annotated tag, its message the version and a `Proved-by:` line for each
+  of the three runs, pushed atomically with the branch and read back with `git ls-remote`, and only then the local
+  tag. A GitHub Release follows, its notes the CHANGELOG section and the runs, and for programs, binaries and
+  `SHA256SUMS`. A package with no such tiers on GitHub is gated here
   instead, through its own `gate` step (the preflight its manifest pins: run, never linked, which would make bay judge
   every package with its own preflight and close a ring), here and on each machine in `machines.zon` (a name, the
   command that runs bay there, a directory), sent as a git bundle, all at once, each line of output named; then landed
   and tagged.
 - **Git is the record of an interrupted release.** A version commit that fails its build or gate resets the branch. A
   version the CHANGELOG releases and no tag names is a release under way, its version commit landed or not: the next
-  run takes it up at HEAD, landing what is not landed, proving that head and tagging it, never cutting the version
-  again; a fix lands on it with its line in the version's own section, and an entry under `[Unreleased]` meanwhile is
+  run takes it up at HEAD, proving that head and tagging it, never cutting the version again; a fix lands on it,
+  its runs green there, with its line in the version's own section, and an entry under `[Unreleased]` meanwhile is
   refused. A release found on the remote is confirmed and tagged here. A commit checked green whose landing failed is
   recorded in bay's data directory and landed next time without a second check: only the same user can write the
   record, and that user can push with git anyway.
@@ -156,18 +158,21 @@ else reads them, and `bay audit releases` checks that it was so.
   their tags will pin them (`?ref=vX.Y.Z#<commit>`: Zig fetches the commit and never reads the ref, so the pin
   fetches before the tag exists and is byte for byte the tag's pin after), tidied to the releases there are (one
   `### Changed` line, "Pins x 1.2.0 and y 0.3.1.", for the versions that moved), and its version commit landed; a
-  member whose only change is development pins is checked and pushed untagged. Each landed head's run is dispatched
-  as soon as it lands, while the next member lands, and each head is tagged as soon as its run is green and the batch members it pins are tagged, while the other runs go on, so its tag's pins name tags
-  at exactly those commits. A failed member stops its dependents only; a red run leaves its dependents untagged until
-  its fix, and a dependent not yet dispatched is never dispatched, named waiting on that red run; every other
-  member's run goes on.
+  member whose only change is development pins is checked and pushed untagged. Each member is proved before it is
+  made, as one release is, and tagged at once, so the tags the members after it pin exist at exactly those commits.
+  A failed member stops its dependents only; every other member goes on. Once the train is done, each member it
+  moved on its default branch has its ci run dispatched there (preflight saves caches only from the default branch),
+  paced to the account's runners (GitHub Free: 20 jobs at once, 5 on macOS, of which the batch takes 14, 3 on macOS,
+  leaving the rest to landings): a run goes only while the jobs its plan holds, read from the matrices `ci.yml`
+  carries, fit beside the jobs the runs going still have queued or in progress; one train at a time on the machine
+  takes the `release_queue` lock.
 - **One package onto one release**, `bay pin <dependency> <version>`: pinned at the tag and tidied, the re-pin named
   and committed as the train does, then released when the section held entries before it; a re-pin alone is checked
   and pushed untagged, its entry waiting for the next release. The refusals of a release come first.
 - **The audit**, `bay audit releases`: every `v*` tag of the package's repository on GitHub, from the first release
-  proved there on, must be an annotated tag whose `Proved-by` run (or, for releases made before the proof, its
-  `Gated-by` release tier run) is green on that very commit and its candidate ref, with a GitHub Release whose notes
-  name the run. Each tag that falls short is named with what it lacks, and the run fails; the tags before that first
+  proved there on, must be an annotated tag whose `Proved-by` lines name the ci, release and nightly runs of one
+  commit, the tagged one or in its history, each green and holding its tier's proof, with a GitHub Release whose
+  notes name the runs. Each tag that falls short is named with what it lacks, and the run fails; the tags before that first
   release are named once, as history.
 - `--dry-run` prints the version, the section and the plan, and writes nothing.
 

@@ -220,7 +220,7 @@ fn request(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
 pub const Run = struct {
     id: u64,
     head_sha: []const u8,
-    /// The branch it ran on: a release's candidate, `release/vX.Y.Z`. Nullable.
+    /// The branch it ran on. Nullable.
     head_branch: ?[]const u8 = null,
     /// `queued`, `in_progress`, `completed` (and GitHub's waiting states). Nullable.
     status: ?[]const u8 = null,
@@ -236,20 +236,13 @@ pub const Run = struct {
     }
 };
 
-/// One job of a run. GitHub's schema (`job`) allows `conclusion` and `runner_id` to be null:
-/// a job not yet ended has no conclusion, and a skipped or queued one no runner (`null`), as a
-/// job cancelled before any runner took it has none (`0`).
+/// One job of a run, as the runs a batch dispatches are paced by it: its name, where it stands,
+/// and the runner it asks for. Every field bay does not read is left unread.
 pub const Job = struct {
     name: []const u8,
     status: []const u8,
-    conclusion: ?[]const u8 = null,
-    /// The runner that took the job; null or zero for one no runner took.
-    runner_id: ?u64 = null,
-    steps: []const Step = &.{},
     /// The labels its `runs-on` asks a runner for (`macos-latest`, `ubuntu-24.04`, …).
     labels: []const []const u8 = &.{},
-
-    pub const Step = struct { name: []const u8 = "" };
 
     /// Holding a runner, or waiting for one: queued, waiting or in progress, not completed.
     pub fn active(job: Job) bool {
@@ -261,57 +254,7 @@ pub const Job = struct {
         for (job.labels) |label| if (std.mem.startsWith(u8, label, "macos")) return true;
         return false;
     }
-
-    /// Passed: ended green, or skipped.
-    pub fn passed(job: Job) bool {
-        const conclusion = job.conclusion orelse return false;
-        return std.mem.eql(u8, conclusion, "success") or std.mem.eql(u8, conclusion, "skipped");
-    }
-
-    /// Cancelled before any runner took it: GitHub found none (its annotation, "The job was not
-    /// acquired by Runner of type hosted even after multiple attempts"), so the job never ran.
-    pub fn unacquired(job: Job) bool {
-        const conclusion = job.conclusion orelse return false;
-        return std.mem.eql(u8, conclusion, "cancelled") and (job.runner_id orelse 0) == 0 and job.steps.len == 0;
-    }
-
-    /// preflight's `runners` job, which fails a run where a job had no runner ("Every job had a
-    /// runner"): red only for what `unacquired` names.
-    pub fn runnersCheck(job: Job) bool {
-        return std.mem.eql(u8, job.name, "runners") or std.mem.endsWith(u8, job.name, "/ runners");
-    }
 };
-
-/// Where a run stands for a release's hosted gate.
-pub const Verdict = enum {
-    /// Not completed yet: looked at again.
-    waiting,
-    green,
-    /// Failed only because GitHub gave jobs no runner (and preflight's `runners` job said so):
-    /// nothing failed that ran, so those jobs are run again.
-    unacquired,
-    /// Anything else completed: failed, cancelled by a person, timed out.
-    red,
-};
-
-/// The verdict on run `ran`, its jobs `job_list`. A run a person cancelled ends "cancelled", never
-/// "failure", so it is red, never run again.
-pub fn verdict(ran: Run, job_list: []const Job) Verdict {
-    if (!ran.completed()) return .waiting;
-    const conclusion = ran.conclusion orelse return .red;
-    if (std.mem.eql(u8, conclusion, "success")) return .green;
-    if (!std.mem.eql(u8, conclusion, "failure")) return .red;
-    var any = false;
-    for (job_list) |job| {
-        if (job.passed()) continue;
-        if (job.unacquired()) {
-            any = true;
-        } else if (job.runnersCheck() and job.conclusion != null and std.mem.eql(u8, job.conclusion.?, "failure")) {
-            continue;
-        } else return .red;
-    }
-    return if (any) .unacquired else .red;
-}
 
 /// A run as GitHub's `GET /repos/{owner}/{repo}/actions/runs/{id}` answers it.
 pub fn readRun(a: std.mem.Allocator, body: []const u8) !Run {
@@ -440,6 +383,47 @@ pub fn newestRun(api: Api, repository: []const u8, branch: []const u8, head_sha:
     return newest;
 }
 
+/// An artifact a run uploaded, as bay reads it: its name, whether GitHub has let it expire, and
+/// the run that made it, with the commit that run ran on.
+pub const Artifact = struct {
+    name: []const u8,
+    expired: bool = false,
+    workflow_run: ?struct { id: u64, head_sha: []const u8 = "" } = null,
+};
+
+/// The artifacts as `GET /repos/{owner}/{repo}/actions/artifacts` and
+/// `GET /repos/{owner}/{repo}/actions/runs/{id}/artifacts` answer them.
+pub fn readArtifacts(a: std.mem.Allocator, body: []const u8) ![]const Artifact {
+    const Listing = struct { artifacts: []const Artifact = &.{} };
+    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true })).artifacts;
+}
+
+/// The artifacts of `repository` named `name` that GitHub still keeps, up to a hundred: the
+/// runs that uploaded each are what a release proof reads.
+pub fn artifactsNamed(api: Api, repository: []const u8, name: []const u8, problem: *Problem) Error![]const Artifact {
+    const url = try api.a.print("{s}/repos/{s}/actions/artifacts?name={s}&per_page=100", .{ api.base, repository, name });
+    return artifactsAt(api, url, problem);
+}
+
+/// The artifacts run `id` uploaded that GitHub still keeps, up to a hundred.
+pub fn runArtifacts(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const Artifact {
+    const url = try api.a.print("{s}/repos/{s}/actions/runs/{d}/artifacts?per_page=100", .{ api.base, repository, id });
+    return artifactsAt(api, url, problem);
+}
+
+fn artifactsAt(api: Api, url: []const u8, problem: *Problem) Error![]const Artifact {
+    const a = api.a;
+    const answer = try request(api, .GET, url, null, "application/json", problem);
+    if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
+    const listed = readArtifacts(a, answer.body) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return fail(a, problem, "{s} answered artifacts bay cannot read ({t})", .{ url, err }),
+    };
+    var kept: std.ArrayList(Artifact) = .empty;
+    for (listed) |one| if (!one.expired) try kept.append(a, one);
+    return kept.items;
+}
+
 /// The run `id` as it stands.
 pub fn run(api: Api, repository: []const u8, id: u64, problem: *Problem) Error!Run {
     const a = api.a;
@@ -462,15 +446,6 @@ pub fn jobs(api: Api, repository: []const u8, id: u64, problem: *Problem) Error!
         error.OutOfMemory => return error.OutOfMemory,
         else => return fail(a, problem, "{s} answered jobs bay cannot read ({t})", .{ url, err }),
     };
-}
-
-/// Runs again the jobs of run `id` that did not pass, and the jobs that need them; those that
-/// passed keep their result. GitHub makes a new attempt of the same run.
-pub fn rerunFailed(api: Api, repository: []const u8, id: u64, problem: *Problem) Error!void {
-    const a = api.a;
-    const url = try a.print("{s}/repos/{s}/actions/runs/{d}/rerun-failed-jobs", .{ api.base, repository, id });
-    const answer = try request(api, .POST, url, "", "application/json", problem);
-    if (answer.status != .created) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
 }
 
 /// The notes of the GitHub Release published at `tag`, or null where there is none.

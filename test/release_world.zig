@@ -267,17 +267,6 @@ pub fn refusePushes(w: *World, hook: []const u8) !void {
     try file.setPermissions(w.f.io, .executable_file);
 }
 
-/// Each push to the remote whose pre-receive hook is `hook` waits until the file `mark` is
-/// there (a minute at most), so a test orders the push after what writes it.
-pub fn holdPushes(w: *World, hook: []const u8, mark: []const u8) !void {
-    const forward = try std.mem.replaceOwned(u8, w.f.a, mark, "\\", "/");
-    try w.f.write(".", hook, try w.f.a.print("#!/bin/sh\nlooks=0\nwhile [ ! -f '{s}' ] && [ $looks -lt 600 ]; do sleep 0.1; looks=$((looks + 1)); done\nexit 0\n", .{forward}));
-    // Opened for writing: Windows changes a file's attributes only through a handle that may write them.
-    const file = try w.f.tmp.dir.openFile(w.f.io, hook, .{ .mode = .read_write });
-    defer file.close(w.f.io);
-    try file.setPermissions(w.f.io, .executable_file);
-}
-
 /// GitHub's API as a test scripts it: a server on the loopback that answers each request in
 /// turn (`replies`), or by what it asks (`routes`), one connection per request, and keeps what
 /// each asked. `stop` ends `serve`.
@@ -298,8 +287,7 @@ pub const FakeGitHub = struct {
     head_from: []const u8 = "",
 
     /// `head`, where set, is the ref file read for `{head}` in this reply in place of `head_from`.
-    /// `mark`, where set, is a file written once the reply is sent.
-    pub const Reply = struct { status: std.http.Status, body: []const u8, head: []const u8 = "", mark: []const u8 = "" };
+    pub const Reply = struct { status: std.http.Status, body: []const u8, head: []const u8 = "" };
     pub const Route = struct { target: []const u8, replies: []const Reply };
     const Seen = struct { method: std.http.Method, target: []const u8, authorization: []const u8, body: []const u8 };
 
@@ -366,7 +354,6 @@ pub const FakeGitHub = struct {
             break :sent try std.mem.replaceOwned(u8, a, reply.body, "{head}", commit);
         } else reply.body;
         try asked.respond(sent, .{ .status = reply.status, .keep_alive = false });
-        if (reply.mark.len != 0) try Io.Dir.cwd().writeFile(io, .{ .sub_path = reply.mark, .data = "" });
     }
 
     /// `bay release` in `dir` with this API and `token`, the replies answered in turn.
@@ -404,17 +391,41 @@ pub const FakeGitHub = struct {
     }
 };
 
-/// What a release asks before it dispatches a run with macOS jobs, answered for an account
-/// whose one repository, `o/h`, has runs and none going: the owner's repositories, whether `o/h`
-/// has runs, then its runs in progress and queued. Followed by `replies`.
-pub fn quietAccount(a: std.mem.Allocator, replies: []const FakeGitHub.Reply) ![]const FakeGitHub.Reply {
-    const reading = [_]FakeGitHub.Reply{
-        .{ .status = .ok, .body = "[{\"full_name\":\"o/h\"}]" },
-        .{ .status = .ok, .body = "{\"total_count\":1,\"workflow_runs\":[]}" },
-        .{ .status = .ok, .body = "{\"total_count\":0,\"workflow_runs\":[]}" },
-        .{ .status = .ok, .body = "{\"total_count\":0,\"workflow_runs\":[]}" },
-    };
-    return std.mem.concat(a, FakeGitHub.Reply, &.{ &reading, replies });
+/// How a tier's runs stand at the base in `baseRuns`: a run ended so (`success`, `failure`, …),
+/// one still going, or none whose gate was green.
+pub const Ran = union(enum) { ended: []const u8, going, none };
+
+/// The routes a release's read of its base's runs takes, in `repository`: each tier's proof
+/// artifact (`preflight-<tier>-<commit>`), made by run `first`, `first + 1` and `first + 2` in
+/// turn, at the commit `head` (a ref file of the remote) names, each run as `ran` says; then
+/// `rest`.
+pub fn baseRuns(a: std.mem.Allocator, repository: []const u8, first: u64, ran: [3]Ran, head: []const u8, rest: []const FakeGitHub.Route) ![]const FakeGitHub.Route {
+    var routes: std.ArrayList(FakeGitHub.Route) = .empty;
+    for ([_][]const u8{ "ci", "release", "nightly" }, ran, 0..) |tier, how, n| {
+        const id = first + n;
+        const artifact: FakeGitHub.Reply = switch (how) {
+            .none => .{ .status = .ok, .body = "{\"total_count\":0,\"artifacts\":[]}" },
+            else => .{ .status = .ok, .head = head, .body = try a.print("{{\"total_count\":1,\"artifacts\":[{{\"name\":\"preflight-{s}-{{head}}\",\"expired\":false,\"workflow_run\":{{\"id\":{d},\"head_sha\":\"{{head}}\"}}}}]}}", .{ tier, id }) },
+        };
+        try routes.append(a, .{ .target = try a.print("/repos/{s}/actions/artifacts?name=preflight-{s}-", .{ repository, tier }), .replies = try a.dupe(FakeGitHub.Reply, &.{artifact}) });
+        const status, const conclusion = switch (how) {
+            .ended => |c| .{ "completed", try a.print("\"{s}\"", .{c}) },
+            .going, .none => .{ "in_progress", "null" },
+        };
+        const run: FakeGitHub.Reply = .{ .status = .ok, .head = head, .body = try a.print("{{\"id\":{d},\"head_sha\":\"{{head}}\",\"status\":\"{s}\",\"conclusion\":{s},\"html_url\":\"https://github.com/{s}/actions/runs/{d}\"}}", .{ id, status, conclusion, repository, id }) };
+        try routes.append(a, .{ .target = try a.print("/repos/{s}/actions/runs/{d}", .{ repository, id }), .replies = try a.dupe(FakeGitHub.Reply, &.{run}) });
+    }
+    try routes.appendSlice(a, rest);
+    return routes.items;
+}
+
+/// The routes publishing a release's GitHub Release in `repository` takes: no release at its tag
+/// yet, then the one made, at `page`.
+pub fn published(a: std.mem.Allocator, repository: []const u8, page: []const u8) ![]const FakeGitHub.Route {
+    return a.dupe(FakeGitHub.Route, &.{
+        .{ .target = try a.print("/repos/{s}/releases/tags/", .{repository}), .replies = &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }} },
+        .{ .target = try a.print("/repos/{s}/releases", .{repository}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .created, .body = try a.print("{{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"{s}\"}}", .{page}) }}) },
+    });
 }
 
 /// The package's build with a `dist` step: its program, `p-program`, the release's file.
@@ -430,7 +441,7 @@ pub const hosted_workflow =
     \\    inputs:
     \\      tier:
     \\        type: choice
-    \\        options: [ci, release, fuzz]
+    \\        options: [ci, release, nightly, fuzz]
     \\jobs:
     \\  gate:
     \\    with:
@@ -439,12 +450,48 @@ pub const hosted_workflow =
     \\
 ;
 
+/// A package on GitHub's build: `gate_build`, its `generate` step writing only the lines of the
+/// manifest that pin (`pins_program`), as preflight's makes a caller that names only the commit
+/// of the preflight a package pins: nothing of it follows from the package's version.
+pub const hosted_build = gate_build[0 .. std.mem.find(u8, gate_build, "    const generated = ").?] ++
+    \\    const pins = b.addExecutable(.{ .name = "pins", .root_module = b.createModule(.{ .root_source_file = b.path("pins.zig"), .target = b.graph.host }) });
+    \\    const write_pins = b.addRunArtifact(pins);
+    \\    write_pins.setCwd(b.path("."));
+    \\    write_pins.has_side_effects = true;
+    \\    b.step("generate", "Make what follows from the pins").dependOn(&write_pins.step);
+    \\}
+    \\
+;
+
+/// `hosted_build`'s generator: the manifest's `.url` and `.hash` lines into `pins.txt`.
+pub const pins_program =
+    \\const std = @import("std");
+    \\pub fn main(init: std.process.Init) !void {
+    \\    const io = init.io;
+    \\    const a = init.arena.allocator();
+    \\    const zon = try std.Io.Dir.cwd().readFileAlloc(io, "build.zig.zon", a, .limited(1 << 20));
+    \\    var out: std.ArrayList(u8) = .empty;
+    \\    var lines = std.mem.splitScalar(u8, zon, '\n');
+    \\    while (lines.next()) |line| if (std.mem.find(u8, line, ".url") != null or std.mem.find(u8, line, ".hash") != null) {
+    \\        try out.appendSlice(a, line);
+    \\        try out.append(a, '\n');
+    \\    };
+    \\    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = "pins.txt", .data = out.items });
+    \\}
+    \\
+;
+
 /// `dir` on a remote named as GitHub names it (`git@github.com:o/<dir>.git`), which the ssh
-/// stand-in reaches under its home, with `hosted_workflow` committed: the bare repository.
+// stand-in reaches under its home, with `hosted_workflow` committed and `hosted_build` its build:
+/// the bare repository.
 pub fn onGitHub(w: *World, dir: []const u8) ![]const u8 {
     const a = w.f.a;
     try w.f.tmp.dir.createDirPath(w.f.io, try a.print("{s}/.github/workflows", .{dir}));
     try w.f.write(dir, ".github/workflows/ci.yml", hosted_workflow);
+    try w.f.write(dir, "build.zig", hosted_build);
+    try w.f.write(dir, "pins.zig", pins_program);
+    // What its generate step makes of its pins, which name none yet.
+    try w.f.write(dir, "pins.txt", "");
     try w.git(dir, &.{ "add", "." });
     try w.git(dir, &.{ "commit", "--quiet", "-m", "A workflow" });
     const home = try w.path("ssh-home");

@@ -2,8 +2,8 @@
 //! pinned at the release before it; a development pin the member's origin does not hold
 //! refused; each member built on the pins the train moved it to, before anything moves and
 //! only again when its inputs changed; a member's maintenance line released from its
-//! line's branch; and the version commits landed and proved on GitHub as they land, each
-//! tagged as its run is green, and none dispatched once a member it depends on is red.
+//! line's branch; and each member released on the green runs of the head it is cut from,
+//! a pin it moves moved onto a commit cut from the one it pinned.
 const std = @import("std");
 const fixture = @import("fixture.zig");
 const refused = fixture.refused;
@@ -15,7 +15,6 @@ const today = release_world.today;
 const familyPolicy = release_world.familyPolicy;
 const FakeGitHub = release_world.FakeGitHub;
 const onGitHub = release_world.onGitHub;
-const holdPushes = release_world.holdPushes;
 
 test "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -114,7 +113,7 @@ test "a workspace's train releases its members in order, each pinned at the rele
         "3. c 0.1.0 -> 0.1.1 (fix): pins b 0.1.1\n",
         "then a develops with c 0.1.1, checked here and pushed with no tag\n",
         // Each car's steps, after its tidy run as a dry run.
-        "   then: pinned at the version commits of the batch members it depends on; v0.1.1 written from its section and committed; configured and built here (bay fetch, bay check) and landed on origin/main; gated here before it lands, and tagged, after the batch members it pins are tagged\n",
+        "   then: pinned at the version commits of the batch members it depends on; v0.1.1 written from its section and committed; configured and built here (bay fetch, bay check), gated here before it lands, landed on origin/main and tagged\n",
     }) |line| if (!contains(plan.stdout, line)) {
         std.debug.print("expected the line:\n{s}in the plan:\n{s}\n", .{ line, plan.stdout });
         return error.TestUnexpectedResult;
@@ -420,29 +419,24 @@ test "a train run again from another shell, its TERM another, builds no release 
     }
 }
 
-/// What GitHub answers of `repository`'s full run `id` on the candidate ref whose file is
-/// `head`: its dispatch, its run listed and ended `end` ("success" or "failure"), its jobs (the
-/// last look at it, which writes `mark` where given), and its GitHub Release, made.
-fn runRoutes(a: std.mem.Allocator, repository: []const u8, id: u64, end: []const u8, head: []const u8, mark: []const u8) ![]const FakeGitHub.Route {
+/// The routes a train's member `repository` takes on GitHub: its base's runs read (`ran`, made
+/// by runs `first` on at the commit `base` names, a ref file of its remote), its GitHub Release
+/// published, and its caches warmed once the train is done: the account's other runs read, its
+/// ci run dispatched on main and found there.
+fn trainRoutes(a: std.mem.Allocator, repository: []const u8, first: u64, ran: [3]release_world.Ran, base: []const u8) ![]const FakeGitHub.Route {
     const at = try a.print("/repos/o/{s}", .{repository});
-    const page = try a.print("https://github.com/o/{s}/actions/runs/{d}", .{ repository, id });
-    const listed = try a.print("{{\"workflow_runs\":[{{\"id\":{d},\"head_sha\":\"{{head}}\",\"status\":\"queued\",\"created_at\":\"2999-01-01T00:00:00Z\",\"html_url\":\"{s}\"}}]}}", .{ id, page });
-    const ended = try a.print("{{\"id\":{d},\"head_sha\":\"{{head}}\",\"status\":\"completed\",\"conclusion\":\"{s}\",\"html_url\":\"{s}\"}}", .{ id, end, page });
-    const jobs = try a.print("{{\"jobs\":[{{\"name\":\"linux\",\"status\":\"completed\",\"conclusion\":\"{s}\"}}]}}", .{end});
-    const made = try a.print("{{\"id\":{d},\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/{s}/releases/tag/v0.1.1\"}}", .{ id, repository });
+    const listed = try a.print("{{\"workflow_runs\":[{{\"id\":{d},\"head_sha\":\"{{head}}\",\"status\":\"queued\",\"created_at\":\"2999-01-01T00:00:00Z\",\"html_url\":\"https://github.com/o/{s}/actions/runs/{d}\"}}]}}", .{ first + 10, repository, first + 10 });
+    const main = try std.fs.path.join(a, &.{ std.fs.path.dirname(std.fs.path.dirname(std.fs.path.dirname(base).?).?).?, "refs", "heads", "main" });
     const Reply = FakeGitHub.Reply;
-    return a.dupe(FakeGitHub.Route, &.{
+    const warming = try a.dupe(FakeGitHub.Route, &.{
         // The account's other runs, read before a run with macOS jobs goes: no repository of its
         // own holds any.
         .{ .target = "/user/repos", .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = "[]" }}) },
         .{ .target = "/users/o/repos", .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = "[]" }}) },
         .{ .target = try a.print("{s}/actions/workflows/ci.yml/dispatches", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .no_content, .body = "" }}) },
-        .{ .target = try a.print("{s}/actions/runs?", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = listed, .head = head }}) },
-        .{ .target = try a.print("{s}/actions/runs/{d}/jobs", .{ at, id }), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = jobs, .mark = mark }}) },
-        .{ .target = try a.print("{s}/actions/runs/{d}", .{ at, id }), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = ended, .head = head }}) },
-        .{ .target = try a.print("{s}/releases/tags/", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }}) },
-        .{ .target = try a.print("{s}/releases", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .created, .body = made }}) },
+        .{ .target = try a.print("{s}/actions/runs?", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = listed, .head = main }}) },
     });
+    return release_world.baseRuns(a, try a.print("o/{s}", .{repository}), first, ran, base, try std.mem.concat(a, FakeGitHub.Route, &.{ warming, try release_world.published(a, try a.print("o/{s}", .{repository}), try a.print("https://github.com/o/{s}/releases/tag/v0.1.1", .{repository})) }));
 }
 
 /// Whether `fake` was asked to dispatch `repository`'s ci run on main, as a train warms the
@@ -453,56 +447,51 @@ fn warmed(fake: *const FakeGitHub, a: std.mem.Allocator, repository: []const u8)
     return false;
 }
 
-/// Where in what `fake` was asked the first request whose target starts with `target` is.
-fn askedAt(fake: *const FakeGitHub, target: []const u8) ?usize {
-    for (fake.seen.items, 0..) |seen, index| if (std.mem.startsWith(u8, seen.target, target)) return index;
-    return null;
-}
+const green: [3]release_world.Ran = .{ .{ .ended = "success" }, .{ .ended = "success" }, .{ .ended = "success" } };
 
-test "a train dispatches a member's run as it lands after a red run, where it does not depend on the red member, and tags it once green" {
+test "a train releases each member on the green runs of the head it is cut from; one whose runs are not green is refused with nothing of it made, and a member not depending on it is released still" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var w: World = try .init(a);
     defer w.deinit();
-    // core and b, both on GitHub and the family's, neither pinning the other.
+    // core and b, both on GitHub and the family's, neither pinning the other, each change landed.
     for ([_][]const u8{ "core", "b" }) |dir| {
         try w.package(dir, "0.1.0", "");
         _ = try onGitHub(&w, dir);
         try familyPolicy(&w, dir, "family");
         try w.change(dir, "### Fixed\n\n- A fix.\n");
+        try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
     }
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
-    // b lands once core's run is red: its pushes wait for core's last look.
-    const red_seen = try w.path("core-red");
-    try holdPushes(&w, "ssh-home/o/b.git/hooks/pre-receive", red_seen);
     const home = try w.path("ssh-home");
-    const core_head = try std.fs.path.join(a, &.{ home, "o", "core.git", "refs", "heads", "release", "v0.1.1" });
-    const b_head = try std.fs.path.join(a, &.{ home, "o", "b.git", "refs", "heads", "release", "v0.1.1" });
+    const core_base = try w.head("core");
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     const run = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
-        try runRoutes(a, "core", 11, "failure", core_head, red_seen),
-        try runRoutes(a, "b", 12, "success", b_head, ""),
+        try trainRoutes(a, "core", 11, .{ .{ .ended = "success" }, .{ .ended = "failure" }, .{ .ended = "success" } }, try std.fs.path.join(a, &.{ home, "o", "core.git", "refs", "heads", "main" })),
+        try trainRoutes(a, "b", 21, green, try std.fs.path.join(a, &.{ home, "o", "b.git", "refs", "heads", "main" })),
     }));
     try std.testing.expect(refused(run));
-    for (fake.seen.items) |seen| try std.testing.expect(!std.mem.startsWith(u8, seen.target, "/repos/o/core/releases"));
-    // b's run dispatched after core's red, and b tagged on its green run.
-    try std.testing.expect(askedAt(&fake, "/repos/o/core/actions/runs/11/jobs").? < askedAt(&fake, "/repos/o/b/actions/workflows/ci.yml/dispatches").?);
-    try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
-    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/12", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
+    // core: refused before its version commit was made, its main and tags as they were.
+    try std.testing.expectEqualStrings(core_base, try w.head("core"));
+    try std.testing.expectEqualStrings(core_base, try w.remoteAt("core", "refs/heads/main"));
     try std.testing.expectEqualStrings("", try w.remoteAt("core", "refs/tags/v0.1.1"));
-    try std.testing.expectEqualStrings(try w.head("core"), try w.remoteAt("core", "refs/heads/main"));
-    for ([_][]const u8{ "core", "b" }) |dir| try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/heads/release/v0.1.1"));
-    try std.testing.expect(contains(run.stderr, "core: red"));
+    try std.testing.expect(contains(run.stderr, "its release run https://github.com/o/core/actions/runs/12 ended failure"));
+    try std.testing.expect(contains(run.stderr, "core: failed"));
+    // b: released on its base's runs, its tag naming them.
+    try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
+    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/21\nProved-by: https://github.com/o/b/actions/runs/22\nProved-by: https://github.com/o/b/actions/runs/23", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
     try std.testing.expect(contains(run.stderr, "b: released v0.1.1"));
-    // b, released, has its caches on main warmed by a ci run there; core, red, none.
+    // No run is dispatched for a release: b, released, has its caches on main warmed by a ci run
+    // there, the one dispatch; core, refused, none.
+    for (fake.seen.items) |seen| if (std.mem.endsWith(u8, seen.target, "/dispatches")) try std.testing.expectEqualStrings("{\"ref\":\"main\",\"inputs\":{\"tier\":\"ci\"}}", seen.body);
     try std.testing.expect(try warmed(&fake, a, "b"));
     try std.testing.expect(!try warmed(&fake, a, "core"));
     try std.testing.expect(contains(run.stderr, "b on main: its ci run (ci tier"));
 }
 
-test "a train lands each version commit pinned at those before it, proves the heads on GitHub as they land, and tags each as its run is green once the members it pins are tagged; a red run leaves its dependents undispatched until its fix" {
+test "a train's member moves its pin of a batch member from the head that member was cut from onto its version commit, and is released on its own base's runs; a pin of another commit of it is refused, the member put back" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -513,76 +502,68 @@ test "a train lands each version commit pinned at those before it, proves the he
     const bare_core = try onGitHub(&w, "core");
     try w.package("b", "0.1.0", "");
     const bare_b = try onGitHub(&w, "b");
-    // b's workflow offers no ci tier: no ci run warms its caches.
-    try w.f.write("b", ".github/workflows/ci.yml", try std.mem.replaceOwned(u8, a, release_world.hosted_workflow, "options: [ci, release, fuzz]", "options: [release, fuzz]"));
+    // b's workflow offers no ci tier to dispatch: no ci run warms its caches.
+    try w.f.write("b", ".github/workflows/ci.yml", try std.mem.replaceOwned(u8, a, release_world.hosted_workflow, "options: [ci, release, nightly, fuzz]", "options: [release, nightly, fuzz]"));
     try w.git("b", &.{ "commit", "--quiet", "-am", "No ci tier" });
-    try w.git("b", &.{ "push", "--quiet", "origin", "main" });
+    try familyPolicy(&w, "core", "family");
+    try w.change("core", "### Fixed\n\n- A fix.\n");
+    try w.git("core", &.{ "push", "--quiet", "origin", "main" });
     const core_url = try std.mem.replaceOwned(u8, a, bare_core, "\\", "/");
-    try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try a.print("git+file://{s}{s}#v0.1.0", .{ if (core_url[0] == '/') "" else "/", core_url }) })));
+    const core_repository = try a.print("git+file://{s}{s}", .{ if (core_url[0] == '/') "" else "/", core_url });
+    // b developed with core's landed head, the head core's release is cut from; then an older one.
+    const core_base = try w.head("core");
+    const core_older = try w.out("core", &.{ "rev-parse", "HEAD~1" });
+    try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try a.print("{s}#{s}", .{ core_repository, core_older }) })));
     try w.git("b", &.{ "add", "." });
-    try w.git("b", &.{ "commit", "--quiet", "-m", "Pin core" });
+    try w.git("b", &.{ "commit", "--quiet", "-m", "Develop with core" });
+    try familyPolicy(&w, "b", "family");
+    try w.change("b", "### Fixed\n\n- A fix.\n");
     try w.git("b", &.{ "push", "--quiet", "origin", "main" });
-    for ([_][]const u8{ "core", "b" }) |dir| {
-        try familyPolicy(&w, dir, "family");
-        try w.change(dir, "### Fixed\n\n- A fix.\n");
-    }
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
-    const core_head = try std.fs.path.join(a, &.{ bare_core, "refs", "heads", "release", "v0.1.1" });
-    const b_head = try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "release", "v0.1.1" });
-    // b lands once core's run is red: its pushes wait for core's last look.
-    const red_seen = try w.path("core-red");
-    try holdPushes(&w, "ssh-home/o/b.git/hooks/pre-receive", red_seen);
+    const core_main = try std.fs.path.join(a, &.{ bare_core, "refs", "heads", "main" });
+    const b_main = try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "main" });
 
-    // core's run red: core's version commit landed and untagged, and b, which pins it, landed
-    // and never dispatched, as it could not be tagged; named waiting on core's red run.
-    const first = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try runRoutes(a, "core", 11, "failure", core_head, red_seen));
-    try std.testing.expect(refused(first));
-    for (fake.seen.items) |seen| try std.testing.expect(std.mem.startsWith(u8, seen.target, "/repos/o/core/actions/") or std.mem.startsWith(u8, seen.target, "/user/repos") or std.mem.startsWith(u8, seen.target, "/users/o/repos"));
-    try std.testing.expect(askedAt(&fake, "/repos/o/core/actions/runs/11/jobs") != null);
-    const core_landed = try w.head("core");
-    const b_landed = try w.head("b");
-    // b's version commit pins core's, as core's tag will name it.
-    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_landed})));
-    try std.testing.expect(contains(try w.read("b", "CHANGELOG.md"), try a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins core 0.1.1.\n", .{try today(a)})));
-    for ([_][]const u8{ "core", "b" }, [_][]const u8{ core_landed, b_landed }) |dir, landed| {
-        try std.testing.expectEqualStrings("Release v0.1.1", try w.out(dir, &.{ "log", "-1", "--format=%s" }));
-        try std.testing.expectEqualStrings(landed, try w.remoteAt(dir, "refs/heads/main"));
-        try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/tags/v0.1.1"));
-        try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/heads/release/v0.1.1"));
-    }
-    try std.testing.expect(contains(first.stderr, "b v0.1.1: not dispatched, as it waits on core v0.1.1's red run"));
-    try std.testing.expect(contains(first.stderr, "b: its full run was not dispatched, as it depends on core, whose run is red"));
-    try std.testing.expect(contains(first.stderr, "core: red"));
-    try std.testing.expect(contains(first.stderr, "b: waits on core's red run"));
-    try std.testing.expect(std.mem.find(u8, first.stderr, "unproved") == null);
-
-    // core's fix lands on it, its line in its own section; the train takes both releases up: b
-    // pinned at core's new head, the same version, named once in its CHANGELOG; each tagged as
-    // its run is green and the members it pins are: core, then b.
-    const log = try w.read("core", "CHANGELOG.md");
-    try w.f.write("core", "CHANGELOG.md", try std.mem.replaceOwned(u8, a, log, "- A fix.\n", "- A fix.\n- Its fix.\n"));
-    try w.git("core", &.{ "commit", "--quiet", "-am", "Its fix" });
-    const second = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
-        try runRoutes(a, "core", 21, "success", core_head, ""),
-        try runRoutes(a, "b", 22, "success", b_head, ""),
+    // b pins core at a commit before core's base: b's runs ran with other code of core than its
+    // release, so b is refused at its version commit, put back, nothing of it landed; core is
+    // released.
+    const b_start = try w.head("b");
+    const first = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
+        try trainRoutes(a, "core", 11, green, core_main),
+        try trainRoutes(a, "b", 21, green, b_main),
     }));
-    if (!succeeded(second)) std.debug.print("{s}\n", .{second.stderr});
+    try std.testing.expect(refused(first));
+    const core_released = try w.head("core");
+    try std.testing.expectEqualStrings(core_base, try w.out("core", &.{ "rev-parse", "HEAD~1" }));
+    try std.testing.expectEqualStrings(core_released, try w.remoteAt("core", "refs/tags/v0.1.1"));
+    try std.testing.expect(contains(first.stderr, try a.print("it moves core's pin from {s} onto {s}, which is not that commit cut: it adds lib.zig", .{ core_older[0..12], core_released[0..12] })));
+    try std.testing.expectEqualStrings(b_start, try w.head("b"));
+    try std.testing.expectEqualStrings(b_start, try w.remoteAt("b", "refs/heads/main"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("b", "refs/tags/v0.1.1"));
+    try std.testing.expect(contains(first.stderr, "b: failed"));
+
+    // b develops with core's base, landed, its runs green there: the train releases b, its pin
+    // moved from core's base onto core's version commit as core's tag names it.
+    // Developed outside the workspace, whose tidy would pin core at its release.
+    try w.f.tmp.dir.deleteFile(w.f.io, "bay.work");
+    try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try a.print("{s}#{s}", .{ core_repository, core_base }) })));
+    try w.git("b", &.{ "add", "." });
+    try w.git("b", &.{ "commit", "--quiet", "-m", "Develop with core's base" });
+    try w.git("b", &.{ "push", "--quiet", "origin", "main" });
+    const b_base = try w.head("b");
+    // core's own: released already, its GitHub Release read as finished; b alone moves.
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
+    const core_release: FakeGitHub.Route = .{ .target = "/repos/o/core/releases/tags/v0.1.1", .replies = &.{.{ .status = .ok, .body = "{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/core/releases/tag/v0.1.1\"}" }} };
+    const second = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ &.{core_release}, try trainRoutes(a, "b", 31, green, b_main) }));
+    if (!succeeded(second)) std.debug.print("the train refused:\n{s}\n", .{second.stderr});
     try std.testing.expect(succeeded(second));
-    // Both runs dispatched, each as its member landed.
-    try std.testing.expect(askedAt(&fake, "/repos/o/b/actions/workflows/ci.yml/dispatches") != null);
-    const core_tagged = try w.head("core");
-    try std.testing.expectEqualStrings("Its fix", try w.out("core", &.{ "log", "-1", "--format=%s" }));
-    try std.testing.expectEqualStrings(core_tagged, try w.remoteAt("core", "refs/tags/v0.1.1"));
-    try std.testing.expectEqualStrings("Pin core 0.1.1", try w.out("b", &.{ "log", "-1", "--format=%s" }));
+    try std.testing.expectEqualStrings(b_base, try w.out("b", &.{ "rev-parse", "HEAD~2" }));
+    try std.testing.expectEqualStrings("Pin core 0.1.1", try w.out("b", &.{ "log", "-1", "--skip=1", "--format=%s" }));
     try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
-    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_tagged})));
-    try std.testing.expectEqual(1, std.mem.count(u8, try w.read("b", "CHANGELOG.md"), "Pins core 0.1.1."));
-    try std.testing.expect(std.mem.find(u8, second.stderr, "released core v0.1.1").? < std.mem.find(u8, second.stderr, "released b v0.1.1").?);
-    try std.testing.expectEqualStrings(try a.print("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/22", .{}), try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
-    // core, released, has its caches on main warmed by a ci run there; b, whose workflow offers no
-    // ci tier, none.
-    try std.testing.expect(try warmed(&fake, a, "core"));
+    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_released})));
+    try std.testing.expect(contains(try w.read("b", "CHANGELOG.md"), try a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins core 0.1.1.\n", .{try today(a)})));
+    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/31\nProved-by: https://github.com/o/b/actions/runs/32\nProved-by: https://github.com/o/b/actions/runs/33", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
+    // b, whose workflow offers no ci tier to dispatch, is not warmed.
     try std.testing.expect(!try warmed(&fake, a, "b"));
 }

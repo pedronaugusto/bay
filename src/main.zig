@@ -155,7 +155,7 @@ const Release = struct {
     plan_member: ?[]const u8 = null,
     package: []const u8 = ".",
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Release the package: the version its CHANGELOG's [Unreleased] section makes, committed as its version commit. Where its ci.yml runs a full tier on GitHub, that commit is configured and built here (bay fetch, bay check) and landed on the default branch, and its full run, dispatched at that commit on release/vX.Y.Z, proves it before an annotated tag naming the run goes on it; otherwise it is gated here and on the machines in bay's machines.zon, then landed and tagged. Pushes go over SSH; on GitHub, its release is published with the section as its notes and, where the build has a dist step, the programs it makes and their SHA256SUMS. GITHUB_TOKEN, else gh's login, authorizes GitHub",
+        .about = "Release the package: the version its CHANGELOG's [Unreleased] section makes, committed as its version commit. Where its ci.yml runs preflight's tiers on GitHub, it is proved by the green ci, release and nightly runs of the default branch's head it is cut from, and must be that head with only its .version, its CHANGELOG's cut and, in a train, the batch's pins moved; it is configured and built here (bay fetch, bay check), landed on the default branch and tagged with an annotated tag naming those runs; otherwise it is gated here and on the machines in bay's machines.zon, then landed and tagged. Pushes go over SSH; on GitHub, its release is published with the section as its notes and, where the build has a dist step, the programs it makes and their SHA256SUMS. GITHUB_TOKEN, else gh's login, authorizes GitHub",
         .options = .{
             .dry_run = .{ .help = "Print the version, the section as it will be written and the plan, and configure the version commit in a copy of the package; change nothing in it" },
             .no_push = .{ .help = "Commit and check (or gate), and push nothing: the commit is held here for a later bay release to land without checking it again" },
@@ -185,7 +185,7 @@ const Audit = struct {
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Each package the builds select checked against its repository's published security advisories and its own retractions; fails on any finding. GITHUB_TOKEN, when set, is sent to GitHub",
         .commands = .{
-            .releases = .{ .help = "Each release tag of the package's repository on GitHub checked as bay release makes it: an annotated tag whose Gated-by run of the release tier was green on its commit, and the GitHub Release that names that run; fails on any tag that falls short. The tags before the first such release are named once, as history" },
+            .releases = .{ .help = "Each release tag of the package's repository on GitHub checked as bay release makes it: an annotated tag whose Proved-by lines name the green ci, release and nightly runs of one commit, the tagged one or in its history, and the GitHub Release that names those runs; fails on any tag that falls short. The tags before the first such release are named once, as history" },
         },
     };
 };

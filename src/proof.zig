@@ -1,43 +1,47 @@
-//! A release's proof: the full run of the head its tag names, on GitHub. The tier is the one
-//! the package's ci.yml offers its dispatch for the full matrix, `release` as preflight
-//! generates it; it runs on a candidate ref (`release/vX.Y.Z`) at that exact commit, so a push
-//! to the default branch meanwhile cannot move what it proves. Each run found is recorded on
-//! this machine under its commit, so a batch stopped while it waits takes the same run up again
-//! rather than dispatching another.
+//! A release's proof, and the runs bay dispatches after a train.
 //!
-//! A batch's runs are paced to the account's runners. GitHub Free runs 20 jobs at once, 5 of
-//! them on macOS, and a job left queued past its runner's wait is cancelled unrun (almanac
-//! 44324896023): a run is dispatched only while the jobs its plan holds fit beside the jobs
-//! the runs already going still hold, its plan read from the matrices ci.yml carries. What a
-//! run going holds is read from GitHub at each look, its jobs queued or in progress, so the
-//! next run starts as the last ones' tails leave room; a run dispatched and not yet shown, or
-//! between its phases with no job listed, holds its plan. A run whose plan alone is past the
-//! budget starts when the batch holds no runner. Of the account's runners the batch takes 14
-//! jobs, 3 of them on macOS (`releases`): the rest are kept for the account's landings, whose ci
-//! runs never wait behind a release's.
+//! A release on GitHub is proved by the runs of the head it is cut from, its base: the landed
+//! head of its default branch, whose `ci` run, `release` run and `nightly` run are green. Its
+//! version commit is that head cut (`notCut`): every file the same but the manifest's
+//! `.version`, the CHANGELOG's `[Unreleased]` section become the version's, and, in a train,
+//! each pin of a workspace member moved from a commit onto that commit cut. So no run is made for a release: what its runs ran is what it tags, as Go and Rust
+//! release a commit their CI ran green. Each tier's runs at a commit are found by the artifact
+//! preflight's `proof` job uploads once its gate is green, `preflight-<tier>-<commit>`, and each
+//! such run must have ended green (`seen`).
+//!
+//! The runs bay dispatches itself warm a train's members' caches (`warm`), paced to the
+//! account's runners. GitHub Free runs 20 jobs at once, 5 of them on macOS, and a job left
+//! queued past its runner's wait is cancelled unrun (almanac 44324896023): a run is dispatched
+//! only while the jobs its plan holds fit beside the jobs the runs already going still hold, its
+//! plan read from the matrices ci.yml carries. What a run going holds is read from GitHub at each
+//! look, its jobs queued or in progress, so the next run starts as the last ones' tails leave
+//! room; a run dispatched and not yet shown, or between its phases with no job listed, holds its
+//! plan. A run whose plan alone is past the budget starts when the batch holds no runner. Of the
+//! account's runners the batch takes 14 jobs, 3 of them on macOS (`releases`): the rest are kept
+//! for the account's landings, whose ci runs never wait behind a batch's.
 //!
 //! The account's runners are shared with every other run of the account. Its 5 macOS runners
 //! are the ones that run out: a landing's ci, a nightly and a hand dispatch each hold some, and
-//! a macOS job left waiting past its runner's wait is cancelled unrun, so its run is red (22
-//! runs of the family in three days). A run with macOS jobs is dispatched only while they fit
-//! beside every macOS job the account's runs hold, the batch's and every other's, read from the
-//! runs going in each of the owner's repositories (`Account`). That reading costs two requests
-//! a repository with runs, so it is made only for a macOS run about to go, and at most once in
-//! `account_looks` looks (five minutes at the 30 seconds between looks). GitHub's own pace the
-//! batch still does not see: a run going that has a job queued at two looks in a row waits for
-//! a runner the account does not have, whoever holds them, and nothing more is dispatched until
-//! its jobs start.
+//! a macOS job left waiting past its runner's wait is cancelled unrun. A run with macOS jobs is
+//! dispatched only while they fit beside every macOS job the account's runs hold, the batch's and
+//! every other's, read from the runs going in each of the owner's repositories (`Account`). That
+//! reading costs two requests a repository with runs, so it is made only for a macOS run about to
+//! go, and at most once in `account_looks` looks (five minutes at the 30 seconds between looks).
+//! GitHub's own pace the batch still does not see: a run going that has a job queued at two looks
+//! in a row waits for a runner the account does not have, whoever holds them, and nothing more is
+//! dispatched until its jobs start.
 const std = @import("std");
 const strand = @import("strand");
 const aegis = @import("aegis");
 const almanac = @import("almanac");
-const airlock = @import("airlock");
 const Io = std.Io;
 const github = @import("github.zig");
-const intake = @import("intake.zig");
 const say = @import("say.zig");
+const changelog = @import("changelog.zig");
+const manifest = @import("manifest.zig");
+const git_source = @import("git.zig");
 
-/// The workflow file a full run is dispatched in, as preflight generates it.
+/// The workflow file a run is dispatched in, as preflight generates it.
 pub const workflow = "ci.yml";
 
 /// What a batch's runs may hold at once.
@@ -208,7 +212,7 @@ fn stale(held: Account, looks: u64) bool {
 test "a run going with a job queued past one look holds back the batch's dispatches, whoever fills the account" {
     const head: Head = .{ .name = "a", .repository = "o/a", .ref = "release/v0.1.1", .sha = "0000000000000000000000000000000000000000", .tier = "release", .demand = .{ .jobs = 3, .macos = 1 } };
     const heads = [_]Head{ head, head };
-    var running: Running = .{ .id = 1, .attempt = 1 };
+    var running: Running = .{ .id = 1 };
     const waiting = [_]github.Job{
         .{ .name = "linux", .status = "in_progress", .labels = &.{"ubuntu-latest"} },
         .{ .name = "macos", .status = "queued", .labels = &.{"macos-latest"} },
@@ -288,7 +292,7 @@ test "the account's other runs leave out the batch's, found or dispatched and no
         .{ .name = "a", .repository = "o/a", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } },
         .{ .name = "b", .repository = "o/b", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } },
     };
-    const states = [_]State{ .{ .running = .{ .id = 7, .attempt = 1 } }, .{ .looking = .{ .since = "" } } };
+    const states = [_]State{ .{ .running = .{ .id = 7 } }, .{ .looking = .{ .since = "" } } };
     try std.testing.expect(batchRun(&states, &heads, "o/a", .{ .id = 7, .head_sha = "1111111111111111111111111111111111111111" }));
     try std.testing.expect(batchRun(&states, &heads, "o/b", .{ .id = 8, .head_sha = sha }));
     try std.testing.expect(!batchRun(&states, &heads, "o/a", .{ .id = 9, .head_sha = sha }));
@@ -380,9 +384,231 @@ test "a run's demand is its gate beside the larger of its compile and run matric
     try std.testing.expectEqual(20, (Demand{ .jobs = 37, .macos = 1 }).within(account).jobs);
 }
 
-/// A head to prove: the member it is of (for what is said), its repository, the candidate ref
-/// at its commit, the tier, what its run asks of the runners, and the heads before it in the
-/// batch it depends on, directly or through other members (their indices among the heads).
+/// The tiers whose runs prove a release, as preflight's ci.yml dispatches them: `ci`, what
+/// every landing runs; `release`, the release modes beside it; and `nightly`, the heavy legs.
+pub const tiers = [_][]const u8{ "ci", "release", "nightly" };
+
+/// What the runs of one tier at a commit show: one ended green (its page); one whose gate is
+/// green and that is still going (its page); one whose gate is green that ended otherwise (its
+/// page and how it ended); or no run whose gate was green.
+pub const Seen = union(enum) {
+    green: []const u8,
+    going: []const u8,
+    red: struct { page: []const u8, conclusion: []const u8 },
+    none,
+
+    /// The better of two: green, then going, then red, then none.
+    fn rank(one: Seen) u8 {
+        return switch (one) {
+            .green => 3,
+            .going => 2,
+            .red => 1,
+            .none => 0,
+        };
+    }
+};
+
+/// The runs of each of `tiers` at `sha` in `repository`, each tier's best: a run counts once
+/// preflight's `proof` job has uploaded `preflight-<tier>-<sha>`, which it does only when the
+/// tier's gate is green, and then by how the run ended. GitHub keeps an artifact 90 days: a
+/// release's base is a head landed since.
+pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, problem: *github.Problem) github.Error![tiers.len]Seen {
+    var out: [tiers.len]Seen = @splat(.none);
+    for (tiers, &out) |tier, *best| {
+        const name = try api.a.print("preflight-{s}-{s}", .{ tier, sha });
+        for (try github.artifactsNamed(api, repository, name, problem)) |artifact| {
+            const made = artifact.workflow_run orelse continue;
+            if (!std.mem.eql(u8, made.head_sha, sha) or !std.mem.eql(u8, artifact.name, name)) continue;
+            const ran = try github.run(api, repository, made.id, problem);
+            if (!std.mem.eql(u8, ran.head_sha, sha)) continue;
+            const now: Seen = if (!ran.completed())
+                .{ .going = ran.html_url }
+            else if (std.mem.eql(u8, ran.conclusion orelse "", "success"))
+                .{ .green = ran.html_url }
+            else
+                .{ .red = .{ .page = ran.html_url, .conclusion = ran.conclusion orelse "unfinished" } };
+            if (now.rank() > best.rank()) best.* = now;
+            if (best.* == .green) break;
+        }
+    }
+    return out;
+}
+
+/// A file the version commit changes from its base: its path from the top of the repository,
+/// its mode and its bytes at each, null where it is not there.
+pub const Changed = struct {
+    path: []const u8,
+    base: ?File,
+    head: ?File,
+
+    pub const File = struct { mode: []const u8, bytes: [:0]const u8 };
+};
+
+/// Null where the version commit, whose changes from its base are `changed`, is that base cut
+/// to `version`: the package's manifest (at `prefix`, the package's directory from the top of
+/// the repository, `""` or ending in `/`) changes its `.version`, its CHANGELOG.md changes only
+/// its `[Unreleased]` section and `version`'s (`changelog.outsideCut`), and any pin that moves,
+/// moves from a commit onto that commit cut (`pins.moved(name, from, onto)`, null where it is,
+/// else why not), every file that names the pin's URL, hash or commit naming the new ones in
+/// their place (a nested manifest, the ci.yml that names the preflight it pins). Such a pin is
+/// the one tree as far as the base's runs go. Else what is not, said.
+pub fn notCut(a: std.mem.Allocator, changed: []const Changed, prefix: []const u8, version: std.SemanticVersion, pins: anytype) !?[]const u8 {
+    const manifest_path = try a.print("{s}build.zig.zon", .{prefix});
+    const log_path = try a.print("{s}CHANGELOG.md", .{prefix});
+    var moves: std.ArrayList([2][]const u8) = .empty;
+    for (changed) |one| if (std.mem.eql(u8, one.path, manifest_path)) {
+        const base = one.base orelse return try a.print("{s} is not in the base", .{manifest_path});
+        const head = one.head orelse return try a.print("it deletes {s}", .{manifest_path});
+        const before = manifest.parse(a, base.bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return try a.print("the base's {s} is not a manifest bay reads", .{manifest_path}),
+        };
+        const after = manifest.parse(a, head.bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return try a.print("its {s} is not a manifest bay reads", .{manifest_path}),
+        };
+        for ([_][2][]const manifest.Dependency{ .{ before.normal, after.normal }, .{ before.dev, after.dev } }) |pair| {
+            if (try pinMoves(a, pair[0], pair[1], pins, &moves)) |why| return why;
+        }
+    };
+    for (changed) |one| {
+        const base = one.base orelse return try a.print("it adds {s}", .{one.path});
+        const head = one.head orelse return try a.print("it deletes {s}", .{one.path});
+        if (!std.mem.eql(u8, base.mode, head.mode)) return try a.print("it changes {s}'s mode from {s} to {s}", .{ one.path, base.mode, head.mode });
+        if (std.mem.eql(u8, one.path, log_path)) {
+            if (!std.mem.eql(u8, try changelog.outsideCut(a, base.bytes, version), try changelog.outsideCut(a, head.bytes, version)))
+                return try a.print("{s} changes more than its [Unreleased] section and [{f}]'s", .{ log_path, version });
+            continue;
+        }
+        var expected: []const u8 = if (std.mem.eql(u8, one.path, manifest_path)) try manifest.setVersion(a, base.bytes, version) else base.bytes;
+        for (moves.items) |move| expected = try std.mem.replaceOwned(u8, a, expected, move[0], move[1]);
+        if (!std.mem.eql(u8, expected, head.bytes)) return try a.print("{s} changes more than {s}", .{ one.path, if (std.mem.eql(u8, one.path, manifest_path)) "its .version and the pins it moves" else if (moves.items.len != 0) "the pins it names" else "nothing" });
+    }
+    return null;
+}
+
+/// The pins of `before` that `after` moves, each moved from a commit onto that commit cut, added to `moves` as what replaces what (its URL, then its hash, then its
+/// commit); else why not.
+fn pinMoves(a: std.mem.Allocator, before: []const manifest.Dependency, after: []const manifest.Dependency, pins: anytype, moves: *std.ArrayList([2][]const u8)) !?[]const u8 {
+    if (before.len != after.len) return try a.print("it changes which dependencies the manifest names", .{});
+    for (before, after) |was, now| {
+        if (!std.mem.eql(u8, was.name, now.name)) return try a.print("it changes which dependencies the manifest names", .{});
+        const from = switch (was.source) {
+            .remote => |remote| remote,
+            .path => |path| if (now.source == .path and std.mem.eql(u8, now.source.path, path)) continue else return try a.print("it moves {s}'s pin", .{was.name}),
+        };
+        const to = switch (now.source) {
+            .remote => |remote| remote,
+            .path => return try a.print("it moves {s}'s pin", .{was.name}),
+        };
+        if (std.mem.eql(u8, from.url, to.url) and std.mem.eql(u8, from.hash, to.hash)) continue;
+        const old = git_source.parts(from.url).fragment orelse "";
+        const new = git_source.parts(to.url).fragment orelse "";
+        if (!git_source.isCommit(old) or !git_source.isCommit(new))
+            return try a.print("it moves {s}'s pin from {s} onto {s}, and a pin at no commit is no tree its runs can be held to", .{ was.name, from.url, to.url });
+        if (try pins.moved(was.name, old, new)) |why|
+            return try a.print("it moves {s}'s pin from {s} onto {s}, which is not that commit cut: {s}", .{ was.name, short(old), short(new), why });
+        try moves.append(a, .{ from.url, to.url });
+        try moves.append(a, .{ from.hash, to.hash });
+        try moves.append(a, .{ old, new });
+    }
+    return null;
+}
+
+fn short(sha: []const u8) []const u8 {
+    return sha[0..@min(12, sha.len)];
+}
+
+/// No pin moves where a test's version commit moves none.
+const no_pins = struct {
+    fn moved(_: @This(), _: []const u8, _: []const u8, _: []const u8) error{}!?[]const u8 {
+        return "no pin moves here";
+    }
+}{};
+
+/// A test's pins: one commit, `cut`, is the commit `base` cut.
+const Pins = struct {
+    base: []const u8,
+    cut: []const u8,
+
+    fn moved(pins: Pins, _: []const u8, from: []const u8, onto: []const u8) error{}!?[]const u8 {
+        return if (std.mem.eql(u8, from, pins.base) and std.mem.eql(u8, onto, pins.cut)) null else "src/root.zig changes more than nothing";
+    }
+};
+
+test "a version commit is its base cut where it changes only the .version and the CHANGELOG's cut" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const version: std.SemanticVersion = .{ .major = 1, .minor = 1, .patch = 0 };
+    const zon = ".{\n    .name = .h,\n    .version = \"1.0.0\",\n    .fingerprint = 0x1,\n    .paths = .{\"\"},\n}\n";
+    const log = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- A step.\n\n## [1.0.0] - 2026-01-01\n\n- First.\n";
+    var problem: changelog.Problem = undefined;
+    const cut_log = try changelog.cut(a, log, version, "2026-12-03", &problem);
+    const cut_zon = try manifest.setVersion(a, zon, version);
+    const file = struct {
+        fn of(bytes: [:0]const u8) Changed.File {
+            return .{ .mode = "100644", .bytes = bytes };
+        }
+    }.of;
+    const cut: []const Changed = &.{
+        .{ .path = "CHANGELOG.md", .base = file(log), .head = file(try a.dupeSentinel(u8, cut_log, 0)) },
+        .{ .path = "build.zig.zon", .base = file(zon), .head = file(cut_zon) },
+    };
+    try std.testing.expect(try notCut(a, cut, "", version, no_pins) == null);
+    // A source file changed beside the cut, one added, one deleted, a mode changed: not cut.
+    const edited: []const Changed = &.{ cut[0], cut[1], .{ .path = "src/root.zig", .base = file("const a = 1;\n"), .head = file("const a = 2;\n") } };
+    try std.testing.expectEqualStrings("src/root.zig changes more than nothing", (try notCut(a, edited, "", version, no_pins)).?);
+    try std.testing.expectEqualStrings("it adds src/new.zig", (try notCut(a, &.{.{ .path = "src/new.zig", .base = null, .head = file("x") }}, "", version, no_pins)).?);
+    try std.testing.expectEqualStrings("it deletes src/old.zig", (try notCut(a, &.{.{ .path = "src/old.zig", .base = file("x"), .head = null }}, "", version, no_pins)).?);
+    try std.testing.expectEqualStrings("it changes tool.sh's mode from 100644 to 100755", (try notCut(a, &.{.{ .path = "tool.sh", .base = file("x"), .head = .{ .mode = "100755", .bytes = "x" } }}, "", version, no_pins)).?);
+    // The manifest changing more than its version, an older release's entry edited.
+    const fingerprint = try a.dupeSentinel(u8, try std.mem.replaceOwned(u8, a, cut_zon, "0x1", "0x2"), 0);
+    try std.testing.expectEqualStrings("build.zig.zon changes more than its .version and the pins it moves", (try notCut(a, &.{.{ .path = "build.zig.zon", .base = file(zon), .head = file(fingerprint) }}, "", version, no_pins)).?);
+    const history = try a.dupeSentinel(u8, try std.mem.replaceOwned(u8, a, cut_log, "- First.", "- The first."), 0);
+    try std.testing.expectEqualStrings("CHANGELOG.md changes more than its [Unreleased] section and [1.1.0]'s", (try notCut(a, &.{.{ .path = "CHANGELOG.md", .base = file(log), .head = file(history) }}, "", version, no_pins)).?);
+    // A package below the top of its repository: its own manifest and CHANGELOG are the cut's.
+    try std.testing.expect(try notCut(a, &.{ .{ .path = "pkg/CHANGELOG.md", .base = file(log), .head = file(try a.dupeSentinel(u8, cut_log, 0)) }, .{ .path = "pkg/build.zig.zon", .base = file(zon), .head = file(cut_zon) } }, "pkg/", version, no_pins) == null);
+}
+
+test "a train's version commit is its base cut where each pin it moves moves from a commit onto that commit cut, in every file that names it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const version: std.SemanticVersion = .{ .major = 0, .minor = 2, .patch = 0 };
+    const base_a = "1111111111111111111111111111111111111111";
+    const cut_a = "2222222222222222222222222222222222222222";
+    const other = "3333333333333333333333333333333333333333";
+    const pin = struct {
+        fn zon(al: std.mem.Allocator, v: []const u8, url: []const u8, hash: []const u8) ![:0]const u8 {
+            return al.dupeSentinel(u8, try al.print(".{{\n    .name = .b,\n    .version = \"{s}\",\n    .fingerprint = 0x1,\n    .dependencies = .{{\n        .a = .{{ .url = \"{s}\", .hash = \"{s}\" }},\n    }},\n    .paths = .{{\"\"}},\n}}\n", .{ v, url, hash }), 0);
+        }
+    }.zon;
+    const before = try pin(a, "0.1.0", "git+https://github.com/o/a#" ++ base_a, "a-0.4.0-AAAA");
+    const after = try pin(a, "0.2.0", "git+https://github.com/o/a?ref=v0.5.0#" ++ cut_a, "a-0.5.0-BBBB");
+    const ci_before = "uses: o/a/.github/workflows/zig.yml@" ++ base_a ++ "\n";
+    const ci_after = "uses: o/a/.github/workflows/zig.yml@" ++ cut_a ++ "\n";
+    const file = struct {
+        fn of(bytes: [:0]const u8) Changed.File {
+            return .{ .mode = "100644", .bytes = bytes };
+        }
+    }.of;
+    const changed: []const Changed = &.{
+        .{ .path = "build.zig.zon", .base = file(before), .head = file(after) },
+        .{ .path = ".github/workflows/ci.yml", .base = file(ci_before), .head = file(ci_after) },
+    };
+    const cut_of: Pins = .{ .base = base_a, .cut = cut_a };
+    try std.testing.expect(try notCut(a, changed, "", version, cut_of) == null);
+    // The commit it moves onto is not the one it moved from cut: the base ran with other code of it.
+    const elsewhere: Pins = .{ .base = other, .cut = cut_a };
+    try std.testing.expectEqualStrings("it moves a's pin from 111111111111 onto 222222222222, which is not that commit cut: src/root.zig changes more than nothing", (try notCut(a, changed, "", version, elsewhere)).?);
+    // A file naming the pin that changes more than the pin.
+    const ci_more: []const Changed = &.{ changed[0], .{ .path = ".github/workflows/ci.yml", .base = file(ci_before), .head = file(ci_after ++ "more: 1\n") } };
+    try std.testing.expectEqualStrings(".github/workflows/ci.yml changes more than the pins it names", (try notCut(a, ci_more, "", version, cut_of)).?);
+}
+
+/// A head whose run a batch dispatches: the member it is of (for what is said), its
+/// repository, the ref and commit the run goes on, the tier, and what its run asks of the runners.
 pub const Head = struct {
     name: []const u8,
     repository: []const u8,
@@ -390,36 +616,7 @@ pub const Head = struct {
     sha: []const u8,
     tier: []const u8,
     demand: Demand,
-    needs: []const usize = &.{},
 };
-
-/// How a head's proof ended: green, with its run's page; red, with what failed; or never run,
-/// as it depends on a head whose run is red (that head's index): it could not be tagged.
-pub const Outcome = union(enum) { green: []const u8, red: []const u8, waits: usize };
-
-/// Told of a head's outcome as it ends: the head's index in the heads proved, and its outcome.
-pub const Ended = struct {
-    context: *anyopaque,
-    call: *const fn (context: *anyopaque, index: usize, outcome: Outcome) anyerror!void,
-};
-
-/// Where this machine records the run found for a head: `<data>/proofs/<owner>/<repo>/<sha>`.
-fn recordPath(a: std.mem.Allocator, data: []const u8, repository: []const u8, sha: []const u8) ![]const u8 {
-    return std.fs.path.join(a, &.{ data, "proofs", repository, sha });
-}
-
-fn recorded(io: Io, a: std.mem.Allocator, path: []const u8) !?u64 {
-    const text = if (intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(64))) |taken| taken.readForParse() else |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    };
-    return std.fmt.parseInt(u64, std.mem.trim(u8, text, " \r\n"), 10) catch null;
-}
-
-fn record(io: Io, a: std.mem.Allocator, path: []const u8, id: u64) !void {
-    try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
-    _ = try airlock.writeFile(io, Io.Dir.cwd(), path, try a.print("{d}\n", .{id}), .{});
-}
 
 /// A minute before now in GitHub's form, `YYYY-MM-DDTHH:MM:SSZ`: the earliest a run of a
 /// dispatch made now was made, a clock's skew allowed.
@@ -432,30 +629,11 @@ fn dispatchedSince(io: Io, a: std.mem.Allocator) ![]const u8 {
     return out.written();
 }
 
-/// How many times a run's jobs GitHub gave no runner are run again before the proof is refused.
-const unacquired_reruns = 3;
-
-/// How many looks in a row GitHub may leave unanswered (a 5xx, a dropped connection) before a
-/// proof gives up: a run waited on for an hour meets one, and it says nothing of the run.
-const unanswered_looks = 5;
-
 /// How many looks for a dispatched run before GitHub is taken to show none.
 const looks_for_run = 40;
 
-/// The jobs that neither passed nor were skipped, named and joined.
-fn notPassed(a: std.mem.Allocator, job_list: []const github.Job) ![]const u8 {
-    var names: std.ArrayList([]const u8) = .empty;
-    for (job_list) |job| if (job.conclusion != null and !job.passed()) try names.append(a, job.name);
-    return std.mem.join(a, ", ", names.items);
-}
-
 const Running = struct {
     id: u64,
-    /// The attempt looked for: a re-run's shows a moment after it is asked for.
-    attempt: u32,
-    reruns: u32 = 0,
-    misses: u32 = 0,
-    said: std.StringHashMapUnmanaged(void) = .empty,
     /// What it held at the last look (`heldBy`); null before any, or with none listed.
     holds: ?Demand = null,
     /// How many looks in a row a job of it was queued (`look`).
@@ -469,427 +647,103 @@ const State = union(enum) {
     done,
 };
 
-/// What a batch's runs are for.
-const Purpose = enum {
-    /// A release's proof: the full run of the head its tag names, recorded under its commit and
-    /// waited on to its end (`prove`).
-    proof,
-    /// The default branch's caches warmed after a train (`warm`): a ci run, never recorded, and
-    /// the batch done once its last run is dispatched.
-    warm,
-
-    /// What its runs are called where bay names one.
-    fn noun(purpose: Purpose) []const u8 {
-        return switch (purpose) {
-            .proof => "full run",
-            .warm => "ci run",
-        };
-    }
-};
-
 /// Warms the caches of each of `heads`' default branch: its ci run dispatched there, paced to
-/// `budget` as a batch's proofs are, so the runs going leave room for each before it goes. The
-/// runs are neither recorded nor waited on: once the last is dispatched, the batch is done, and
-/// a run that ends red, or one GitHub refuses to dispatch, is said, never a failure. preflight's
-/// ci tier saves its caches only on the default branch, where no push runs it: these runs keep
-/// a landing after a train from compiling cold.
+/// `budget`, so the runs going leave room for each before it goes. The runs are not waited on:
+/// once the last is dispatched, the batch is done, and a run GitHub refuses to dispatch is said,
+/// never a failure. preflight's ci tier saves its caches only on the default branch, where no
+/// push runs it: these runs keep a landing after a train from compiling cold.
 pub fn warm(io: Io, a: std.mem.Allocator, api: github.Api, heads: []const Head, budget: Budget, poll: Io.Duration) !void {
-    var source: Listed = .{ .heads = heads, .ended = null };
-    _ = try drive(io, a, api, "", &source, budget, poll, .warm);
-}
-
-/// Proves each of `heads`: its recorded run waited on, or its full run dispatched on its
-/// candidate ref as the budget allows and waited on, each job said as it ends. A head not yet
-/// dispatched that depends on a head whose run is red is never dispatched (it `waits` on that
-/// one): it could not be tagged. Every other head is dispatched still, as its release stands
-/// alone, and the runs going are waited on to their end.
-/// `data` is bay's data directory, where runs are recorded. `ended`, where given, is told each
-/// head's outcome as it ends, while the other runs go on.
-pub fn prove(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, heads: []const Head, budget: Budget, poll: Io.Duration, ended: ?Ended) ![]Outcome {
-    var source: Listed = .{ .heads = heads, .ended = ended };
-    return drive(io, a, api, data, &source, budget, poll, .proof);
-}
-
-/// Heads given at once, each one's end told to `ended`.
-const Listed = struct {
-    heads: []const Head,
-    ended: ?Ended,
-    given: bool = false,
-
-    fn more(listed: *Listed) !Arrived {
-        defer listed.given = true;
-        return .{ .heads = if (listed.given) &.{} else listed.heads, .closed = true };
-    }
-
-    fn tell(listed: *Listed, index: usize, outcome: Outcome) !void {
-        if (listed.ended) |tell_it| try tell_it.call(tell_it.context, index, outcome);
-    }
-};
-
-/// The heads that arrived since the last look, and whether more may come.
-const Arrived = struct { heads: []const Head, closed: bool };
-
-/// Heads that arrive while their proofs go on, as a train lands them one by one: each
-/// dispatched as soon as the budget allows, beside the runs going. Its owner adds each head
-/// (`add`) and closes it after the last (`close`); the prover (`proveFed`) gives back each
-/// head's outcome as an event, by the head's index in the order added, which its owner takes
-/// (`take`). What they share is under one guard.
-pub const Feed = struct {
-    shared: aegis.BlockingGuarded(Shared) = .init(.{}),
-    changed: aegis.Condition = .init(),
-
-    pub const Shared = struct {
-        heads: std.ArrayList(Head) = .empty,
-        closed: bool = false,
-        events: std.ArrayList(Event) = .empty,
-        /// The prover has ended: every head added has its event, or it failed (`failure`).
-        finished: bool = false,
-        failure: ?anyerror = null,
-        /// How many heads the prover has taken.
-        taken: usize = 0,
-    };
-    pub const Event = struct { index: usize, outcome: Outcome };
-
-    /// Adds `head`, to be dispatched as soon as the budget allows.
-    pub fn add(feed: *Feed, io: Io, head: Head) !void {
-        var guard = feed.shared.acquireUncancelable(io);
-        defer guard.deinit(io);
-        try guard.value().heads.append(std.heap.smp_allocator, head);
-        feed.changed.broadcast(io);
-    }
-
-    /// No head comes after those added: the prover ends once their runs have.
-    pub fn close(feed: *Feed, io: Io) void {
-        var guard = feed.shared.acquireUncancelable(io);
-        defer guard.deinit(io);
-        guard.value().closed = true;
-        feed.changed.broadcast(io);
-    }
-
-    /// The events since the last take, copied into `a`; with `wait`, once there is one or the
-    /// prover has ended. `finished` once it has ended and every event is taken.
-    pub fn take(feed: *Feed, io: Io, a: std.mem.Allocator, wait: bool) !struct { events: []const Event, finished: bool, failure: ?anyerror } {
-        var guard = feed.shared.acquireUncancelable(io);
-        defer guard.deinit(io);
-        const shared = guard.value();
-        if (wait) while (shared.events.items.len == 0 and !shared.finished) guard.waitUncancelable(&feed.changed, io, .none) catch |err| switch (err) {
-            error.Timeout => unreachable, // unreachable: the wait has no deadline
-            error.WaiterLimit => |e| return e,
-        };
-        const events = try a.dupe(Event, shared.events.items);
-        shared.events.clearRetainingCapacity();
-        return .{ .events = events, .finished = shared.finished, .failure = shared.failure };
-    }
-
-    /// The heads added since the last look, copied into `a` under the guard: an `add` after it
-    /// may move the list.
-    fn more(feed: *Feed, io: Io, a: std.mem.Allocator) !Arrived {
-        var guard = feed.shared.acquireUncancelable(io);
-        defer guard.deinit(io);
-        const shared = guard.value();
-        const heads = try a.dupe(Head, shared.heads.items[shared.taken..]);
-        shared.taken = shared.heads.items.len;
-        return .{ .heads = heads, .closed = shared.closed };
-    }
-
-    fn tell(feed: *Feed, io: Io, index: usize, outcome: Outcome) !void {
-        var guard = feed.shared.acquireUncancelable(io);
-        defer guard.deinit(io);
-        try guard.value().events.append(std.heap.smp_allocator, .{ .index = index, .outcome = outcome });
-        feed.changed.broadcast(io);
-    }
-
-    fn finish(feed: *Feed, io: Io, failure: ?anyerror) void {
-        var guard = feed.shared.acquireUncancelable(io);
-        defer guard.deinit(io);
-        guard.value().finished = true;
-        guard.value().failure = failure;
-        feed.changed.broadcast(io);
-    }
-};
-
-/// Proves the heads `feed` is given as they arrive (`drive`), in an arena of its own (it runs
-/// beside its owner, which allocates in its own), until the feed is closed and every run ended.
-pub fn proveFed(io: Io, api: github.Api, data: []const u8, feed: *Feed, budget: Budget, poll: Io.Duration) void {
-    var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
-    // The outcomes' text lives in it: its owner reads the events once the prover has finished.
-    var source: Fed = .{ .feed = feed, .io = io, .a = arena.allocator() };
-    _ = drive(io, arena.allocator(), api, data, &source, budget, poll, .proof) catch |err| return feed.finish(io, err);
-    feed.finish(io, null);
-}
-
-const Fed = struct {
-    feed: *Feed,
-    io: Io,
-    a: std.mem.Allocator,
-
-    fn more(fed: *Fed) !Arrived {
-        return fed.feed.more(fed.io, fed.a);
-    }
-
-    fn tell(fed: *Fed, index: usize, outcome: Outcome) !void {
-        try fed.feed.tell(fed.io, index, outcome);
-    }
-};
-
-/// Proves the heads `source` gives (`source.more()`, the heads arrived and whether more may
-/// come), as `prove` says, each one's end told to `source.tell` as it ends.
-fn drive(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, source: anytype, budget: Budget, poll: Io.Duration, purpose: Purpose) ![]Outcome {
-    var heads: std.ArrayList(Head) = .empty;
-    var states: std.ArrayList(State) = .empty;
-    var outcomes: std.ArrayList(Outcome) = .empty;
+    const states = try a.alloc(State, heads.len);
+    @memset(states, .pending);
     var accounts: std.ArrayList(Account) = .empty;
     var looks: u64 = 0;
     while (true) : (looks += 1) {
-        const arrived = try source.more();
-        for (arrived.heads) |head| {
-            try heads.append(a, head);
-            // Read only once its state is done, which sets it.
-            try outcomes.append(a, .{ .green = "" });
-            // A proof's run is recorded under its commit; a warm-up's never is.
-            const kept = if (purpose == .proof) try recorded(io, a, try recordPath(a, data, head.repository, head.sha)) else null;
-            try states.append(a, if (kept) |id| running: {
-                try say.note(io, "{s}: its full run at {s} is run {d}, dispatched before: waiting on it", .{ head.name, head.sha[0..12], id });
-                break :running .{ .running = .{ .id = id, .attempt = 0 } };
-            } else .pending);
-        }
-        // A head waiting for its dispatch that depends on a red run never goes: it could not be tagged.
-        for (states.items, outcomes.items, heads.items, 0..) |*state, *outcome, head, index| {
-            if (state.* != .pending) continue;
-            const red = redNeed(head, states.items, outcomes.items) orelse continue;
-            outcome.* = .{ .waits = red };
-            try say.note(io, "{s}: not dispatched, as it waits on {s}'s red run", .{ head.name, heads.items[red].name });
-            state.* = .done;
-            try source.tell(index, outcome.*);
-        }
         // The owner's other runs read where the head that would go next by the batch's own room
         // has macOS jobs and the last reading has stood its time.
-        if (next(states.items, heads.items, budget, &.{})) |ready| if (heads.items[ready].demand.macos != 0) {
-            const held = try accountOf(a, &accounts, ownerOf(heads.items[ready].repository));
-            if (stale(held.*, looks)) try readAccount(io, a, api, held, looks, states.items, heads.items);
+        if (next(states, heads, budget, &.{})) |ready| if (heads[ready].demand.macos != 0) {
+            const held = try accountOf(a, &accounts, ownerOf(heads[ready].repository));
+            if (stale(held.*, looks)) try readAccount(io, a, api, held, looks, states, heads);
         };
         // Dispatched while the runs going leave room (`next`), each taking its plan until it shows.
-        while (next(states.items, heads.items, budget, accounts.items)) |index| {
-            const head = heads.items[index];
-            const state = &states.items[index];
-            const outcome = &outcomes.items[index];
+        while (next(states, heads, budget, accounts.items)) |index| {
+            const head = heads[index];
             const since = try dispatchedSince(io, a);
             var problem: github.Problem = .{};
             const inputs = try a.print("{{\"tier\":\"{s}\"}}", .{head.tier});
             github.dispatch(api, head.repository, workflow, head.ref, inputs, &problem) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                outcome.* = .{ .red = try a.print("its {s} could not be dispatched: {s}", .{ purpose.noun(), problem.what }) };
-                try say.note(io, "{s}: {s}", .{ head.name, outcome.red });
-                state.* = .done;
-                try source.tell(index, outcome.*);
+                try say.note(io, "{s}: its ci run could not be dispatched: {s}", .{ head.name, problem.what });
+                states[index] = .done;
                 continue;
             };
-            try say.note(io, "{s}: its {s} ({s} tier, {d} jobs, {d} on macOS) dispatched at {s}", .{ head.name, purpose.noun(), head.tier, head.demand.jobs, head.demand.macos, head.sha[0..12] });
-            state.* = .{ .looking = .{ .since = since } };
+            try say.note(io, "{s}: its ci run ({s} tier, {d} jobs, {d} on macOS) dispatched at {s}", .{ head.name, head.tier, head.demand.jobs, head.demand.macos, head.sha[0..12] });
+            states[index] = .{ .looking = .{ .since = since } };
         }
-        var open = !arrived.closed;
-        for (states.items, outcomes.items, heads.items, 0..) |*state, *outcome, head, index| {
-            const was_done = state.* == .done;
-            try step(io, a, api, data, head, state, outcome, purpose);
-            // A proof's batch goes on until every run has ended; a warm-up's until the last is dispatched.
-            if (switch (purpose) {
-                .proof => state.* != .done,
-                .warm => state.* == .pending,
-            }) open = true;
-            if (!was_done and state.* == .done) try source.tell(index, outcome.*);
+        var pending = false;
+        for (states, heads) |*state, head| {
+            try step(io, api, head, state);
+            if (state.* == .pending) pending = true;
         }
-        if (!open) break;
+        if (!pending) break;
         try io.sleep(poll, .awake);
     }
-    return outcomes.items;
 }
 
-/// The head whose red run `head` waits on, if any: one it needs that ended red, or the one a
-/// head it needs waits on.
-fn redNeed(head: Head, states: []const State, outcomes: []const Outcome) ?usize {
-    for (head.needs) |need| {
-        if (states[need] != .done) continue;
-        switch (outcomes[need]) {
-            .red => return need,
-            .waits => |red| return red,
-            .green => {},
-        }
-    }
-    return null;
-}
-
-/// One look at a head that is looking for its run or running it: the run found and recorded,
-/// its jobs said as they end, and its end taken (green, red, or its jobs with no runner run
-/// again, a bounded number of times).
-fn step(io: Io, a: std.mem.Allocator, api: github.Api, data: []const u8, head: Head, state: *State, outcome: *Outcome, purpose: Purpose) !void {
+/// One look at a head whose run was dispatched: its run found, or what it holds of the runners
+/// read from its jobs, until they have all ended.
+fn step(io: Io, api: github.Api, head: Head, state: *State) !void {
     var problem: github.Problem = .{};
-    if (state.* == .looking) {
-        const looking = &state.looking;
-        const shown = github.newestRun(api, head.repository, head.ref, head.sha, looking.since, &problem) catch |err| unanswered: {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            try say.note(io, "{s}: {s}; looking again", .{ head.name, problem.what });
-            break :unanswered null;
-        };
-        const found = shown orelse {
-            looking.looks += 1;
-            if (looking.looks == looks_for_run) {
-                outcome.* = .{ .red = try a.print("GitHub shows no run of {s} on {s} at {s} after {d} looks", .{ workflow, head.ref, head.sha[0..12], looks_for_run }) };
-                try say.note(io, "{s}: {s}", .{ head.name, outcome.red });
-                state.* = .done;
-            }
-            return;
-        };
-        if (purpose == .proof) try record(io, a, try recordPath(a, data, head.repository, head.sha), found.id);
-        try say.note(io, "{s}: its {s} is {s}", .{ head.name, purpose.noun(), found.html_url });
-        state.* = .{ .running = .{ .id = found.id, .attempt = found.run_attempt } };
-    }
-    if (state.* != .running) return;
-    const running = &state.running;
-    const now = github.run(api, head.repository, running.id, &problem) catch |err| return missed(io, a, head, state, outcome, err, problem);
-    const job_list = github.jobs(api, head.repository, running.id, &problem) catch |err| return missed(io, a, head, state, outcome, err, problem);
-    running.misses = 0;
-    look(running, job_list);
-    if (now.run_attempt < running.attempt) return;
-    for (job_list) |job| if (job.conclusion) |conclusion| if (!running.said.contains(job.name)) {
-        try running.said.put(a, job.name, {});
-        try say.note(io, "{s}: {s}: {s}", .{ head.name, job.name, conclusion });
-    };
-    const stands = github.verdict(now, job_list);
-    switch (stands) {
-        .waiting => return,
-        .green => {
-            outcome.* = .{ .green = now.html_url };
-            try say.note(io, "{s}: its {s} is green, {s}", .{ head.name, purpose.noun(), now.html_url });
-            state.* = .done;
-            return;
-        },
-        .unacquired => if (running.reruns < unacquired_reruns) {
-            running.reruns += 1;
-            const names = try notPassed(a, job_list);
-            for (job_list) |job| if (!job.passed()) {
-                _ = running.said.remove(job.name);
-            };
-            try say.note(io, "{s}: GitHub gave {s} no runner; re-running its jobs, {d} of {d}", .{ head.name, names, running.reruns, unacquired_reruns });
-            github.rerunFailed(api, head.repository, running.id, &problem) catch |err| {
+    switch (state.*) {
+        .looking => |*looking| {
+            const shown = github.newestRun(api, head.repository, head.ref, head.sha, looking.since, &problem) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                outcome.* = .{ .red = try a.print("its jobs with no runner could not be run again: {s} ({s})", .{ problem.what, now.html_url }) };
-                try say.note(io, "{s}: {s}", .{ head.name, outcome.red });
-                state.* = .done;
+                return say.note(io, "{s}: {s}; looking again", .{ head.name, problem.what });
+            };
+            const found = shown orelse {
+                looking.looks += 1;
+                if (looking.looks == looks_for_run) {
+                    try say.note(io, "{s}: GitHub shows no run of {s} on {s} at {s} after {d} looks", .{ head.name, workflow, head.ref, head.sha[0..12], looks_for_run });
+                    state.* = .done;
+                }
                 return;
             };
-            running.attempt = now.run_attempt + 1;
-            return;
+            try say.note(io, "{s}: its ci run is {s}", .{ head.name, found.html_url });
+            state.* = .{ .running = .{ .id = found.id } };
         },
-        .red => {},
+        .running => |*running| {
+            const job_list = github.jobs(api, head.repository, running.id, &problem) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                return say.note(io, "{s}: {s}; looking again", .{ head.name, problem.what });
+            };
+            look(running, job_list);
+            const ended = job_list.len != 0 and for (job_list) |job| {
+                if (job.active()) break false;
+            } else true;
+            if (ended) state.* = .done;
+        },
+        .pending, .done => {},
     }
-    const red = try notPassed(a, job_list);
-    outcome.* = .{ .red = if (stands == .unacquired)
-        try a.print("GitHub gave {s} no runner, re-run {d} times ({s}): they never ran, so the {s} neither passed nor failed", .{ red, unacquired_reruns, now.html_url, purpose.noun() })
-    else
-        try a.print("its {s} is {s} ({s}): {s}", .{ purpose.noun(), now.conclusion orelse "unfinished", if (red.len == 0) "no job named" else red, now.html_url }) };
-    try say.note(io, "{s}: {s}", .{ head.name, outcome.red });
-    state.* = .done;
 }
 
-/// A look GitHub left unanswered: taken again, a few in a row at most, then the proof refused.
-fn missed(io: Io, a: std.mem.Allocator, head: Head, state: *State, outcome: *Outcome, err: github.Error, problem: github.Problem) !void {
-    if (err == error.OutOfMemory) return error.OutOfMemory;
-    const running = &state.running;
-    if (running.misses == unanswered_looks) {
-        outcome.* = .{ .red = try a.print("GitHub did not answer {d} looks in a row at run {d}: {s}", .{ unanswered_looks, running.id, problem.what }) };
-        try say.note(io, "{s}: {s}", .{ head.name, outcome.red });
-        state.* = .done;
-        return;
-    }
-    running.misses += 1;
-    try say.note(io, "{s}: {s}; looking again, {d} of {d}", .{ head.name, problem.what, running.misses, unanswered_looks });
-}
-
-test "heads that arrive while runs go are dispatched within the release budget, queued until they fit" {
+test "heads are dispatched within the release budget, queued until they fit" {
     const linux: Demand = .{ .jobs = 6, .macos = 1 };
     const sha = "0000000000000000000000000000000000000000";
-    var heads: std.ArrayList(Head) = .empty;
-    defer heads.deinit(std.testing.allocator);
-    var states: std.ArrayList(State) = .empty;
-    defer states.deinit(std.testing.allocator);
-    const gpa = std.testing.allocator;
-    for (0..2) |_| {
-        try heads.append(gpa, .{ .name = "a", .repository = "o/a", .ref = "release/v0.1.1", .sha = sha, .tier = "release", .demand = linux });
-        try states.append(gpa, .pending);
-    }
-    // Two fit beside each other (12 of 14 jobs); a third arriving waits.
-    try std.testing.expectEqual(0, next(states.items, heads.items, releases, &.{}).?);
-    states.items[0] = .{ .looking = .{ .since = "" } };
-    try std.testing.expectEqual(1, next(states.items, heads.items, releases, &.{}).?);
-    states.items[1] = .{ .looking = .{ .since = "" } };
-    try heads.append(gpa, .{ .name = "b", .repository = "o/b", .ref = "release/v0.2.0", .sha = sha, .tier = "release", .demand = linux });
-    try states.append(gpa, .pending);
-    try std.testing.expectEqual(null, next(states.items, heads.items, releases, &.{}));
-    // One ends: the head that arrived goes.
-    states.items[0] = .done;
-    try std.testing.expectEqual(2, next(states.items, heads.items, releases, &.{}).?);
+    const one: Head = .{ .name = "a", .repository = "o/a", .ref = "main", .sha = sha, .tier = "ci", .demand = linux };
+    const heads = [_]Head{ one, one, .{ .name = "b", .repository = "o/b", .ref = "main", .sha = sha, .tier = "ci", .demand = linux } };
+    var states = [_]State{ .pending, .pending, .pending };
+    // Two fit beside each other (12 of 14 jobs); a third waits.
+    try std.testing.expectEqual(0, next(&states, &heads, releases, &.{}).?);
+    states[0] = .{ .looking = .{ .since = "" } };
+    try std.testing.expectEqual(1, next(&states, &heads, releases, &.{}).?);
+    states[1] = .{ .looking = .{ .since = "" } };
+    try std.testing.expectEqual(null, next(&states, &heads, releases, &.{}));
+    // One ends: the third goes.
+    states[0] = .done;
+    try std.testing.expectEqual(2, next(&states, &heads, releases, &.{}).?);
     // macOS is held to its own share: two runs of two macOS jobs each never go at once.
     const mac: Demand = .{ .jobs = 2, .macos = 2 };
-    const pair = [_]Head{ .{ .name = "m", .repository = "o/m", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = mac }, .{ .name = "n", .repository = "o/n", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = mac } };
+    const pair = [_]Head{ .{ .name = "m", .repository = "o/m", .ref = "main", .sha = sha, .tier = "ci", .demand = mac }, .{ .name = "n", .repository = "o/n", .ref = "main", .sha = sha, .tier = "ci", .demand = mac } };
     var pair_states = [_]State{ .{ .looking = .{ .since = "" } }, .pending };
     try std.testing.expectEqual(null, next(&pair_states, &pair, releases, &.{}));
     try std.testing.expect(releases.jobs <= 14 and releases.macos <= 3);
-}
-
-test "a head waits on a red run it depends on, directly or through a head that waits on it, and on no other" {
-    const sha = "0000000000000000000000000000000000000000";
-    const plain: Head = .{ .name = "core", .repository = "o/core", .ref = "release/v0.1.1", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } };
-    var on_core = plain;
-    on_core.needs = &.{0};
-    var on_waiting = plain;
-    on_waiting.needs = &.{1};
-    var on_green = plain;
-    on_green.needs = &.{2};
-    // core red, a head pinning it waiting on it, a green head: one pinning core waits on it,
-    // one pinning the head that waits waits on core too, one pinning only the green head goes.
-    const states = [_]State{ .done, .done, .done, .pending };
-    const outcomes = [_]Outcome{ .{ .red = "linux" }, .{ .waits = 0 }, .{ .green = "page" }, .{ .green = "" } };
-    try std.testing.expectEqual(0, redNeed(on_core, &states, &outcomes).?);
-    try std.testing.expectEqual(0, redNeed(on_waiting, &states, &outcomes).?);
-    try std.testing.expectEqual(null, redNeed(on_green, &states, &outcomes));
-    try std.testing.expectEqual(null, redNeed(plain, &states, &outcomes));
-    // A head it needs still going: dispatched beside it, as it may yet be green.
-    const going = [_]State{ .{ .looking = .{ .since = "" } }, .done, .done, .pending };
-    try std.testing.expectEqual(null, redNeed(on_core, &going, &outcomes));
-}
-
-test "a feed hands each head added to its prover once, in order, and each outcome back to its owner" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const io = std.testing.io;
-    var feed: Feed = .{};
-    const sha = "0000000000000000000000000000000000000000";
-    const head: Head = .{ .name = "a", .repository = "o/a", .ref = "release/v0.1.1", .sha = sha, .tier = "release", .demand = .{ .jobs = 1, .macos = 0 } };
-    try feed.add(io, head);
-    try feed.add(io, head);
-    var fed: Fed = .{ .feed = &feed, .io = io, .a = a };
-    const first = try fed.more();
-    try std.testing.expectEqual(2, first.heads.len);
-    try std.testing.expect(!first.closed);
-    try feed.add(io, head);
-    feed.close(io);
-    const second = try fed.more();
-    try std.testing.expectEqual(1, second.heads.len);
-    try std.testing.expect(second.closed);
-    try fed.tell(2, .{ .waits = 0 });
-    try fed.tell(0, .{ .green = "page" });
-    const got = try feed.take(io, a, false);
-    try std.testing.expectEqual(2, got.events.len);
-    try std.testing.expectEqual(2, got.events[0].index);
-    try std.testing.expect(!got.finished);
-    feed.finish(io, null);
-    const last = try feed.take(io, a, true);
-    try std.testing.expectEqual(0, last.events.len);
-    try std.testing.expect(last.finished);
-    // What the feed's lists hold lives in the allocator they share with the prover's thread.
-    var guard = feed.shared.acquireUncancelable(io);
-    defer guard.deinit(io);
-    guard.value().heads.deinit(std.heap.smp_allocator);
-    guard.value().events.deinit(std.heap.smp_allocator);
 }
