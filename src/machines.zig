@@ -10,6 +10,7 @@
 //! command's stdin; bay there checks it out in a repository of its own and runs
 //! the package's gate, and its output comes back a line at a time, named.
 const std = @import("std");
+const strand = @import("strand");
 const Io = std.Io;
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
@@ -45,10 +46,10 @@ pub fn load(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
 const Parsed = union(enum) { machines: []const Machine, invalid: []const u8 };
 
 fn parse(a: std.mem.Allocator, source: [:0]const u8) error{OutOfMemory}!Parsed {
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
-    const machines = std.zon.parse.fromSlice([]const Machine, .{ .gpa = a, .arena = a, .source = source, .diagnostics = &diagnostics }) catch |err| switch (err) {
+    var diagnostics: strand.core.Diagnostics = .{};
+    const machines = strand.zon.parseLeaky([]const Machine, a, source, .{ .diagnostics = &diagnostics }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.ParseZon => return .{ .invalid = try a.print("{f}", .{diagnostics.fmt(file_name)}) },
+        else => return .{ .invalid = try a.print("{s}:{d}:{d}: {t}", .{ file_name, diagnostics.line orelse 1, diagnostics.column orelse 1, err }) },
     };
     for (machines, 0..) |machine, index| {
         if (machine.name.len == 0 or machine.bay.len == 0 or machine.directory.len == 0)

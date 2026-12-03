@@ -3,6 +3,7 @@
 //! authorizes it; GITHUB_API_URL, as GitHub's own runners set it, names another
 //! server (GitHub Enterprise, or a test's).
 const std = @import("std");
+const strand = @import("strand");
 const Io = std.Io;
 const download = @import("download.zig");
 
@@ -84,7 +85,7 @@ pub const Release = struct {
 
 /// A release as GitHub answers it.
 pub fn readRelease(a: std.mem.Allocator, body: []const u8) !Release {
-    return std.json.parseFromSliceLeaky(Release, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    return strand.json.parseLeaky(Release, a, body, .{ .ignore_unknown_fields = true });
 }
 
 pub const Error = error{ OutOfMemory, GitHub };
@@ -105,7 +106,7 @@ pub fn publish(api: Api, repository: []const u8, tag: []const u8, notes: []const
         if (held.status == .ok) break :found try parse(a, held.body, at_tag, problem);
         if (held.status != .not_found) return fail(a, problem, "{s} answered {d}: {s}", .{ at_tag, @backingInt(held.status), held.body });
         const releases = try a.print("{s}/repos/{s}/releases", .{ api.base, repository });
-        const made = try request(api, .POST, releases, try releaseBody(a, tag, notes, latest), "application/json", problem);
+        const made = try request(api, .POST, releases, try releaseBody(a, tag, notes, latest, problem), "application/json", problem);
         if (made.status != .created) return fail(a, problem, "{s} answered {d}: {s}", .{ releases, @backingInt(made.status), made.body });
         break :found try parse(a, made.body, releases, problem);
     };
@@ -126,17 +127,30 @@ pub fn publish(api: Api, repository: []const u8, tag: []const u8, notes: []const
 
 /// The new release GitHub is asked to make: its tag, named by it, with `notes`, and whether it
 /// becomes the repository's latest (GitHub makes a new release the latest unless told not to).
-fn releaseBody(a: std.mem.Allocator, tag: []const u8, notes: []const u8, latest: bool) Error![]const u8 {
+fn releaseBody(a: std.mem.Allocator, tag: []const u8, notes: []const u8, latest: bool, problem: *Problem) Error![]const u8 {
+    return json(a, .{ .tag_name = tag, .name = tag, .body = notes, .make_latest = if (latest) "true" else "false" }, problem);
+}
+
+/// `value` as the JSON a request sends, written by strand's checked writer: text that is no
+/// UTF-8 (notes read from a CHANGELOG) is refused by name, never sent as JSON GitHub would refuse.
+fn json(a: std.mem.Allocator, value: anytype, problem: *Problem) Error![]const u8 {
     var body: Io.Writer.Allocating = .init(a);
-    std.json.Stringify.value(.{ .tag_name = tag, .name = tag, .body = notes, .make_latest = if (latest) "true" else "false" }, .{}, &body.writer) catch return error.OutOfMemory;
+    strand.json.write(&body.writer, value, .{}) catch |err| switch (err) {
+        error.WriteFailed, error.OutOfMemory => return error.OutOfMemory,
+        else => return fail(a, problem, "bay cannot send this to GitHub as JSON ({t})", .{err}),
+    };
     return body.written();
 }
 
 test "a release on an older line asks GitHub to keep the latest release, and one on the default branch to be it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    try std.testing.expectEqualStrings("{\"tag_name\":\"v0.8.1\",\"name\":\"v0.8.1\",\"body\":\"Fixed.\",\"make_latest\":\"false\"}", try releaseBody(arena.allocator(), "v0.8.1", "Fixed.", false));
-    try std.testing.expectEqualStrings("{\"tag_name\":\"v0.9.0\",\"name\":\"v0.9.0\",\"body\":\"New.\",\"make_latest\":\"true\"}", try releaseBody(arena.allocator(), "v0.9.0", "New.", true));
+    var problem: Problem = .{};
+    try std.testing.expectEqualStrings("{\"tag_name\":\"v0.8.1\",\"name\":\"v0.8.1\",\"body\":\"Fixed.\",\"make_latest\":\"false\"}", try releaseBody(arena.allocator(), "v0.8.1", "Fixed.", false, &problem));
+    try std.testing.expectEqualStrings("{\"tag_name\":\"v0.9.0\",\"name\":\"v0.9.0\",\"body\":\"New.\",\"make_latest\":\"true\"}", try releaseBody(arena.allocator(), "v0.9.0", "New.", true, &problem));
+    // Notes that are no UTF-8 are refused by name, never sent for GitHub to refuse.
+    try std.testing.expectError(error.GitHub, releaseBody(arena.allocator(), "v0.9.1", "caf\xe9", false, &problem));
+    try std.testing.expectEqualStrings("bay cannot send this to GitHub as JSON (InvalidUtf8)", problem.what);
 }
 
 /// A name of letters, digits, `.`, `-` and `_`: one that needs no escaping in a
@@ -301,33 +315,33 @@ pub fn verdict(ran: Run, job_list: []const Job) Verdict {
 
 /// A run as GitHub's `GET /repos/{owner}/{repo}/actions/runs/{id}` answers it.
 pub fn readRun(a: std.mem.Allocator, body: []const u8) !Run {
-    return std.json.parseFromSliceLeaky(Run, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    return strand.json.parseLeaky(Run, a, body, .{ .ignore_unknown_fields = true });
 }
 
 /// The jobs as `GET /repos/{owner}/{repo}/actions/runs/{id}/jobs` answers them.
 pub fn readJobs(a: std.mem.Allocator, body: []const u8) ![]const Job {
     const Listing = struct { jobs: []const Job = &.{} };
-    return (try std.json.parseFromSliceLeaky(Listing, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })).jobs;
+    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true })).jobs;
 }
 
 /// The runs as `GET /repos/{owner}/{repo}/actions/runs` answers them.
 pub fn readRuns(a: std.mem.Allocator, body: []const u8) ![]const Run {
     const Listing = struct { workflow_runs: []const Run = &.{} };
-    return (try std.json.parseFromSliceLeaky(Listing, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })).workflow_runs;
+    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true })).workflow_runs;
 }
 
 /// How many runs `GET /repos/{owner}/{repo}/actions/runs` holds in all (`total_count`), where
 /// its page shows only the first.
 pub fn readRunCount(a: std.mem.Allocator, body: []const u8) !u64 {
     const Listing = struct { total_count: u64 = 0 };
-    return (try std.json.parseFromSliceLeaky(Listing, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always })).total_count;
+    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true })).total_count;
 }
 
 /// The repositories as `GET /user/repos` and `GET /users/{owner}/repos` answer them, `owner/name`
 /// each.
 pub fn readRepositories(a: std.mem.Allocator, body: []const u8) ![]const []const u8 {
     const Listed = struct { full_name: []const u8 };
-    const listed = try std.json.parseFromSliceLeaky([]const Listed, a, body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    const listed = try strand.json.parseLeaky([]const Listed, a, body, .{ .ignore_unknown_fields = true });
     const names = try a.alloc([]const u8, listed.len);
     for (listed, names) |one, *name| name.* = one.full_name;
     return names;
@@ -396,9 +410,7 @@ pub fn runsGoing(api: Api, repository: []const u8, problem: *Problem) Error![]co
 pub fn dispatch(api: Api, repository: []const u8, workflow: []const u8, ref: []const u8, inputs: []const u8, problem: *Problem) Error!void {
     const a = api.a;
     const url = try a.print("{s}/repos/{s}/actions/workflows/{s}/dispatches", .{ api.base, repository, workflow });
-    var ref_json: Io.Writer.Allocating = .init(a);
-    std.json.Stringify.value(ref, .{}, &ref_json.writer) catch return error.OutOfMemory;
-    const body = try a.print("{{\"ref\":{s},\"inputs\":{s}}}", .{ ref_json.written(), inputs });
+    const body = try a.print("{{\"ref\":{s},\"inputs\":{s}}}", .{ try json(a, ref, problem), inputs });
     const sent = try request(api, .POST, url, body, "application/json", problem);
     if (sent.status != .no_content) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(sent.status), sent.body });
 }
@@ -469,7 +481,7 @@ pub fn releaseNotes(api: Api, repository: []const u8, tag: []const u8, problem: 
     if (answer.status == .not_found) return null;
     if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
     const Held = struct { body: ?[]const u8 = null };
-    const held = std.json.parseFromSliceLeaky(Held, a, answer.body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch |err| switch (err) {
+    const held = strand.json.parseLeaky(Held, a, answer.body, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return fail(a, problem, "{s} answered a release bay cannot read", .{url}),
     };

@@ -20,7 +20,9 @@
 //! section). A commit gated green whose landing did not go is recorded in bay's data
 //! directory on this machine, so the next run lands it without gating it again.
 const std = @import("std");
+const strand = @import("strand");
 const aegis = @import("aegis");
+const almanac = @import("almanac");
 const airlock = @import("airlock");
 const own = @import("own");
 const intake = @import("intake.zig");
@@ -2013,7 +2015,7 @@ fn policyOf(c: Context, directory: []const u8) !Policy {
         else => return err,
     };
     const Config = struct { policy: ?[]const u8 = null };
-    const config = std.json.parseFromSliceLeaky(Config, c.a, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch |err| switch (err) {
+    const config = strand.json.parseLeaky(Config, c.a, text, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .unreadable,
     };
@@ -2642,6 +2644,13 @@ const PlanSpec = struct {
     reaches: []const []const u8,
 };
 
+/// A plan's spec as the JSON its member build reads (`planMember`).
+fn planText(a: std.mem.Allocator, spec: PlanSpec) ![]const u8 {
+    var out: Io.Writer.Allocating = .init(a);
+    try strand.json.write(&out.writer, spec, .{});
+    return out.written();
+}
+
 /// The variable a plan's member build is told its share of the train's jobs by, which it
 /// builds with (`-j`): named by bay for its own children, never a person's.
 const build_jobs_variable = "BAY_TRAIN_BUILD_JOBS";
@@ -2717,7 +2726,7 @@ fn planBuilds(c: Context, cars: []const each.Car, builds: []const PlanBuild, kep
             .kept = kept,
             .reaches = build.reaches,
         };
-        try dir.writeFile(c.io, .{ .sub_path = "spec.json", .data = try std.json.Stringify.valueAlloc(c.a, spec, .{}) });
+        try dir.writeFile(c.io, .{ .sub_path = "spec.json", .data = try planText(c.a, spec) });
         const environ = try c.a.create(std.process.Environ.Map);
         environ.* = try build.planned.environ.clone(c.a);
         // Its share, which it builds with, and which the tools it runs read as theirs.
@@ -2739,7 +2748,7 @@ pub fn planMember(c: Context, path: []const u8) !void {
     var plan = c;
     plan.package = std.fs.path.dirname(path) orelse ".";
     const text = try read(plan, std.fs.path.basename(path)) orelse try say.fail(c.io, "no plan at {s}", .{path});
-    const spec = try std.json.parseFromSliceLeaky(PlanSpec, c.a, text, .{ .allocate = .alloc_always });
+    const spec = try strand.json.parseLeaky(PlanSpec, c.a, text, .{});
     const after_text = try read(plan, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon beside {s}", .{path});
     const log = try read(plan, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md beside {s}", .{path});
     // What the train runs in it, run as a dry run (its tidy, and the `generate` step after),
@@ -2863,12 +2872,10 @@ fn moved(a: std.mem.Allocator, before: []const manifest.Dependency, after: []con
 
 /// `YYYY-MM-DD` of the current UTC day, which a release is dated with.
 fn today(a: std.mem.Allocator, io: Io) ![]const u8 {
-    const now = try aegis.units.Instant(.real, .second, i64).fromTimestamp(Io.Clock.real.now(io), .down);
-    // The epoch's calendar counts seconds from 1970 up: a clock set before it reads as 1970.
-    const seconds: u64 = @intCast(@max(0, now.raw())); // safe: clamped to zero and up
-    const day = (std.time.epoch.EpochSeconds{ .secs = seconds }).getEpochDay().calculateYearDay();
-    const month_day = day.calculateMonthDay();
-    return a.print("{d:0>4}-{d:0>2}-{d:0>2}", .{ day.year, month_day.month.numeric(), month_day.day_index + 1 });
+    const day = (try almanac.instant.toDateTime(almanac.now(io), .utc)).date;
+    var out: Io.Writer.Allocating = .init(a);
+    try day.format(&out.writer);
+    return out.written();
 }
 
 /// "a", "a and b", "a, b and c".

@@ -29,6 +29,22 @@
             .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#f84a1b687d93fb6f45292427ad5fcbabbaa0784e",
             .hash = "warp-0.5.1-JASxFcBdMQDX6fs8eydVVddfgsJRcWLjhSFtWy-nb4I1",
         },
+
+        // JSON and ZON read and written bounded: GitHub's answers, the toolchain and NuGet
+        // indexes, the advisories, a train's plan, bay.work, machines.zon and the install
+        // records. Pinned at its land/strand-train commit, which the train moves onto strand's
+        // version commit.
+        .strand = .{
+            .url = "git+https://github.com/pedronaugusto/strand#4506032b5c09468bc1eb89214eece1a59beb57dc",
+            .hash = "strand-0.15.0-8LNWVrAzJwCSdpPei9wqF9sYlcFq-AL6_nmCrFS43143",
+        },
+
+        // The UTC dates and times bay writes: a release's date, when a lock was taken, and the
+        // earliest a dispatched run can have been made.
+        .almanac = .{
+            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.1.0#5a1d37178fd92285239255fcc5732e3092ec1648",
+            .hash = "almanac-0.1.0-sQeSOV6ECgAZO01NEt__55xVYapL91POS9G0VdwW-9S5",
+        },
     },
     .dev_dependencies = .{
         .preflight = .{

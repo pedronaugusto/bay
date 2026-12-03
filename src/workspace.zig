@@ -8,6 +8,7 @@
 //! is what builds, so a change in one is tested against the others before it
 //! lands anywhere.
 const std = @import("std");
+const strand = @import("strand");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const say = @import("say.zig");
@@ -87,17 +88,24 @@ fn identity(io: Io, a: std.mem.Allocator, directory: []const u8) !Identity {
     return .{ .name = parsed.name, .fingerprint = parsed.fingerprint };
 }
 
+/// What `bay.work` holds.
+const Work = struct { members: []const []const u8 };
+
+test "a bay.work that is no UTF-8 is refused, as ZON is UTF-8" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const work = try strand.zon.parseLeaky(Work, arena.allocator(), ".{ .members = .{ \"cafe\" } }", .{});
+    try std.testing.expectEqualStrings("cafe", work.members[0]);
+    try std.testing.expectError(error.InvalidUtf8, strand.zon.parseLeaky(Work, arena.allocator(), ".{ .members = .{ \"caf\xe9\" } }", .{}));
+}
+
 /// Every member of the workspace found from `from` up, as absolute directories
 /// in the order `bay.work` lists them; null outside a workspace.
 pub fn all(io: Io, a: std.mem.Allocator, from: []const u8) !?[]const []const u8 {
     const found = try find(io, a, from) orelse return null;
-    const Work = struct { members: []const []const u8 };
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
-    // ZON is UTF-8, which std's literal parsing takes for granted (`manifest.parse`).
-    const read = if (std.unicode.utf8ValidateSlice(found.text)) std.zon.parse.fromSlice(Work, .{ .gpa = a, .arena = a, .source = found.text, .diagnostics = &diagnostics }) else error.ParseZon;
-    const work = read catch |err| switch (err) {
-        error.ParseZon => try say.fail(io, "{s} is not a workspace bay can read: .{{ .members = .{{ \"dir\", ... }} }}", .{found.path}),
+    const work = strand.zon.parseLeaky(Work, a, found.text, .{}) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
+        else => try say.fail(io, "{s} is not a workspace bay can read: .{{ .members = .{{ \"dir\", ... }} }}", .{found.path}),
     };
     const directory = std.fs.path.dirname(found.path).?; // safe: a found file has a directory
     var list: std.ArrayList([]const u8) = .empty;

@@ -8,6 +8,7 @@
 //! covers: Windows locks the whole of a locked file, so the one refused could not read it there.
 const std = @import("std");
 const aegis = @import("aegis");
+const almanac = @import("almanac");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const dirs = @import("dirs.zig");
@@ -81,11 +82,8 @@ fn take(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, k
     };
     errdefer file.close(io);
     // What holds it, for the one refused.
-    const now = try aegis.units.Instant(.real, .second, i64).fromTimestamp(Io.Clock.real.now(io), .down);
-    // A clock set before 1970 reads as midnight.
-    const seconds: u64 = @intCast(@max(0, now.raw())); // safe: clamped to zero and up
-    const day = (std.time.epoch.EpochSeconds{ .secs = seconds }).getDaySeconds();
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = holder_path, .data = try a.print("since {d:0>2}:{d:0>2} UTC", .{ day.getHoursIntoDay(), day.getMinutesIntoHour() }) });
+    const time = (try almanac.instant.toDateTime(almanac.now(io), .utc)).time;
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = holder_path, .data = try a.print("since {d:0>2}:{d:0>2} UTC", .{ time.hour.raw(), time.minute.raw() }) });
     // Owned from here: its owner binds it where the caller keeps it.
     return .{ .held = .{ .file = .init(file) } };
 }

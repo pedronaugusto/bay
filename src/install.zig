@@ -5,6 +5,7 @@
 //! directory, so `bay uninstall` removes exactly that and `--update` follows the
 //! ref an install came from.
 const std = @import("std");
+const strand = @import("strand");
 const intake = @import("intake.zig");
 const airlock = @import("airlock");
 const ensign = @import("ensign");
@@ -262,12 +263,11 @@ fn defaultPrefix(c: Context) ![]const u8 {
 
 fn load(c: Context) !std.ArrayList(Record) {
     const path = try std.fs.path.join(c.a, &.{ try dirs.data(c.io, c.a, c.environ), "installed.zon" });
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
     const text = if (intake.readFile(c.io, Io.Dir.cwd(), path, c.a, .fromRaw(1 << 24))) |taken| taken.readForParse() else |err| switch (err) {
         error.FileNotFound => return .empty,
         else => return err,
     };
-    const records = std.zon.parse.fromSlice(Records, .{ .gpa = c.a, .arena = c.a, .source = try c.a.dupeSentinel(u8, text, 0), .diagnostics = &diagnostics, .ignore_unknown_fields = true }) catch
+    const records = strand.zon.parseLeaky(Records, c.a, text, .{ .ignore_unknown_fields = true }) catch
         try say.fail(c.io, "{s} is not a record bay can read", .{path});
     var list: std.ArrayList(Record) = .empty;
     try list.appendSlice(c.a, records.installs);
@@ -278,7 +278,7 @@ fn save(c: Context, records: []const Record) !void {
     const data = try dirs.data(c.io, c.a, c.environ);
     try Io.Dir.cwd().createDirPath(c.io, data);
     var out: Io.Writer.Allocating = .init(c.a);
-    try std.zon.stringify.serialize(Records{ .installs = records }, .{}, &out.writer);
+    try strand.zon.write(&out.writer, Records{ .installs = records }, .{});
     try out.writer.writeByte('\n');
     _ = try airlock.writeFile(c.io, Io.Dir.cwd(), try std.fs.path.join(c.a, &.{ data, "installed.zon" }), out.written(), .{});
 }

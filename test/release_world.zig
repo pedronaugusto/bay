@@ -472,7 +472,9 @@ pub const tool_build = gate_build ++
     \\
 ;
 
-/// The tool's generator, refusing every key of ci/preflight.json it does not know.
+/// The tool's generator, refusing every key of ci/preflight.json it does not know. It reads
+/// with std.json, not strand: it is the fixture package's own program, built with std alone,
+/// as a package's generator may be, and bay never runs it but through `zig build generate`.
 pub fn toolGenerator(a: std.mem.Allocator, known: []const u8) ![]const u8 {
     return a.print(
         \\const std = @import("std");

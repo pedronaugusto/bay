@@ -3,6 +3,7 @@
 //! ziglang.org, its digest and minisign signature verified, unpacked under bay's
 //! data directory in `zig/<version>`, and used from there without the network.
 const std = @import("std");
+const strand = @import("strand");
 const intake = @import("intake.zig");
 const archive_ = @import("archive.zig");
 const warp = @import("warp");
@@ -145,10 +146,10 @@ pub const LookupError = error{ UnknownVersion, NoBuildForHost, InvalidIndex, Inv
 /// A release is found by its version; a development version only as the
 /// index's `master`, when that is exactly it.
 pub fn lookup(a: std.mem.Allocator, text: []const u8, version: []const u8, target: []const u8) LookupError!Build {
-    const index = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |err| switch (err) {
+    const index = (strand.json.parseStdValue(a, text, .{}) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         else => return error.InvalidIndex,
-    };
+    }).value;
     if (index != .object) return error.InvalidIndex;
     const release = if (index.object.get("master")) |master| match: {
         if (master != .object) return error.InvalidIndex;
@@ -177,7 +178,7 @@ fn string(object: std.json.Value, field: []const u8) ?[]const u8 {
 /// The versions the index `text` has, newest first as it lists them; master by
 /// the development version it is.
 fn known(a: std.mem.Allocator, text: []const u8) ![]const u8 {
-    const index = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch return "nothing bay can read";
+    const index = (strand.json.parseStdValue(a, text, .{}) catch return "nothing bay can read").value;
     if (index != .object) return "nothing bay can read";
     var list: std.ArrayList(u8) = .empty;
     var it = index.object.iterator();
@@ -324,8 +325,7 @@ pub fn globalCache(io: Io, a: std.mem.Allocator, zig: []const u8) ![]const u8 {
     const result = intake.run(a, io, .{ .argv = &.{ zig, "env" }, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
         try say.fail(io, "could not run {s} env: {t}", .{ zig, err });
     const Env = struct { global_cache_dir: []const u8 };
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
-    const env = std.zon.parse.fromSlice(Env, .{ .gpa = a, .arena = a, .source = try a.dupeSentinel(u8, result.stdout.readForParse(), 0), .diagnostics = &diagnostics, .ignore_unknown_fields = true }) catch
+    const env = strand.zon.parseLeaky(Env, a, result.stdout.readForParse(), .{ .ignore_unknown_fields = true }) catch
         try say.fail(io, "could not read {s} env", .{zig});
     return env.global_cache_dir;
 }

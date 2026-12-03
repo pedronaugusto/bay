@@ -179,14 +179,16 @@ pub fn dev(b: *std.Build, tools: type) void {
     tools.preflight.addCi(b, package, .{ .tests = ci_tests, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(600), .reason = "an end-to-end test builds its fixtures' packages with Zig from cold, a build runner each; a train builds every member's release commit before it moves and again as it lands, which a hosted Windows or macOS runner takes past four minutes" } }, .hardened = .{ .fuzz_step = "test", .tsan_step = "test" } });
 }
 
-/// bay's root module from `package`'s sources, built in `b`, with aegis, airlock, ensign, and hold
-/// and warp, which read the archives it unpacks.
+/// bay's root module from `package`'s sources, built in `b`, with aegis, airlock, ensign, hold
+/// and warp, which read the archives it unpacks, strand, which reads and writes its JSON and ZON, and almanac, its dates.
 fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.lang.Optimize) *std.Build.Module {
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
     const airlock = package.dependency("airlock", .{ .target = target, .optimize = optimize }).module("airlock");
     const ensign = package.dependency("ensign", .{ .target = target, .optimize = optimize }).module("ensign");
     const hold = package.dependency("hold", .{ .target = target, .optimize = optimize }).module("hold");
     const warp = package.dependency("warp", .{ .target = target, .optimize = optimize }).module("warp");
+    const strand = package.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand");
+    const almanac = package.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
     const own = b.addOptions();
     own.addOption([]const u8, "version", zon.version);
     own.addOption([]const u8, "date", released(zon.version));
@@ -196,6 +198,8 @@ fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget,
         .{ .name = "ensign", .module = ensign },
         .{ .name = "hold", .module = hold },
         .{ .name = "warp", .module = warp },
+        .{ .name = "strand", .module = strand },
+        .{ .name = "almanac", .module = almanac },
         .{ .name = "own", .module = own.createModule() },
     } });
 }
@@ -220,7 +224,8 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     step.dependOn(&b.addRunArtifact(link_test).step);
     check.dependOn(&link_test.step);
     // bay's readers of GitHub's answers, on answers GitHub gave (test/github/).
-    const github = b.createModule(.{ .root_source_file = package.path("src/github.zig"), .target = target, .optimize = optimize });
+    const strand = package.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand");
+    const github = b.createModule(.{ .root_source_file = package.path("src/github.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "strand", .module = strand }} });
     const answers = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = package.path("test/github.zig"),
         .target = target,

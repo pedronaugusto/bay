@@ -6,6 +6,7 @@
 //! unpacks (archive.zig) and handed to Zig by `zig fetch <dir>`, whose hash must be
 //! the pin's.
 const std = @import("std");
+const strand = @import("strand");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
 const Io = std.Io;
@@ -368,7 +369,7 @@ pub fn onNuget(url: []const u8) bool {
 const Resources = struct { base: []const u8, registrations: []const u8 };
 
 fn nugetResources(a: std.mem.Allocator, text: []const u8) !Resources {
-    const index = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+    const index = (try strand.json.parseStdValue(a, text, .{})).value;
     const list = switch (index) {
         .object => |object| switch (object.get("resources") orelse return error.Unreadable) {
             .array => |array| array.items,
@@ -404,14 +405,14 @@ fn nugetPackage(base: []const u8, url: []const u8) ?Package {
 }
 
 fn catalogEntry(a: std.mem.Allocator, text: []const u8) ![]const u8 {
-    return field(try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}), "catalogEntry") orelse error.Unreadable;
+    return field((try strand.json.parseStdValue(a, text, .{})).value, "catalogEntry") orelse error.Unreadable;
 }
 
 fn packageHash(a: std.mem.Allocator, text: []const u8, package: Package) error{ OutOfMemory, OtherPackage, NotSha512, Unreadable }![Sha512.digest_length]u8 {
-    const entry = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |err| switch (err) {
+    const entry = (strand.json.parseStdValue(a, text, .{}) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         else => return error.Unreadable,
-    };
+    }).value;
     // NuGet's ids are compared ignoring case; the catalog spells the id as its author did.
     if (!std.ascii.eqlIgnoreCase(field(entry, "id") orelse "", package.id) or !std.ascii.eqlIgnoreCase(field(entry, "version") orelse "", package.version)) return error.OtherPackage;
     if (!std.mem.eql(u8, field(entry, "packageHashAlgorithm") orelse "", "SHA512")) return error.NotSha512;

@@ -28,7 +28,9 @@
 //! a runner the account does not have, whoever holds them, and nothing more is dispatched until
 //! its jobs start.
 const std = @import("std");
+const strand = @import("strand");
 const aegis = @import("aegis");
+const almanac = @import("almanac");
 const airlock = @import("airlock");
 const Io = std.Io;
 const github = @import("github.zig");
@@ -341,7 +343,7 @@ fn matrix(a: std.mem.Allocator, ci: []const u8, key: []const u8) error{ OutOfMem
         const json = std.mem.trim(u8, lines.next() orelse return error.Unreadable, " \r");
         const Job = struct { os: []const u8 = "" };
         const Listing = struct { include: []const Job = &.{} };
-        const listed = std.json.parseFromSliceLeaky(Listing, a, json, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch |err| switch (err) {
+        const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Unreadable,
         };
@@ -422,13 +424,12 @@ fn record(io: Io, a: std.mem.Allocator, path: []const u8, id: u64) !void {
 /// A minute before now in GitHub's form, `YYYY-MM-DDTHH:MM:SSZ`: the earliest a run of a
 /// dispatch made now was made, a clock's skew allowed.
 fn dispatchedSince(io: Io, a: std.mem.Allocator) ![]const u8 {
-    const now = try aegis.units.Instant(.real, .second, i64).fromTimestamp(Io.Clock.real.now(io), .down);
-    const seconds: u64 = @intCast(@max(60, now.raw()) - 60); // safe: at least sixty before the subtraction
-    const epoch: std.time.epoch.EpochSeconds = .{ .secs = seconds };
-    const day = epoch.getEpochDay().calculateYearDay();
-    const month_day = day.calculateMonthDay();
-    const time = epoch.getDaySeconds();
-    return a.print("{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{ day.year, month_day.month.numeric(), month_day.day_index + 1, time.getHoursIntoDay(), time.getMinutesIntoHour(), time.getSecondsIntoMinute() });
+    const Seconds = aegis.units.Instant(.real, .second, i64);
+    const now = try Seconds.fromTimestamp(Io.Clock.real.now(io), .down);
+    var out: Io.Writer.Allocating = .init(a);
+    // Whole seconds, so RFC 3339's form has no fraction.
+    try almanac.text.writeTimestamp(&out.writer, now.saturatingSub(.fromRaw(60)), null);
+    return out.written();
 }
 
 /// How many times a run's jobs GitHub gave no runner are run again before the proof is refused.
