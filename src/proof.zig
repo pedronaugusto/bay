@@ -307,14 +307,19 @@ pub fn tierOf(ci: []const u8) ?[]const u8 {
     return if (offers(ci, "release")) "release" else null;
 }
 
-/// Whether ci.yml's dispatch offers `tier` among its tiers (`options: [...]`).
+/// Whether ci.yml's dispatch offers `tier` among its tiers.
 pub fn offers(ci: []const u8, tier: []const u8) bool {
-    const key = "options: [";
-    const at = std.mem.find(u8, ci, key) orelse return false;
-    const end = std.mem.findScalarPos(u8, ci, at, ']') orelse return false;
-    var names = std.mem.tokenizeAny(u8, ci[at + key.len .. end], ", ");
+    var names = options(ci);
     while (names.next()) |name| if (std.mem.eql(u8, name, tier)) return true;
     return false;
+}
+
+/// The tiers ci.yml's dispatch offers (`options: [...]`), in its order; none where it has no list.
+fn options(ci: []const u8) std.mem.TokenIterator(u8, .any) {
+    const key = "options: [";
+    const at = std.mem.find(u8, ci, key) orelse return std.mem.tokenizeAny(u8, "", ", ");
+    const end = std.mem.findScalarPos(u8, ci, at, ']') orelse return std.mem.tokenizeAny(u8, "", ", ");
+    return std.mem.tokenizeAny(u8, ci[at + key.len .. end], ", ");
 }
 
 test "the full tier is release where ci.yml's dispatch offers it, and none where it does not" {
@@ -340,24 +345,30 @@ pub fn demandOf(a: std.mem.Allocator, ci: []const u8, tier: []const u8) error{ O
 /// One matrix of ci.yml, its key's line followed by its JSON (`key: >-`, then the object), as
 /// preflight writes them; nothing where there is none.
 fn matrix(a: std.mem.Allocator, ci: []const u8, key: []const u8) error{ OutOfMemory, Unreadable }!Demand {
+    const json = try matrixText(ci, key) orelse return .{};
+    const Entry = struct { os: []const u8 = "" };
+    const Listing = struct { include: []const Entry = &.{} };
+    const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.Unreadable,
+    };
+    var demand: Demand = .{ .jobs = @intCast(listed.include.len) };
+    for (listed.include) |job| if (std.mem.startsWith(u8, job.os, "macos")) {
+        demand.macos += 1;
+    };
+    return demand;
+}
+
+/// The JSON of one matrix of ci.yml, the line after its key's (`key: >-`); null where ci.yml
+/// holds none.
+fn matrixText(ci: []const u8, key: []const u8) error{Unreadable}!?[]const u8 {
     var lines = std.mem.splitScalar(u8, ci, '\n');
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \r");
         if (!std.mem.startsWith(u8, trimmed, key) or !std.mem.eql(u8, trimmed[key.len..], ": >-")) continue;
-        const json = std.mem.trim(u8, lines.next() orelse return error.Unreadable, " \r");
-        const Job = struct { os: []const u8 = "" };
-        const Listing = struct { include: []const Job = &.{} };
-        const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.Unreadable,
-        };
-        var demand: Demand = .{ .jobs = @intCast(listed.include.len) };
-        for (listed.include) |job| if (std.mem.startsWith(u8, job.os, "macos")) {
-            demand.macos += 1;
-        };
-        return demand;
+        return std.mem.trim(u8, lines.next() orelse return error.Unreadable, " \r");
     }
-    return .{};
+    return null;
 }
 
 test "a run's demand is its gate beside the larger of its compile and run matrices, and one job more" {
@@ -384,9 +395,81 @@ test "a run's demand is its gate beside the larger of its compile and run matric
     try std.testing.expectEqual(20, (Demand{ .jobs = 37, .macos = 1 }).within(account).jobs);
 }
 
-/// The tiers whose runs prove a release, as preflight's ci.yml dispatches them: `ci`, what
-/// every landing runs; `release`, the release modes beside it; and `nightly`, the heavy legs.
-pub const tiers = [_][]const u8{ "ci", "release", "nightly" };
+/// A job of a tier: its name, and the work it does, the same in every tier that runs it (`jobsOf`).
+pub const Job = struct { name: []const u8, work: []const u8 };
+
+/// The matrices of a tier, as preflight hands them to its workflow (`<tier>-<matrix>`): the
+/// gate's jobs, and a split leg's compile and run jobs.
+const matrices = [_][]const u8{ "matrix", "compile-matrix", "run-matrix" };
+
+/// An object's member, as strand reads a JSON value.
+const Member = std.meta.Elem(@FieldType(strand.json.Value, "object"));
+
+/// The jobs of `tier` in ci.yml, each entry of its matrices in order. A job's work is its matrix
+/// and its entry less what names or bounds it (`name`, `job_timeout`, `cache_key`), as canonical
+/// JSON (RFC 8785): the ci tier's test job and the release tier's with the same step, arguments
+/// and machine are one job, and the release tier's source checks, which take `-Dci-release`, are
+/// not the ci tier's of the same name. A tier ci.yml holds no matrix of has no job.
+pub fn jobsOf(a: std.mem.Allocator, ci: []const u8, tier: []const u8) error{ OutOfMemory, Unreadable }![]const Job {
+    var jobs: std.ArrayList(Job) = .empty;
+    for (matrices) |kind| {
+        const json = try matrixText(ci, try a.print("{s}-{s}", .{ tier, kind })) orelse continue;
+        const Listing = struct { include: []const strand.json.Value = &.{} };
+        const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.Unreadable,
+        };
+        for (listed.include) |entry| {
+            const members = switch (entry) {
+                .object => |object| object,
+                else => return error.Unreadable,
+            };
+            var kept: std.ArrayList(Member) = .empty;
+            var name: []const u8 = "";
+            for (members) |member| {
+                if (std.mem.eql(u8, member.key, "name")) name = switch (member.value) {
+                    .string => |text| text,
+                    else => return error.Unreadable,
+                } else if (!std.mem.eql(u8, member.key, "job_timeout") and !std.mem.eql(u8, member.key, "cache_key")) try kept.append(a, member);
+            }
+            var work: Io.Writer.Allocating = .init(a);
+            work.writer.print("{s} ", .{kind}) catch return error.OutOfMemory;
+            strand.json.jcs.write(a, &work.writer, strand.json.Value{ .object = kept.items }, .{}) catch |err| switch (err) {
+                error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
+                else => return error.Unreadable,
+            };
+            try jobs.append(a, .{ .name = if (name.len == 0) work.written() else name, .work = work.written() });
+        }
+    }
+    return jobs.items;
+}
+
+test "a job is its work: the same step, arguments and machine in two tiers is one job, whatever its name and bounds; other arguments or another matrix are another" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ci =
+        \\      ci-matrix: >-
+        \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"","job_timeout":10,"cache_key":"a"},{"os":"ubuntu-latest","name":"test (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug","job_timeout":10,"cache_key":"b"}]}
+        \\      release-matrix: >-
+        \\        {"include":[{"cache_key":"c","job_timeout":20,"name":"test (ubuntu-latest, Debug)","args":"-Doptimize=debug","step":"ci-test","os":"ubuntu-latest"},{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"-Dci-release","job_timeout":20,"cache_key":"d"}]}
+        \\      release-run-matrix: >-
+        \\        {"include":[{"os":"ubuntu-latest","name":"run (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug"}]}
+        \\
+    ;
+    const in_ci = try jobsOf(a, ci, "ci");
+    const in_release = try jobsOf(a, ci, "release");
+    try std.testing.expectEqual(2, in_ci.len);
+    try std.testing.expectEqual(3, in_release.len);
+    try std.testing.expectEqualStrings("test (ubuntu-latest, Debug)", in_release[0].name);
+    try std.testing.expectEqualStrings(in_ci[1].work, in_release[0].work);
+    try std.testing.expectEqualStrings("source checks", in_release[1].name);
+    try std.testing.expect(!std.mem.eql(u8, in_ci[0].work, in_release[1].work));
+    // The same entry in the run matrix is a job of its own.
+    try std.testing.expect(!std.mem.eql(u8, in_release[0].work, in_release[2].work));
+    try std.testing.expectEqual(0, (try jobsOf(a, ci, "nightly")).len);
+    try std.testing.expectError(error.Unreadable, jobsOf(a, "      ci-matrix: >-\n        {\"include\":[1]}\n", "ci"));
+}
 
 /// What the runs of one tier at a commit show: one ended green (its page); one whose gate is
 /// green and that is still going (its page); one whose gate is green that ended otherwise (its
@@ -408,30 +491,175 @@ pub const Seen = union(enum) {
     }
 };
 
-/// The runs of each of `tiers` at `sha` in `repository`, each tier's best: a run counts once
-/// preflight's `proof` job has uploaded `preflight-<tier>-<sha>`, which it does only when the
-/// tier's gate is green, and then by how the run ended. GitHub keeps an artifact 90 days: a
-/// release's base is a head landed since.
-pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, problem: *github.Problem) github.Error![tiers.len]Seen {
-    var out: [tiers.len]Seen = @splat(.none);
-    for (tiers, &out) |tier, *best| {
-        const name = try api.a.print("preflight-{s}-{s}", .{ tier, sha });
-        for (try github.artifactsNamed(api, repository, name, problem)) |artifact| {
-            const made = artifact.workflow_run orelse continue;
-            if (!std.mem.eql(u8, made.head_sha, sha) or !std.mem.eql(u8, artifact.name, name)) continue;
-            const ran = try github.run(api, repository, made.id, problem);
-            if (!std.mem.eql(u8, ran.head_sha, sha)) continue;
-            const now: Seen = if (!ran.completed())
-                .{ .going = ran.html_url }
-            else if (std.mem.eql(u8, ran.conclusion orelse "", "success"))
-                .{ .green = ran.html_url }
-            else
-                .{ .red = .{ .page = ran.html_url, .conclusion = ran.conclusion orelse "unfinished" } };
-            if (now.rank() > best.rank()) best.* = now;
-            if (best.* == .green) break;
+/// The best run of `tier` at `sha` in `repository`: a run counts once preflight's `proof` job has
+/// uploaded `preflight-<tier>-<sha>`, which it does only when the tier's gate is green, and then
+/// by how the run ended. GitHub keeps an artifact 90 days: a release's base is a head landed since.
+pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, tier: []const u8, problem: *github.Problem) github.Error!Seen {
+    var best: Seen = .none;
+    const name = try api.a.print("preflight-{s}-{s}", .{ tier, sha });
+    for (try github.artifactsNamed(api, repository, name, problem)) |artifact| {
+        const made = artifact.workflow_run orelse continue;
+        if (!std.mem.eql(u8, made.head_sha, sha) or !std.mem.eql(u8, artifact.name, name)) continue;
+        const ran = try github.run(api, repository, made.id, problem);
+        if (!std.mem.eql(u8, ran.head_sha, sha)) continue;
+        const now: Seen = if (!ran.completed())
+            .{ .going = ran.html_url }
+        else if (std.mem.eql(u8, ran.conclusion orelse "", "success"))
+            .{ .green = ran.html_url }
+        else
+            .{ .red = .{ .page = ran.html_url, .conclusion = ran.conclusion orelse "unfinished" } };
+        if (now.rank() > best.rank()) best = now;
+        if (best == .green) break;
+    }
+    return best;
+}
+
+/// A tier as a release's proof reads it at a commit: its jobs, and what its runs there show.
+pub const Tier = struct { name: []const u8, jobs: []const Job, seen: Seen = .none };
+
+/// What proves a release cut from a commit: every job of its release tier green there, in any
+/// run.
+pub const Cover = struct {
+    tiers: []const Tier,
+    /// The tiers whose green runs together hold every job of the release tier, in ci.yml's
+    /// order: each chosen as the one that holds most of what the ones before it left.
+    proving: []const usize,
+    /// The jobs of the release tier no green run holds, by name; empty where it is proved.
+    missing: []const []const u8,
+    /// The tiers that hold every missing job, in ci.yml's order: the runs that would prove it.
+    holding: []const usize,
+};
+
+fn runs(tier: Tier, job: Job) bool {
+    for (tier.jobs) |one| if (std.mem.eql(u8, one.work, job.work)) return true;
+    return false;
+}
+
+/// Which of `tiers` prove `required`, the release tier's jobs, and what is missing where they do not.
+pub fn cover(a: std.mem.Allocator, required: []const Job, tiers: []const Tier) error{OutOfMemory}!Cover {
+    const left = try a.alloc(bool, required.len);
+    @memset(left, true);
+    var chosen_tiers: std.ArrayList(usize) = .empty;
+    while (true) {
+        var best: ?usize = null;
+        var best_count: usize = 0;
+        for (tiers, 0..) |tier, n| {
+            if (tier.seen != .green) continue;
+            var count: usize = 0;
+            for (required, left) |job, open| {
+                if (open and runs(tier, job)) count += 1;
+            }
+            if (count > best_count) {
+                best = n;
+                best_count = count;
+            }
+        }
+        const chosen = best orelse break;
+        try chosen_tiers.append(a, chosen);
+        for (required, left) |job, *open| {
+            if (runs(tiers[chosen], job)) open.* = false;
         }
     }
-    return out;
+    std.mem.sort(usize, chosen_tiers.items, {}, std.sort.asc(usize));
+    var missing: std.ArrayList([]const u8) = .empty;
+    for (required, left) |job, open| {
+        if (open) try missing.append(a, job.name);
+    }
+    var holding: std.ArrayList(usize) = .empty;
+    if (missing.items.len != 0) for (tiers, 0..) |tier, n| {
+        const all = for (required, left) |job, open| {
+            if (open and !runs(tier, job)) break false;
+        } else true;
+        if (all) try holding.append(a, n);
+    };
+    return .{ .tiers = tiers, .proving = chosen_tiers.items, .missing = missing.items, .holding = holding.items };
+}
+
+test "a release is proved by every job of its release tier green in any run: the release run alone, or the ci and nightly runs that hold its jobs between them; a job no green run holds is named" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const debug: Job = .{ .name = "test (Debug)", .work = "d" };
+    const safe: Job = .{ .name = "test (ReleaseSafe)", .work = "s" };
+    const fast: Job = .{ .name = "test (ReleaseFast)", .work = "f" };
+    const tsan: Job = .{ .name = "hardened-tsan", .work = "t" };
+    const required = [_]Job{ debug, safe, fast };
+    var tiers = [_]Tier{
+        .{ .name = "ci", .jobs = &.{debug}, .seen = .{ .green = "c" } },
+        .{ .name = "release", .jobs = &required },
+        .{ .name = "nightly", .jobs = &.{ safe, fast, tsan }, .seen = .{ .green = "n" } },
+    };
+    const both = try cover(a, &required, &tiers);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 2 }, both.proving);
+    try std.testing.expectEqual(0, both.missing.len);
+    // The release run green proves it alone.
+    tiers[1].seen = .{ .green = "r" };
+    try std.testing.expectEqualSlices(usize, &.{1}, (try cover(a, &required, &tiers)).proving);
+    // A nightly that does not run a release job: that job is missing, and only the release
+    // tier holds it.
+    tiers[1].seen = .none;
+    tiers[2].jobs = &.{ safe, tsan };
+    const lacking = try cover(a, &required, &tiers);
+    try std.testing.expectEqual(1, lacking.missing.len);
+    try std.testing.expectEqualStrings("test (ReleaseFast)", lacking.missing[0]);
+    try std.testing.expectEqualSlices(usize, &.{1}, lacking.holding);
+    // Nothing green: every job missing, the release tier holding them.
+    tiers[0].seen = .none;
+    tiers[2].seen = .{ .going = "n" };
+    const none = try cover(a, &required, &tiers);
+    try std.testing.expectEqual(0, none.proving.len);
+    try std.testing.expectEqual(3, none.missing.len);
+}
+
+/// Whether a release cut from `sha` in `repository` is proved, from ci.yml as it is at `sha`: the
+/// release tier's jobs, and the runs at `sha` of each tier ci.yml holds a matrix of that runs one
+/// (a push runs the ci tier, whether or not the dispatch offers it).
+pub fn proving(api: github.Api, repository: []const u8, sha: []const u8, ci: []const u8, problem: *github.Problem) (github.Error || error{Unreadable})!Cover {
+    const a = api.a;
+    const required = try jobsOf(a, ci, "release");
+    var tiers: std.ArrayList(Tier) = .empty;
+    for (try tierNames(a, ci)) |name| {
+        const tier: Tier = .{ .name = name, .jobs = try jobsOf(a, ci, name) };
+        const any = for (required) |job| {
+            if (runs(tier, job)) break true;
+        } else false;
+        if (!any) continue;
+        try tiers.append(a, .{ .name = name, .jobs = tier.jobs, .seen = try seen(api, repository, sha, name, problem) });
+    }
+    return cover(a, required, tiers.items);
+}
+
+/// The tiers ci.yml holds a matrix of (`<tier>-matrix`, `<tier>-compile-matrix`,
+/// `<tier>-run-matrix`), each once, in its order.
+fn tierNames(a: std.mem.Allocator, ci: []const u8) error{OutOfMemory}![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, ci, '\n');
+    while (lines.next()) |line| {
+        const key = std.mem.cutSuffix(u8, std.mem.trim(u8, line, " \r"), ": >-") orelse continue;
+        const name = for (matrices) |kind| {
+            const tier = std.mem.cutSuffix(u8, key, kind) orelse continue;
+            if (std.mem.cutSuffix(u8, tier, "-")) |cut| break cut;
+        } else continue;
+        // `release-run-matrix` ends in `-matrix` too: the longest kind names the tier.
+        const tier = for ([_][]const u8{ "-compile", "-run" }) |split| {
+            if (std.mem.cutSuffix(u8, name, split)) |cut| break cut;
+        } else name;
+        const known = for (names.items) |one| {
+            if (std.mem.eql(u8, one, tier)) break true;
+        } else false;
+        if (!known and tier.len != 0) try names.append(a, tier);
+    }
+    return names.items;
+}
+
+test "the tiers a release reads are the ones ci.yml holds a matrix of, each once" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const names = try tierNames(arena.allocator(), "      ci-matrix: >-\n        {}\n      release-matrix: >-\n        {}\n      release-run-matrix: >-\n        {}\n      nightly-compile-matrix: >-\n        {}\n      fuzz-minutes: x\n");
+    try std.testing.expectEqual(3, names.len);
+    try std.testing.expectEqualStrings("ci", names[0]);
+    try std.testing.expectEqualStrings("release", names[1]);
+    try std.testing.expectEqualStrings("nightly", names[2]);
 }
 
 /// A file the version commit changes from its base: its path from the top of the repository,

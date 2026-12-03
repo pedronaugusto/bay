@@ -447,7 +447,9 @@ fn warmed(fake: *const FakeGitHub, a: std.mem.Allocator, repository: []const u8)
     return false;
 }
 
-const green: [3]release_world.Ran = .{ .{ .ended = "success" }, .{ .ended = "success" }, .{ .ended = "success" } };
+/// A member's base whose ci and nightly runs ended green, holding every job of its release tier
+/// between them: no release run.
+const green: [3]release_world.Ran = .{ .{ .ended = "success" }, .none, .{ .ended = "success" } };
 
 test "a train releases each member on the green runs of the head it is cut from; one whose runs are not green is refused with nothing of it made, and a member not depending on it is released still" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -469,7 +471,7 @@ test "a train releases each member on the green runs of the head it is cut from;
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     const run = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
-        try trainRoutes(a, "core", 11, .{ .{ .ended = "success" }, .{ .ended = "failure" }, .{ .ended = "success" } }, try std.fs.path.join(a, &.{ home, "o", "core.git", "refs", "heads", "main" })),
+        try trainRoutes(a, "core", 11, .{ .{ .ended = "success" }, .{ .ended = "failure" }, .{ .ended = "failure" } }, try std.fs.path.join(a, &.{ home, "o", "core.git", "refs", "heads", "main" })),
         try trainRoutes(a, "b", 21, green, try std.fs.path.join(a, &.{ home, "o", "b.git", "refs", "heads", "main" })),
     }));
     try std.testing.expect(refused(run));
@@ -481,7 +483,7 @@ test "a train releases each member on the green runs of the head it is cut from;
     try std.testing.expect(contains(run.stderr, "core: failed"));
     // b: released on its base's runs, its tag naming them.
     try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
-    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/21\nProved-by: https://github.com/o/b/actions/runs/22\nProved-by: https://github.com/o/b/actions/runs/23", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
+    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/21\nProved-by: https://github.com/o/b/actions/runs/23", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
     try std.testing.expect(contains(run.stderr, "b: released v0.1.1"));
     // No run is dispatched for a release: b, released, has its caches on main warmed by a ci run
     // there, the one dispatch; core, refused, none.
@@ -563,7 +565,7 @@ test "a train's member moves its pin of a batch member from the head that member
     try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
     try std.testing.expect(contains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_released})));
     try std.testing.expect(contains(try w.read("b", "CHANGELOG.md"), try a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins core 0.1.1.\n", .{try today(a)})));
-    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/31\nProved-by: https://github.com/o/b/actions/runs/32\nProved-by: https://github.com/o/b/actions/runs/33", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
+    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/31\nProved-by: https://github.com/o/b/actions/runs/33", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
     // b, whose workflow offers no ci tier to dispatch, is not warmed.
     try std.testing.expect(!try warmed(&fake, a, "b"));
 }

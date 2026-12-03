@@ -336,19 +336,21 @@ without becoming the repository's latest. A branch with no upstream goes where
 `git push -u` would send it, under its own name on the remote git pushes to by default or
 the one remote there is, and keeps that as its upstream.
 
-On GitHub, where the package's `ci.yml` (preflight's) dispatches the `release` and
-`nightly` tiers, a release is proved by the runs of the head it is cut from: the head of the
-default branch on the remote, whose `ci` run (its landing's), `release` run and `nightly` run
-must each have ended green. bay reads them with your own login (`GITHUB_TOKEN`, else `gh auth
-token`; bay keeps no token) before it makes anything, finding each by the artifact preflight's
-`proof` job uploads once that tier's gate is green (`preflight-<tier>-<commit>`); a tier with no
-green run is named, with the `gh workflow run` that dispatches it, and nothing is made. The
+On GitHub, where the package's `ci.yml` (preflight's) dispatches the `release` tier, a
+release is proved by the runs of the head it is cut from, the head of the default branch on
+the remote: every job of its release tier must have run green there, in any run, which is
+its ci and nightly runs where the nightly runs every release-only job, else its release run.
+bay reads them with your own login (`GITHUB_TOKEN`, else `gh auth token`; bay keeps no token)
+before it makes anything, finding each tier's by the artifact preflight's `proof` job uploads
+once that tier's gate is green (`preflight-<tier>-<commit>`); a job no green run holds is
+named, with the tiers that run it and the `gh workflow run` that dispatches them, and nothing
+is made. The
 version commit must be that head cut: every file the same but the manifest's `.version`, the
 CHANGELOG's `[Unreleased]` section become the version's and, in a train, a pin moved from a
 commit onto that commit cut, read in that member's own clone. A change not landed is refused
 there (land it, its runs green, then release), the branch put back. The version commit is then
 configured and built here (`bay fetch`, then its `check` step), lands on the default branch,
-and gets an annotated tag whose `Proved-by:` lines name the three runs. No run is made for a
+and gets an annotated tag whose `Proved-by:` lines name those runs. No run is made for a
 release, as Go's and Rust's releases tag a commit their CI ran green. A version the CHANGELOG
 releases and no tag names is a release under way: a fix lands on it with its line in that
 version's own section, and once the fix's head has its runs, the next `bay release` tags it,
@@ -358,9 +360,9 @@ package with no such tiers on GitHub is gated here instead, by its own `gate` st
 commit lands and is tagged; a red gate leaves the branch where it was.
 
 The GitHub Release follows the tag, its notes the section and the runs. `bay audit releases`
-checks each release tag of the repository so: annotated, its three runs green on one commit,
-the tagged one or in its history, each holding its tier's proof, its GitHub Release naming
-them; the tags from before the first such release are named once,
+checks each release tag of the repository so: annotated, its runs green on one commit, the
+tagged one or in its history, each holding its tier's proof and every job of the release tier
+among them, its GitHub Release naming them; the tags from before the first such release are named once,
 as history. `bay release --dry-run` prints the version, the section and the plan, and makes
 the version commit in a copy of the package (the section cut, the manifest at the new
 version, `bay tidy`) and builds it (`bay fetch`, `bay check`), so a package that does not build
@@ -496,9 +498,9 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay outdated` | Packages the builds use with a newer release on their remote, or at a version their newest release retracts |
 | `bay licenses [--dev]` | Each package a build contains, with the license its files state; `--dev` adds the development tools |
 | `bay audit` | Each package the builds select, checked against its repository's published security advisories (GitHub; `GITHUB_TOKEN` when set) and its own retractions; fails on any finding |
-| `bay audit releases` | Each release tag of the package's GitHub repository, checked as `bay release` makes it: annotated, its `Proved-by` lines naming the green ci, release and nightly runs of one commit, the tagged one or in its history, its GitHub Release naming them; fails on any tag that falls short |
+| `bay audit releases` | Each release tag of the package's GitHub repository, checked as `bay release` makes it: annotated, its `Proved-by` lines naming green runs of one commit that ran every job of its release tier, that commit the tagged one or in its history, its GitHub Release naming them; fails on any tag that falls short |
 | `bay vendor` | Every package the graph reads and the builds take on this host, into `zig-pkg`; `--all-hosts`, every package any host's build may ask for |
-| `bay release [--dry-run] [--no-push]` | Release the package from its CHANGELOG's `[Unreleased]` section: proved by the green ci, release and nightly runs on GitHub of the head it is cut from where its `ci.yml` dispatches those tiers (else gated here and on the machines in `machines.zon`), the version commit configured and built here and landed, and its tag pushed on it over SSH |
+| `bay release [--dry-run] [--no-push]` | Release the package from its CHANGELOG's `[Unreleased]` section: proved by every job of its release tier green on GitHub, in any run, on the head it is cut from where its `ci.yml` dispatches that tier (else gated here and on the machines in `machines.zon`), the version commit configured and built here and landed, and its tag pushed on it over SSH |
 | `bay --workspace release` | Release every member that changed as one batch: version commits landed in dependency order, each pinned at those before it; the heads proved on GitHub at once; each tagged as its run is green, after the members it pins |
 | `bay pin [--dry-run] <dependency> <version>` | Move the package onto a dependency's release: pinned, named in the CHANGELOG, committed, gated and pushed; released when `[Unreleased]` held entries before |
 | `bay locate [--dev]` | The package's directory, or its development build's root |

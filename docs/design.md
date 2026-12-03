@@ -119,14 +119,17 @@ else reads them, and `bay audit releases` checks that it was so.
   takes that line's patches only, and its release is tagged there and is not GitHub's latest), a push URL that is not SSH, a version already tagged, or a pin at no release. Write
   `## [X.Y.Z] - date` and `.version`, commit `Release vX.Y.Z`: the version commit.
 - **The proof: the green runs of the head the release is cut from.** A package on github.com whose `ci.yml`
-  (preflight's) dispatches the `release` and `nightly` tiers (read from the generated workflow, never assumed; one with
-  `release` and no `nightly` is refused, to be generated again) is proved by the runs of its base: the remote's
-  default-branch head the release starts on, whose `ci` run (its landing's), `release` run and `nightly` run must each
-  have ended green. Each tier's runs at that commit are found by the artifact preflight's `proof` job uploads once
-  the tier's gate is green (`preflight-<tier>-<commit>`, kept 90 days), then read for how they ended, through
-  GitHub's API with the person's own login (`GITHUB_TOKEN`, else `gh auth token`; bay stores none), before anything is
-  made: a tier with no green run, or one still going, is named with the `gh workflow run` that dispatches it, and the
-  release refused. No run is made for a release, as Go's and Rust's releases tag a commit their CI ran green; nothing
+  (preflight's) dispatches the `release` tier (read from the generated workflow, never assumed) is proved by the runs
+  of its base, the remote's default-branch head the release starts on: every job of its release tier, as `ci.yml` is
+  at that commit, must have run green there, in any run. A job is its work: its matrix and its entry less its name,
+  timeout and cache key, so the ci tier's test job is the release tier's, and the release tier's source checks, which
+  take `-Dci-release`, are not the ci tier's of that name. A tier's runs at that commit are found by the artifact
+  preflight's `proof` job uploads once the tier's gate is green (`preflight-<tier>-<commit>`, kept 90 days), then
+  read for how they ended, through GitHub's API with the person's own login (`GITHUB_TOKEN`, else `gh auth token`;
+  bay stores none), before anything is made; the green runs that hold the release jobs between them prove it (the ci
+  run and the nightly run, where the nightly runs every release-only job, else the release run). A job no green run
+  holds is named, with the tiers that would run it, what their runs show and the `gh workflow run` that dispatches
+  them, and the release refused. No run is made for a release, as Go's and Rust's releases tag a commit their CI ran green; nothing
   on the Mac runs a full suite.
 - **The version commit is its base cut** (`proof.notCut`): every file the same but the manifest's `.version`, the
   CHANGELOG's `[Unreleased]` section and the version's (the text outside them byte for byte the base's), and any pin
@@ -137,7 +140,7 @@ else reads them, and `bay audit releases` checks that it was so.
   version commit is configured and built here (`bay fetch`, then its `check` step, or its install step where neither
   build has one).
 - **The tag goes on the version commit.** An annotated tag, its message the version and a `Proved-by:` line for each
-  of the three runs, pushed atomically with the branch and read back with `git ls-remote`, and only then the local
+  of those runs, pushed atomically with the branch and read back with `git ls-remote`, and only then the local
   tag. A GitHub Release follows, its notes the CHANGELOG section and the runs, and for programs, binaries and
   `SHA256SUMS`. A package with no such tiers on GitHub is gated here
   instead, through its own `gate` step (the preflight its manifest pins: run, never linked, which would make bay judge
@@ -170,8 +173,9 @@ else reads them, and `bay audit releases` checks that it was so.
   and committed as the train does, then released when the section held entries before it; a re-pin alone is checked
   and pushed untagged, its entry waiting for the next release. The refusals of a release come first.
 - **The audit**, `bay audit releases`: every `v*` tag of the package's repository on GitHub, from the first release
-  proved there on, must be an annotated tag whose `Proved-by` lines name the ci, release and nightly runs of one
-  commit, the tagged one or in its history, each green and holding its tier's proof, with a GitHub Release whose
+  proved there on, must be an annotated tag whose `Proved-by` lines name runs of one commit, the tagged one or in
+  its history, each green and holding its tier's proof, that between them ran every job of the release tier as
+  `ci.yml` is at that commit, with a GitHub Release whose
   notes name the runs. Each tag that falls short is named with what it lacks, and the run fails; the tags before that first
   release are named once, as history.
 - `--dry-run` prints the version, the section and the plan, and writes nothing.

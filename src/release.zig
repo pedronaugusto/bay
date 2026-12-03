@@ -5,13 +5,14 @@
 //!
 //! A package on GitHub whose ci.yml runs preflight's tiers is proved by the runs of
 //! the head its release is cut from, its base: the default branch's head on the
-//! remote, whose ci, release and nightly runs must be green, read through GitHub's
-//! API with the person's own login (`gh auth token`, or GITHUB_TOKEN) before
-//! anything is made. Its version commit must be that head cut (`proof.notCut`): the
+//! remote, on which every job of its release tier must have run green, in any run
+//! (`proof.proving`): its ci run and nightly run where they hold them between them,
+//! else its release run. They are read through GitHub's API with the person's own
+//! login (`gh auth token`, or GITHUB_TOKEN) before anything is made. Its version commit must be that head cut (`proof.notCut`): the
 //! same tree but the `.version`, the CHANGELOG's cut and, in a train, the batch's
 //! pins moved onto their version commits. It is configured and built here (`bay
 //! fetch`, `bay check`), then lands on the default branch with its annotated tag,
-//! whose `Proved-by:` lines name the three runs. No run is made for a release, and
+//! whose `Proved-by:` lines name those runs. No run is made for a release, and
 //! nothing is tagged that its runs did not run. A package with no such tiers on
 //! GitHub is gated here instead, and on each of the person's machines, by its own
 //! `gate` step, and then landed and tagged.
@@ -389,8 +390,8 @@ fn releaseOne(c: Context, options: Options) !Outcome {
 }
 
 /// How a version commit is proved: gated here and on the machines, or by the runs of the head
-/// it is cut from, each tier's run page (`proof.tiers`).
-const Proof = union(enum) { gated, runs: [proof.tiers.len][]const u8 };
+/// it is cut from, their pages.
+const Proof = union(enum) { gated, runs: []const []const u8 };
 
 /// A version commit landed on the default branch: the head its tag names, with where it is and
 /// how it is proved.
@@ -475,7 +476,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
     const hosted = try hostedOf(c, up);
     // Where GitHub's runs prove it, its base's runs are read before anything is made; a release
     // held here (`no_push`) has them read by the run that lands it.
-    const runs: ?[proof.tiers.len][]const u8 = if (hosted) |h| if (!options.dry_run and !options.no_push) try baseRuns(c, h, up, base, plan.tag) else null else null;
+    const runs: ?[]const []const u8 = if (hosted) |h| if (!options.dry_run and !options.no_push) try baseRuns(c, h, up, base, plan.tag) else null else null;
     const gate_machines = try machines.load(c.io, c.a, c.environ);
     if (options.dry_run) {
         try dryRun(c, up, plan, hosted, gate_machines, options);
@@ -651,42 +652,57 @@ fn listedQuietly(c: Context, args: []const []const u8) !?[]const u8 {
     return result.stdout.readForParse();
 }
 
-/// The pages of `base`'s runs that prove a release of the package cut from it, its ci, release
-/// and nightly runs, each green; else the release is refused before anything is made, each tier
-/// whose run is not green named, with how to dispatch it.
-fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const u8) ![proof.tiers.len][]const u8 {
-    const at = base orelse try say.fail(c.io, "nothing of {s} is on {s} yet: a release is cut from a head landed there, whose ci, release and nightly runs are green; land it first", .{ h.repository, up.onto });
+/// The pages of `base`'s runs that prove a release of the package cut from it: runs that ran
+/// every job of its release tier green between them, as ci.yml is at `base`
+/// (`proof.proving`); else the release is refused before anything is made, each job no green
+/// run holds named, with the tiers that would run it and how to dispatch them.
+fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const u8) ![]const []const u8 {
+    const at = base orelse try say.fail(c.io, "nothing of {s} is on {s} yet: a release is cut from a head landed there, on which every job of its release tier ran green; land it first", .{ h.repository, up.onto });
     const token = try githubToken(c);
     if (token.len == 0) try say.fail(c.io, "{s} is released on the green runs of the head it is cut from, read on GitHub: log in with gh auth login, or set GITHUB_TOKEN", .{h.repository});
+    const ci = try must(c, &.{ "show", try c.a.print("{s}:.github/workflows/{s}", .{ at, proof.workflow }) });
     var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
     defer client.deinit();
     const api_base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (api_base.len == 0) github.default_api else api_base, .token = token };
     var problem: github.Problem = .{};
-    const found = proof.seen(api, h.repository, at, &problem) catch |err| switch (err) {
+    const found = proof.proving(api, h.repository, at, ci, &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try say.fail(c.io, "the runs of {s} at {s} could not be read: {s}", .{ h.repository, at[0..12], problem.what }),
+        error.Unreadable => try say.fail(c.io, "the matrices of .github/workflows/{s} at {s} are not as preflight writes them: generate it again (bay generate)", .{ proof.workflow, at[0..12] }),
     };
-    var pages: [proof.tiers.len][]const u8 = undefined;
-    var short: std.ArrayList([]const u8) = .empty;
-    var missing: std.ArrayList([]const u8) = .empty;
-    for (proof.tiers, found, &pages) |tier, one, *page| switch (one) {
-        .green => |url| page.* = url,
-        .going => |url| try short.append(c.a, try c.a.print("its {s} run {s} has not ended", .{ tier, url })),
-        .red => |red| {
-            try short.append(c.a, try c.a.print("its {s} run {s} ended {s}", .{ tier, red.page, red.conclusion }));
-            try missing.append(c.a, tier);
-        },
-        .none => {
-            try short.append(c.a, try c.a.print("no {s} run of it is green", .{tier}));
-            try missing.append(c.a, tier);
-        },
-    };
-    if (short.items.len != 0) {
-        const dispatch = if (missing.items.len == 0) "" else try c.a.print(" (gh workflow run {s} --ref {s} -f tier={s})", .{ proof.workflow, up.merge["refs/heads/".len..], try std.mem.join(c.a, "|", missing.items) });
-        try say.fail(c.io, "{s} would be cut from {s} at {s}, and {s}: a release is proved by the ci, release and nightly runs of the head it is cut from, so run them green there{s} and release again; nothing was made", .{ tag, up.onto, at[0..12], try std.mem.join(c.a, "; ", short.items), dispatch });
+    if (found.missing.len != 0) {
+        var said: std.ArrayList([]const u8) = .empty;
+        var going = false;
+        var names: std.ArrayList([]const u8) = .empty;
+        var commands: std.ArrayList([]const u8) = .empty;
+        for (found.holding) |n| {
+            const tier = found.tiers[n];
+            try names.append(c.a, tier.name);
+            try commands.append(c.a, try c.a.print("-f tier={s}", .{tier.name}));
+            switch (tier.seen) {
+                .going => |page| {
+                    going = true;
+                    try said.append(c.a, try c.a.print("its {s} run {s} has not ended", .{ tier.name, page }));
+                },
+                .red => |red| try said.append(c.a, try c.a.print("its {s} run {s} ended {s}", .{ tier.name, red.page, red.conclusion })),
+                .green, .none => {},
+            }
+        }
+        const one = found.missing.len == 1;
+        const dispatch = if (going) "" else try c.a.print(" (gh workflow run {s} --ref {s} {s})", .{ proof.workflow, up.merge["refs/heads/".len..], try std.mem.join(c.a, ", or ", commands.items) });
+        try say.fail(c.io, "{s} would be cut from {s} at {s}, and {s} of its release tier ran green in no run there: {s}{s}{s}. A release is proved by every job of its release tier green on the head it is cut from, in any run, so run {s} green there{s} and release again; nothing was made", .{
+            tag,                                                                   up.onto,                                    at[0..12],
+            if (one) "a job" else try c.a.print("{d} jobs", .{found.missing.len}), try std.mem.join(c.a, ", ", found.missing), if (said.items.len == 0) "" else "; ",
+            try std.mem.join(c.a, "; ", said.items),                               try std.mem.join(c.a, " or ", names.items), dispatch,
+        });
     }
-    for (proof.tiers, pages) |tier, page| try say.note(c.io, "{s}: its {s} run at {s} is green, {s}", .{ tag, tier, at[0..12], page });
+    const pages = try c.a.alloc([]const u8, found.proving.len);
+    for (found.proving, pages) |n, *page| {
+        const tier = found.tiers[n];
+        page.* = tier.seen.green;
+        try say.note(c.io, "{s}: its {s} run at {s} is green, {s}", .{ tag, tier.name, at[0..12], page.* });
+    }
     return pages;
 }
 
@@ -794,9 +810,8 @@ fn githubToken(c: Context) ![]const u8 {
 const Hosted = struct { repository: []const u8 };
 
 /// The package's repository on GitHub where its ci.yml (which the preflight it pins generated)
-/// dispatches preflight's release tier, whose runs, with the ci and nightly runs, prove its
-/// releases: null where the remote is not on github.com or the workflow has no release tier. A
-/// workflow with a release tier and no nightly tier was made by an older preflight, and is refused.
+/// dispatches preflight's release tier, whose jobs, green in any run, prove its releases: null
+/// where the remote is not on github.com or the workflow has no release tier.
 fn hostedOf(c: Context, up: Upstream) !?Hosted {
     const repository = github.slug(up.url) orelse return null;
     const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
@@ -808,9 +823,6 @@ fn hostedOf(c: Context, up: Upstream) !?Hosted {
     };
     if (std.mem.find(u8, text, "workflow_dispatch:") == null) return null;
     _ = proof.tierOf(text) orelse return null;
-    // The ci run is a landing's own; the release and nightly runs are dispatched.
-    if (!proof.offers(text, "nightly"))
-        try say.fail(c.io, ".github/workflows/{s} dispatches no nightly tier, whose run proves a release beside its ci and release runs: generate it again (bay generate)", .{proof.workflow});
     return .{ .repository = repository };
 }
 
@@ -823,7 +835,7 @@ fn pollInterval(c: Context) Io.Duration {
 
 /// The annotated tag object of a release, written into the repository and not yet named by any
 /// ref: the version as its message and, where GitHub's runs proved it, a `Proved-by:` line for
-/// each, in the order of `proof.tiers`. The tagger is the committer git names.
+/// each run, in ci.yml's order of their tiers. The tagger is the committer git names.
 fn annotate(c: Context, tag: Tag, commit: []const u8) ![]const u8 {
     const tagger = try must(c, &.{ "var", "GIT_COMMITTER_IDENT" });
     var message: std.ArrayList(u8) = .empty;
@@ -839,8 +851,8 @@ fn annotate(c: Context, tag: Tag, commit: []const u8) ![]const u8 {
     return must(c, &.{ "hash-object", "-t", "tag", "-w", file });
 }
 
-/// The runs a release tag's message names, its `Proved-by:` lines in order: the ci, release and
-/// nightly runs of the head it was cut from, as `bay release` writes them.
+/// The runs a release tag's message names, its `Proved-by:` lines in order: the runs of the head
+/// it was cut from that ran every job of its release tier, as `bay release` writes them.
 pub fn runsOf(a: std.mem.Allocator, message: []const u8) ![]const []const u8 {
     var pages: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.tokenizeAny(u8, message, "\r\n");
@@ -865,10 +877,10 @@ test "a tag's Proved-by lines name its runs in order, and a tag without one name
 }
 
 /// `bay audit releases`: whether each release tag of the package's repository on GitHub is one
-/// `bay release` made. A release made so is an annotated tag whose `Proved-by:` lines name the
-/// ci, release and nightly runs on GitHub of one commit, each green and each with the proof
-/// preflight uploads for its tier, that commit the tagged one or in its history; and a GitHub
-/// Release whose notes name the same runs. The tags before the first release proved so came
+/// `bay release` made. A release made so is an annotated tag whose `Proved-by:` lines name runs
+/// on GitHub of one commit, each green and each with the proof preflight uploads for its tier,
+/// that between them ran every job of the release tier as ci.yml is at that commit, the commit
+/// the tagged one or in its history; and a GitHub Release whose notes name the same runs. The tags before the first release proved so came
 /// before the rule: they are named once, as history. Each later tag that falls short is named
 /// with what it lacks. True when none does.
 pub fn audit(c: Context) !bool {
@@ -879,7 +891,7 @@ pub fn audit(c: Context) !bool {
     var first: ?usize = null;
     for (releases, 0..) |*one, n| {
         if (one.annotated) one.runs = try runsOf(c.a, try tagMessage(c, remote, one.*));
-        if (first == null and one.runs.len == proof.tiers.len) first = n;
+        if (first == null and one.runs.len != 0) first = n;
     }
     const start = first orelse {
         try say.out(c.io, "{s}: no release proved on GitHub yet, so its {d} release tag{s} history\n", .{ repository, releases.len, if (releases.len == 1) " is" else "s are" });
@@ -903,7 +915,7 @@ pub fn audit(c: Context) !bool {
     }
     const under = releases.len - start;
     if (short == 0)
-        try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag cut from a head whose ci, release and nightly runs on GitHub are green, with the GitHub Release bay made\n", .{ repository, under, if (under == 1) "" else "s" })
+        try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag cut from a head on which every job of its release tier ran green on GitHub, with the GitHub Release bay made\n", .{ repository, under, if (under == 1) "" else "s" })
     else
         try say.out(c.io, "{s}: {d} of {d} releases since are not as bay release makes them\n", .{ repository, short, under });
     return short == 0;
@@ -985,10 +997,11 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
     var problem: github.Problem = .{};
     if (!tag.annotated) {
         try lacks.append(c.a, "a lightweight tag, which names no run");
-    } else if (tag.runs.len != proof.tiers.len) try lacks.append(c.a, try c.a.print("its Proved-by lines name {d} run{s}, where a release names the ci, release and nightly runs of the head it is cut from", .{ tag.runs.len, if (tag.runs.len == 1) "" else "s" }));
+    } else if (tag.runs.len == 0) try lacks.append(c.a, "no Proved-by line, where a release names the runs of the head it is cut from that ran every job of its release tier");
     const runs_at = try c.a.print("https://github.com/{s}/actions/runs/", .{repository});
     var ran_on: ?[]const u8 = null;
-    if (tag.runs.len == proof.tiers.len) for (proof.tiers, tag.runs) |tier, page| {
+    var tiers: std.ArrayList([]const u8) = .empty;
+    for (tag.runs) |page| {
         const id = if (std.mem.startsWith(u8, page, runs_at)) std.fmt.parseInt(u64, page[runs_at.len..], 10) catch null else null;
         const run_id = id orelse {
             try lacks.append(c.a, try c.a.print("its Proved-by names {s}, no run of {s}", .{ page, repository }));
@@ -997,30 +1010,47 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
         const ran = github.run(api, repository, run_id, &problem) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.GitHub => {
-                try lacks.append(c.a, try c.a.print("its {s} run {s} could not be read: {s}", .{ tier, page, problem.what }));
+                try lacks.append(c.a, try c.a.print("its run {s} could not be read: {s}", .{ page, problem.what }));
                 continue;
             },
         };
-        if (!std.mem.eql(u8, ran.conclusion orelse "", "success"))
-            try lacks.append(c.a, try c.a.print("its {s} run {s} ended {s}, not green", .{ tier, page, ran.conclusion orelse ran.status orelse "with no status" }));
+        // Only a green run on the runs' one commit counts toward the release tier's jobs.
+        var counts = true;
+        if (!std.mem.eql(u8, ran.conclusion orelse "", "success")) {
+            counts = false;
+            try lacks.append(c.a, try c.a.print("its run {s} ended {s}, not green", .{ page, ran.conclusion orelse ran.status orelse "with no status" }));
+        }
         if (ran_on) |sha| {
-            if (!std.mem.eql(u8, sha, ran.head_sha)) try lacks.append(c.a, try c.a.print("its {s} run {s} ran on {s}, not on {s} as the runs before it", .{ tier, page, abbreviated(ran.head_sha), abbreviated(sha) }));
+            if (!std.mem.eql(u8, sha, ran.head_sha)) {
+                counts = false;
+                try lacks.append(c.a, try c.a.print("its run {s} ran on {s}, not on {s} as the runs before it", .{ page, abbreviated(ran.head_sha), abbreviated(sha) }));
+            }
         } else ran_on = ran.head_sha;
-        const proof_name = try c.a.print("preflight-{s}-{s}", .{ tier, ran.head_sha });
         const uploaded = github.runArtifacts(api, repository, run_id, &problem) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.GitHub => {
-                try lacks.append(c.a, try c.a.print("its {s} run {s}'s artifacts could not be read: {s}", .{ tier, page, problem.what }));
+                try lacks.append(c.a, try c.a.print("its run {s}'s artifacts could not be read: {s}", .{ page, problem.what }));
                 continue;
             },
         };
-        const has = for (uploaded) |artifact| {
-            if (std.mem.eql(u8, artifact.name, proof_name)) break true;
-        } else false;
-        if (!has) try lacks.append(c.a, try c.a.print("its {s} run {s} holds no {s}: it is no green {s} tier", .{ tier, page, proof_name, tier }));
-    };
-    if (ran_on) |sha| if (!std.mem.eql(u8, sha, tag.commit) and !(try git(c, &.{ "merge-base", "--is-ancestor", sha, tag.commit })).ok)
-        try lacks.append(c.a, try c.a.print("its runs ran on {s}, which is not in the history of the tagged {s}", .{ abbreviated(sha), abbreviated(tag.commit) }));
+        // The tier whose gate the run passed: the one preflight's proof job named its artifact for.
+        const suffix = try c.a.print("-{s}", .{ran.head_sha});
+        const tier = for (uploaded) |artifact| {
+            const rest = std.mem.cutPrefix(u8, artifact.name, "preflight-") orelse continue;
+            if (std.mem.endsWith(u8, rest, suffix) and rest.len > suffix.len) break rest[0 .. rest.len - suffix.len];
+        } else {
+            try lacks.append(c.a, try c.a.print("its run {s} holds no preflight-<tier>-{s}: no tier's gate passed in it", .{ page, abbreviated(ran.head_sha) }));
+            continue;
+        };
+        if (counts) try tiers.append(c.a, tier);
+    }
+    if (ran_on) |sha| {
+        if (!std.mem.eql(u8, sha, tag.commit) and !(try git(c, &.{ "merge-base", "--is-ancestor", sha, tag.commit })).ok)
+            try lacks.append(c.a, try c.a.print("its runs ran on {s}, which is not in the history of the tagged {s}", .{ abbreviated(sha), abbreviated(tag.commit) }));
+        if (try heldJobs(c, sha, tiers.items)) |unheld| {
+            if (unheld.len != 0) try lacks.append(c.a, try c.a.print("its runs ran not every job of the release tier at {s}: {s} in none of them", .{ abbreviated(sha), try std.mem.join(c.a, ", ", unheld) }));
+        } else try lacks.append(c.a, try c.a.print("{s} holds no .github/workflows/{s} whose release tier its runs could be read against", .{ abbreviated(sha), proof.workflow }));
+    }
     if (github.releaseNotes(api, repository, tag.name, &problem)) |found| {
         if (found == null) {
             try lacks.append(c.a, "no GitHub Release");
@@ -1033,6 +1063,23 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
         error.GitHub => try lacks.append(c.a, try c.a.print("its GitHub Release could not be read: {s}", .{problem.what})),
     }
     return lacks.items;
+}
+
+/// The jobs of the release tier, as ci.yml is at `sha`, that none of `tiers` runs, by name; null
+/// where `sha` holds no ci.yml that preflight wrote.
+fn heldJobs(c: Context, sha: []const u8, tiers: []const []const u8) !?[]const []const u8 {
+    const shown = try git(c, &.{ "show", try c.a.print("{s}:.github/workflows/{s}", .{ sha, proof.workflow }) });
+    if (!shown.ok) return null;
+    const required = proof.jobsOf(c.a, shown.out, "release") catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Unreadable => return null,
+    };
+    const ran = try c.a.alloc(proof.Tier, tiers.len);
+    for (ran, tiers) |*one, name| one.* = .{ .name = name, .jobs = proof.jobsOf(c.a, shown.out, name) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Unreadable => return null,
+    }, .seen = .{ .green = "" } };
+    return (try proof.cover(c.a, required, ran)).missing;
 }
 
 /// A commit's first twelve characters, as bay names one.
@@ -1712,7 +1759,7 @@ fn gateThere(c: Context, machine: machines.Machine, request: machines.Request, o
 
 /// A release's tag as the push makes it: an annotated tag, its message the version and, where
 /// GitHub's runs proved it, a `Proved-by:` line for each (`annotate`).
-const Tag = struct { name: []const u8, runs: ?[proof.tiers.len][]const u8 };
+const Tag = struct { name: []const u8, runs: ?[]const []const u8 };
 
 /// The branch and, given one, the tag, onto the remote in one atomic push (the branch already
 /// at the commit, where it landed before its proof), then read back; the tag is made here only
@@ -1774,7 +1821,7 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
             else => return err,
         };
     } else try say.out(c.io, "{s} under way at HEAD\n", .{plan.tag});
-    if (hosted) |h| try say.out(c.io, "prove it by the ci, release and nightly runs on GitHub ({s}) of {s}'s head, which it must be cut from\n", .{ h.repository, up.onto });
+    if (hosted) |h| try say.out(c.io, "prove it by every job of its release tier green on GitHub ({s}), in any run, on {s}'s head, which it must be cut from\n", .{ h.repository, up.onto });
     try say.out(c.io, "configure and build it here (bay fetch, bay check)", .{});
     if (hosted == null) {
         try say.out(c.io, "; gate it here", .{});
@@ -2499,7 +2546,7 @@ fn trainPlan(c: Context, cars: []const each.Car, jobs: ?usize) !u8 {
         if (version.*) |v| {
             // Proved before it is built where runs prove it; gated once built where none do.
             const proved: []const u8, const gated_here: []const u8 = if (try hostedOf(member, up)) |h|
-                .{ try c.a.print("; proved by the ci, release and nightly runs on GitHub ({s}) of {s}'s head, which it is cut from", .{ h.repository, up.onto }), "," }
+                .{ try c.a.print("; proved by every job of its release tier green on GitHub ({s}), in any run, on {s}'s head, which it is cut from", .{ h.repository, up.onto }), "," }
             else
                 .{ "", try c.a.print(", gated {s} before it lands,", .{gated.written()}) };
             const made_how = if (under_way) try c.a.print("v{f} taken up at HEAD, never cut again", .{v}) else try c.a.print("v{f} written from its section and committed", .{v});

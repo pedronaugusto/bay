@@ -432,7 +432,10 @@ pub fn published(a: std.mem.Allocator, repository: []const u8, page: []const u8)
 pub const dist_build = gate_build[0 .. gate_build.len - "}\n".len] ++
     "    b.step(\"dist\", \"Build the release programs\").dependOn(&b.addInstallFile(b.path(\"lib.zig\"), \"dist/p-program\").step);\n}\n";
 
-/// A workflow as preflight generates one: dispatched with a tier, the full matrix's among them.
+/// A workflow as preflight generates one: dispatched with a tier, each tier's matrix. Its nightly
+/// runs every job the release tier runs beyond the ci tier's (the source checks with
+/// `-Dci-release`, which are not the ci tier's of that name, and the ReleaseSafe test), so the ci
+/// and nightly runs hold the release tier's jobs between them.
 pub const hosted_workflow =
     \\name: CI
     \\on:
@@ -445,15 +448,19 @@ pub const hosted_workflow =
     \\jobs:
     \\  gate:
     \\    with:
+    \\      ci-matrix: >-
+    \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"","job_timeout":10,"cache_key":"1"},{"os":"ubuntu-latest","name":"test (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug","job_timeout":10,"cache_key":"2"}]}
     \\      release-matrix: >-
-    \\        {"include":[{"os":"ubuntu-latest"},{"os":"macos-latest"}]}
+    \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"-Dci-release","job_timeout":20,"cache_key":"3"},{"os":"ubuntu-latest","name":"test (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug","job_timeout":20,"cache_key":"4"},{"os":"macos-latest","name":"test (macos-latest, ReleaseSafe)","step":"ci-test","args":"-Doptimize=safe","job_timeout":20,"cache_key":"5"}]}
+    \\      nightly-matrix: >-
+    \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"-Dci-release","job_timeout":20,"cache_key":"6"},{"os":"macos-latest","name":"test (macos-latest, ReleaseSafe)","step":"ci-test","args":"-Doptimize=safe","job_timeout":20,"cache_key":"7"},{"os":"ubuntu-latest","name":"hardened-tsan","step":"hardened-tsan","args":"","job_timeout":20,"cache_key":"8"},{"os":"ubuntu-latest","name":"fuzz","step":"ci-fuzz","args":"","job_timeout":20,"cache_key":"9"}]}
     \\
 ;
 
 /// A package on GitHub's build: `gate_build`, its `generate` step writing only the lines of the
 /// manifest that pin (`pins_program`), as preflight's makes a caller that names only the commit
 /// of the preflight a package pins: nothing of it follows from the package's version.
-pub const hosted_build = gate_build[0 .. std.mem.find(u8, gate_build, "    const generated = ").?] ++
+pub const hosted_build = gate_build[0..std.mem.find(u8, gate_build, "    const generated = ").?] ++
     \\    const pins = b.addExecutable(.{ .name = "pins", .root_module = b.createModule(.{ .root_source_file = b.path("pins.zig"), .target = b.graph.host }) });
     \\    const write_pins = b.addRunArtifact(pins);
     \\    write_pins.setCwd(b.path("."));
