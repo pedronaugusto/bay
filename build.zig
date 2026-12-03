@@ -264,7 +264,7 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     // by hand (`-Dtest-filter`) runs each binary's matches in the first half.
     const Run = struct { root: []const u8, into: *std.Build.Step, filters: []const []const u8 };
     var runs: std.ArrayList(Run) = .empty;
-    for ([_][]const u8{ "test/resolution.zig", "test/vendor.zig", "test/upgrade.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = step, .filters = filters }) catch @panic("OOM");
+    for ([_][]const u8{ "test/resolution.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = step, .filters = filters }) catch @panic("OOM");
     if (filters.len != 0) {
         for ([_][]const u8{ "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/workspace.zig", "test/install.zig", "test/prebuilt.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = release_halves[0], .filters = filters }) catch @panic("OOM");
     } else {

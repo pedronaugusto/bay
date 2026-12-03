@@ -104,6 +104,13 @@ that name, from its development build. In `dev`, the package is
 the same package Zig gives the package. A dependency that is both shipped and used in
 development is listed once, in `.dependencies`.
 
+`bay fix` rewrites the sources as the build's `fix` step does, as `cargo fix` and `go fix`
+do: with preflight's, glint's deterministic fixes, the Zig release's deprecations among them
+(a deprecated alias's target, a deprecated function's replacement call, a form the release
+took out of the language). It runs the step again while a pass changes the package's `.zig`
+and `.zon` files, as a fix may expose another and each pass's types are compiled from the code
+the one before wrote, and stops at the first pass that changes nothing.
+
 ## One version of each package
 
 Two dependencies may pin different revisions of a third. Zig builds both, and when a
@@ -487,6 +494,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay init` | The same for the package here, adding only what is missing |
 | `bay build [args]` | `zig build` of the package, the arguments passed on as given |
 | `bay <step> [args]` | The step from the package's build, or else its development build |
+| `bay fix [args]` | The `fix` step, again until a pass changes no `.zig` or `.zon` file of the package |
 | `bay dev [args]` | `zig build` in the development build, as given |
 | `bay add [--dev] [--lazy] [--name <name>] <url or dir>...` | Pin dependencies through `zig fetch`, then tidy once; a repository's URL (`https://github.com/owner/repo`) is pinned at its newest release; a name already pinned stays in its list, `--dev` picks the list of a new one; a `bay+https://` URL is a prebuilt, given its `--name`, its publisher (`--minisign`, `--openpgp`, `--nuget` or `--no-publisher`) and, when it holds several licence files, `--license` |
 | `bay remove [--dev] <name>` | Drop a dependency from the list that holds it; `--dev` where it is in both |

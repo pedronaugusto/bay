@@ -62,6 +62,7 @@ pub const Cli = struct {
         version,
         completions: Completions,
         man: Man,
+        fix: Pass,
         step: ensign.External,
     } = null,
 
@@ -89,6 +90,7 @@ pub const Cli = struct {
             .fetch = .{ .help = "Fetch what both builds take on this host: their dependencies, and the lazy ones their configuration asks for" },
             .init = .{ .help = "Make the package here one bay develops, adding only what is missing; zig init first where there is no package" },
             .version = .{ .help = "The version of bay" },
+            .fix = .{ .help = "Rewrite the sources as the build's `fix` step does (preflight's: glint's fixes, the Zig release's deprecations among them), again until a pass changes nothing; the arguments go to zig build" },
             .step = .{ .help = "The step from the package's build, or else from its development build, which has the dev dependencies; the arguments go to zig build" },
         },
         .examples = &.{
@@ -385,6 +387,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         .fetch => fetchAll(env),
         .build => |args| zigBuild(env, .package, &.{}, args.args),
         .dev => |args| zigBuild(env, .development, &.{}, args.args),
+        .fix => |args| fix(env, args.args),
         .step => |args| step(env, args.name, args.args),
         .init, .new, .install, .uninstall, .man, .version, .completions, .release, .pin => unreachable, // unreachable: answered above
     };
@@ -864,6 +867,71 @@ fn step(env: Env, name: []const u8, args: []const []const u8) !u8 {
     if (steps.listed(listed.stdout, name)) return built(env, parsed, resolution, .package, &.{name}, args);
     if (parsed.dev.len == 0) try say.fail(env.io, "the package has no step '{s}' and no dev dependencies", .{name});
     return built(env, parsed, resolution, .development, &.{name}, args);
+}
+
+/// How many passes `bay fix` makes before it calls the fixes unsettled: a fix that exposes
+/// another settles in a few, and two that undo each other never do.
+const fix_passes = 10;
+
+/// `bay fix`, as `cargo fix` and `go fix`: the `fix` step, run again while a pass changes the
+/// package's sources, as each pass's build reads what the one before wrote: a form a Zig release
+/// dropped, once rewritten, lets the rules read its file, and the compiled roots glint types
+/// with are built from the fixed code. The first pass that changes nothing ends it, with its
+/// status.
+fn fix(env: Env, args: []const []const u8) !u8 {
+    var before = try sourcesDigest(env);
+    for (0..fix_passes) |_| {
+        const status = try step(env, "fix", args);
+        const after = try sourcesDigest(env);
+        if (std.mem.eql(u8, &before, &after)) return status;
+        before = after;
+    }
+    try say.fail(env.io, "the fixes did not settle: each of {d} passes of the `fix` step changed the sources again, so two fixes undo each other, which the last pass's report names", .{fix_passes});
+}
+
+const Digest = struct { bytes: [std.crypto.hash.sha2.Sha256.digest_length]u8 };
+
+/// The package's Zig sources, each `.zig` and `.zon` file under its directory by path and
+/// content, as one digest: Zig's cache and outputs, the packages it fetched and git's
+/// directory are none of them.
+fn sourcesDigest(env: Env) ![std.crypto.hash.sha2.Sha256.digest_length]u8 {
+    var package_dir = try Io.Dir.cwd().openDir(env.io, env.package, .{ .iterate = true });
+    defer package_dir.close(env.io);
+    var walker = try package_dir.walkSelectively(env.a);
+    defer walker.deinit();
+    const File = struct { path: []const u8, digest: Digest };
+    var files: std.ArrayList(File) = .empty;
+    while (try walker.next(env.io)) |entry| switch (entry.kind) {
+        .directory => {
+            const generated = for ([_][]const u8{ ".zig-cache", "zig-out", "zig-pkg", ".git" }) |name| {
+                if (std.mem.eql(u8, entry.basename, name)) break true;
+            } else false;
+            if (!generated) try walker.enter(env.io, entry);
+        },
+        .file => if (std.mem.endsWith(u8, entry.basename, ".zig") or std.mem.endsWith(u8, entry.basename, ".zon")) {
+            const read = try intake.readFile(env.io, package_dir, entry.path, env.a, .fromRaw(1 << 30));
+            try files.append(env.a, .{ .path = try env.a.dupe(u8, entry.path), .digest = try read.parse({}, contentDigest) });
+        },
+        else => {},
+    };
+    std.mem.sort(File, files.items, {}, struct {
+        fn before(_: void, x: File, y: File) bool {
+            return std.mem.order(u8, x.path, y.path) == .lt;
+        }
+    }.before);
+    var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
+    for (files.items) |file| {
+        hash.update(file.path);
+        hash.update(&.{0});
+        hash.update(&file.digest.bytes);
+    }
+    return hash.finalResult();
+}
+
+fn contentDigest(_: void, bytes: []const u8) error{}!Digest {
+    var digest: Digest = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest.bytes, .{});
+    return digest;
 }
 
 /// `bay fetch`: every prebuilt of the graph brought into Zig's cache, lazy or not, as

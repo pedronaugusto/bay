@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `bay fix`, as `cargo fix` and `go fix`: the build's `fix` step (preflight's: glint's deterministic fixes, the Zig release's deprecations among them), run again while a pass changes the package's `.zig` and `.zon` files, so a fix one pass exposes, or one that needs the types the next pass compiles from the fixed code, is made too; the first pass that changes nothing ends it, with that pass's status. Ten passes that each change the sources are refused as fixes that undo each other. `bay fix` ran the step once, as any step name does.
+
 ## [0.3.1] - 2026-11-30
 
 ### Added
