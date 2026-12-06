@@ -52,4 +52,4 @@ jobs:
         {"include":[{"os":"ubuntu-latest","name":"fuzz","step":"ci-fuzz","args":"-Dci-lint=false -Dci-bench-smoke=false","shard":"","setup":true,"job_timeout":20,"cache_key":"d0a2e939b6232a01","operation":"execute","targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"linux"}]}
       fuzz-runners: '["linux"]'
       fuzz-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.fuzz-minutes || '' }}
-      held-git: ''
+      held-git: '2.56.0-26c56c296b38'
