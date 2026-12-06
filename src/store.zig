@@ -44,9 +44,9 @@ pub const Store = struct {
     /// null for bay's.
     pub fn init(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, package: []const u8, cloak: ?nuget_signature.Cloak) !*Store {
         const store = try a.create(Store);
-        const unpacked = try std.fs.path.join(a, &.{ package, unpacked_directory });
+        const unpacked = try std.Io.Dir.path.join(a, &.{ package, unpacked_directory });
         store.* = .{ .io = io, .a = a, .environ = environ, .zig = zig, .global = try toolchain.globalCache(io, a, zig), .unpacked = unpacked, .directories = try a.dupe([]const u8, &.{
-            try std.fs.path.join(a, &.{ package, "zig-pkg" }),
+            try std.Io.Dir.path.join(a, &.{ package, "zig-pkg" }),
             unpacked,
         }), .cloak = cloak };
         return store;
@@ -68,7 +68,7 @@ pub const Store = struct {
     /// keeps in its data directory (`history/<name>-<fingerprint>.git`), each commit fetched
     /// from its own pin's repository the first time it is asked about, its commits alone.
     pub fn heads(store: *Store, identity: select.Identity, commits: []const select.Commit) ![]const []const u8 {
-        const directory = try std.fs.path.join(store.a, &.{ try dirs.data(store.io, store.a, store.environ), "history", try store.a.print("{s}-{x}.git", .{ identity.name, identity.fingerprint }) });
+        const directory = try std.Io.Dir.path.join(store.a, &.{ try dirs.data(store.io, store.a, store.environ), "history", try store.a.print("{s}-{x}.git", .{ identity.name, identity.fingerprint }) });
         const history = try git.History.open(store.io, store.a, store.environ, directory);
         const ids = try store.a.alloc([]const u8, commits.len);
         for (commits, ids) |commit, *id| {
@@ -101,7 +101,7 @@ pub const Store = struct {
 
     fn fetch(store: *Store, remote: select.Place.Remote) !void {
         if (git.handles(remote.url)) {
-            const fetched = try git.fetch(store.io, store.a, store.environ, store.zig, try std.fs.path.join(store.a, &.{ store.unpacked, "git" }), remote.url);
+            const fetched = try git.fetch(store.io, store.a, store.environ, store.zig, try std.Io.Dir.path.join(store.a, &.{ store.unpacked, "git" }), remote.url);
             if (!std.mem.eql(u8, fetched.hash, remote.hash)) try say.fail(store.io, "{s} is {s} now, but it is pinned as {s}: the pin names other content", .{ remote.url, fetched.hash, remote.hash });
             return;
         }
@@ -114,7 +114,7 @@ pub const Store = struct {
         // reads each manifest resolution needs on its own, and one Zig fetches for a
         // build on another host (a riscv64 machine's root file system, whose links
         // Windows makes only with SeCreateSymbolicLinkPrivilege) is no business of this one.
-        const scratch = try std.fs.path.join(store.a, &.{ std.fs.path.dirname(store.unpacked).?, "fetch" });
+        const scratch = try std.Io.Dir.path.join(store.a, &.{ std.Io.Dir.path.dirname(store.unpacked).?, "fetch" });
         try Io.Dir.cwd().deleteTree(store.io, scratch);
         try Io.Dir.cwd().createDirPath(store.io, scratch);
         var dir = try Io.Dir.cwd().openDir(store.io, scratch, .{});
@@ -125,7 +125,7 @@ pub const Store = struct {
         // Where Zig unpacks, beside the scratch build: relative to it, since Zig 0.17 makes
         // the path dependencies of a package unpacked under an absolute --pkg-dir absolute,
         // then refuses them ("expected path relative to build root").
-        const destination = try std.fs.path.join(store.a, &.{ "..", std.fs.path.basename(store.unpacked) });
+        const destination = try std.Io.Dir.path.join(store.a, &.{ "..", std.Io.Dir.path.basename(store.unpacked) });
         const result = intake.run(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .stderr_limit = .limited(1 << 20) }) catch |err|
             try say.fail(store.io, "could not run {s} build --fetch: {t}", .{ store.zig, err });
         if (result.term != .exited or result.term.exited != 0) {
@@ -140,8 +140,8 @@ pub const Store = struct {
     /// form Zig 0.17 keeps a package in there).
     pub fn withZig(store: *Store, hash: []const u8) !bool {
         const places = [_][]const u8{
-            try std.fs.path.join(store.a, &.{ store.directories[0], hash }),
-            try std.fs.path.join(store.a, &.{ store.global, "p", try store.a.print("{s}.tar.gz", .{hash}) }),
+            try std.Io.Dir.path.join(store.a, &.{ store.directories[0], hash }),
+            try std.Io.Dir.path.join(store.a, &.{ store.global, "p", try store.a.print("{s}.tar.gz", .{hash}) }),
         };
         for (places) |place| {
             if (Io.Dir.cwd().access(store.io, place, .{})) |_| return true else |err| switch (err) {
@@ -154,7 +154,7 @@ pub const Store = struct {
 
     fn search(store: *Store, hash: []const u8) !?[]const u8 {
         for (store.directories) |root| {
-            const candidate = try std.fs.path.join(store.a, &.{ root, hash });
+            const candidate = try std.Io.Dir.path.join(store.a, &.{ root, hash });
             if (Io.Dir.cwd().access(store.io, candidate, .{})) |_| return candidate else |err| switch (err) {
                 error.FileNotFound => {},
                 else => |e| return e,
@@ -168,13 +168,13 @@ pub const Store = struct {
     /// has no archive of it.
     fn unpack(store: *Store, hash: []const u8) !?[]const u8 {
         const io = store.io;
-        const archive_path = try std.fs.path.join(store.a, &.{ store.global, "p", try store.a.print("{s}.tar.gz", .{hash}) });
+        const archive_path = try std.Io.Dir.path.join(store.a, &.{ store.global, "p", try store.a.print("{s}.tar.gz", .{hash}) });
         const archive = Io.Dir.cwd().openFile(io, archive_path, .{}) catch |err| switch (err) {
             error.FileNotFound => return null,
             else => |e| return e,
         };
         defer archive.close(io);
-        const destination = try std.fs.path.join(store.a, &.{ store.unpacked, hash });
+        const destination = try std.Io.Dir.path.join(store.a, &.{ store.unpacked, hash });
         const partial = try store.a.print("{s}.partial", .{destination});
         try Io.Dir.cwd().deleteTree(io, partial);
         try Io.Dir.cwd().createDirPath(io, partial);
@@ -191,7 +191,7 @@ pub const Store = struct {
             else => try say.fail(io, "{s} did not unpack: {t}", .{ archive_path, err }),
         };
         // An archive holding one directory holds the package in it.
-        const root = if (try onlyDirectory(io, store.a, partial)) |top| try std.fs.path.join(store.a, &.{ partial, top }) else partial;
+        const root = if (try onlyDirectory(io, store.a, partial)) |top| try std.Io.Dir.path.join(store.a, &.{ partial, top }) else partial;
         try tree.markExecutables(io, store.a, root);
         try Io.Dir.cwd().rename(root, Io.Dir.cwd(), destination, io);
         if (root.len != partial.len) try Io.Dir.cwd().deleteTree(io, partial);
@@ -224,7 +224,7 @@ pub fn developedAt(io: Io, a: std.mem.Allocator, directory: []const u8) !select.
 }
 
 fn read(io: Io, a: std.mem.Allocator, directory: []const u8, place: select.Place, developed: bool) !select.Revision {
-    const path = try std.fs.path.join(a, &.{ directory, "build.zig.zon" });
+    const path = try std.Io.Dir.path.join(a, &.{ directory, "build.zig.zon" });
     const text = if (intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))) |taken| taken.readForParse() else |err| switch (err) {
         error.FileNotFound => return placed(place),
         else => |e| return e,
@@ -287,7 +287,7 @@ pub fn pins(a: std.mem.Allocator, directory: []const u8, dependencies: []const m
         .lazy = dependency.lazy,
         .place = switch (dependency.source) {
             .remote => |remote| .{ .remote = .{ .url = remote.url, .hash = remote.hash, .prebuilt = if (dependency.prebuilt) |fields| try placedPrebuilt(a, directory, fields) else null } },
-            .path => |relative| .{ .directory = try std.fs.path.resolveAlloc(a, &.{ directory, relative }) },
+            .path => |relative| .{ .directory = try std.Io.Dir.path.resolveAlloc(a, &.{ directory, relative }) },
         },
     };
     return list;
@@ -298,7 +298,7 @@ pub fn pins(a: std.mem.Allocator, directory: []const u8, dependencies: []const m
 fn placedPrebuilt(a: std.mem.Allocator, directory: []const u8, fields: manifest.Prebuilt) !manifest.Prebuilt {
     var placed_pin = fields;
     switch (fields.publisher) {
-        .openpgp => |key_file| placed_pin.publisher = .{ .openpgp = try std.fs.path.resolveAlloc(a, &.{ directory, key_file }) },
+        .openpgp => |key_file| placed_pin.publisher = .{ .openpgp = try std.Io.Dir.path.resolveAlloc(a, &.{ directory, key_file }) },
         .minisign, .nuget, .none => {},
     }
     return placed_pin;
@@ -320,9 +320,9 @@ test "Zig finds a package unpacked in the project's zig-pkg or kept as its archi
         .a = a,
         .zig = "zig",
         .environ = &environ,
-        .directories = &.{ try std.fs.path.join(a, &.{ root, "zig-pkg" }), try std.fs.path.join(a, &.{ root, unpacked_directory }) },
-        .global = try std.fs.path.join(a, &.{ root, "global" }),
-        .unpacked = try std.fs.path.join(a, &.{ root, unpacked_directory }),
+        .directories = &.{ try std.Io.Dir.path.join(a, &.{ root, "zig-pkg" }), try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }) },
+        .global = try std.Io.Dir.path.join(a, &.{ root, "global" }),
+        .unpacked = try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }),
     };
     // A directory under the cache's `p` is no package of Zig 0.17's: it keeps them as archives.
     try tmp.dir.createDirPath(io, "global/p/" ++ hash);

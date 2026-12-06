@@ -172,7 +172,7 @@ pub fn train(io: Io, a: std.mem.Allocator, directories: []const []const u8) ![]c
 fn order(io: Io, a: std.mem.Allocator, directories: []const []const u8) ![]Member {
     const manifests = try a.alloc(manifest.Manifest, directories.len);
     for (manifests, directories) |*parsed, directory| {
-        const text = (try intake.readFile(io, Io.Dir.cwd(), try std.fs.path.join(a, &.{ directory, "build.zig.zon" }), a, .fromRaw(1 << 20))).readForParse();
+        const text = (try intake.readFile(io, Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ directory, "build.zig.zon" }), a, .fromRaw(1 << 20))).readForParse();
         parsed.* = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
             error.InvalidManifest => try say.fail(io, "{s}/build.zig.zon is not a manifest bay can read", .{directory}),
             else => |e| return e,
@@ -225,7 +225,7 @@ fn needs(a: std.mem.Allocator, manifests: []const manifest.Manifest, directories
 fn among(a: std.mem.Allocator, manifests: []const manifest.Manifest, directories: []const []const u8, parsed: manifest.Manifest, directory: []const u8, dependencies: []const manifest.Dependency, out: *std.ArrayList(usize)) !void {
     for (dependencies) |dependency| switch (dependency.source) {
         .path => |path| {
-            const target = try std.fs.path.resolveAlloc(a, &.{ directory, path });
+            const target = try std.Io.Dir.path.resolveAlloc(a, &.{ directory, path });
             for (directories, 0..) |other, index| if (std.mem.eql(u8, other, target) and !std.mem.eql(u8, other, directory)) try out.append(a, index);
         },
         .remote => |remote| {
@@ -415,7 +415,7 @@ test "a development tool whose release ends the commit allowance goes after the 
     var manifests: [texts.len]manifest.Manifest = undefined;
     for (&manifests, texts) |*m, text| m.* = try manifest.parse(a, text);
     var directories: [texts.len][]const u8 = undefined;
-    for (&directories, [_][]const u8{ "airlock", "preflight", "shakedown" }) |*d, name| d.* = try std.fs.path.resolveAlloc(a, &.{ "w", name });
+    for (&directories, [_][]const u8{ "airlock", "preflight", "shakedown" }) |*d, name| d.* = try std.Io.Dir.path.resolveAlloc(a, &.{ "w", name });
     const all = try needs(a, &manifests, &directories);
     // airlock and preflight develop with the unreleased shakedown at a commit, which the allowance takes.
     try std.testing.expectEqualSlices(usize, &.{}, all[0]);
@@ -448,7 +448,7 @@ test "a member waits for the tools it is developed with, unless that closes a ri
     for (&manifests, texts) |*m, text| m.* = try manifest.parse(a, text);
     // Resolved as the members' directories are, so they compare on every platform.
     var directories: [texts.len][]const u8 = undefined;
-    for (&directories, [_][]const u8{ "aegis", "glint", "preflight", "ensign" }) |*d, name| d.* = try std.fs.path.resolveAlloc(a, &.{ "w", name });
+    for (&directories, [_][]const u8{ "aegis", "glint", "preflight", "ensign" }) |*d, name| d.* = try std.Io.Dir.path.resolveAlloc(a, &.{ "w", name });
     const all = try needs(a, &manifests, &directories);
     try std.testing.expectEqualSlices(usize, &.{}, all[0]);
     // glint's development edge to preflight would close a ring: glint uses the released preflight.
@@ -467,7 +467,7 @@ test "tasks run each once the tasks it needs ended ok, skip one whose need faile
     var environ = try std.testing.environ.createMap(a);
     try environ.put("BAY", "bay");
     // Each system's own shell, exiting as asked: Windows has no `sh`.
-    const windows = @import("builtin").os.tag == .windows;
+    const windows = @import("builtin").target.os.tag == .windows;
     const ok: []const []const u8 = if (windows) &.{ "cmd.exe", "/c", "exit 0" } else &.{ "/bin/sh", "-c", "exit 0" };
     const fails: []const []const u8 = if (windows) &.{ "cmd.exe", "/c", "exit 1" } else &.{ "/bin/sh", "-c", "exit 1" };
     // a ok; b needs a and fails; c needs b, skipped; d needs nothing; e needs a and d.

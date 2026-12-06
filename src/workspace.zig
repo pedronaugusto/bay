@@ -62,13 +62,13 @@ fn membersBut(io: Io, a: std.mem.Allocator, package: []const u8, pinned: []const
 
 /// Whether `list`, directories split by the path list separator, names `directory`.
 fn named(list: []const u8, directory: []const u8) bool {
-    var each = std.mem.splitScalar(u8, list, std.fs.path.delimiter);
+    var each = std.mem.splitScalar(u8, list, std.Io.Dir.path.delimiter);
     while (each.next()) |entry| if (std.mem.eql(u8, entry, directory)) return true;
     return false;
 }
 
 test "a train's list of members built at their pins names each directory whole" {
-    const list = "/w/aegis" ++ [_]u8{std.fs.path.delimiter} ++ "/w/preflight";
+    const list = "/w/aegis" ++ [_]u8{std.Io.Dir.path.delimiter} ++ "/w/preflight";
     try std.testing.expect(named(list, "/w/preflight"));
     try std.testing.expect(named(list, "/w/aegis"));
     try std.testing.expect(!named(list, "/w/aegi"));
@@ -79,7 +79,7 @@ const Identity = struct { name: []const u8, fingerprint: u64 };
 
 /// What a package is, as its manifest names it.
 fn identity(io: Io, a: std.mem.Allocator, directory: []const u8) !Identity {
-    const path = try std.fs.path.join(a, &.{ directory, "build.zig.zon" });
+    const path = try std.Io.Dir.path.join(a, &.{ directory, "build.zig.zon" });
     const text = (try intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))).readForParse();
     const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
         error.InvalidManifest => try say.fail(io, "{s} is not a manifest bay can read", .{path}),
@@ -107,11 +107,11 @@ pub fn all(io: Io, a: std.mem.Allocator, from: []const u8) !?[]const []const u8 
         error.OutOfMemory => |e| return e,
         else => try say.fail(io, "{s} is not a workspace bay can read: .{{ .members = .{{ \"dir\", ... }} }}", .{found.path}),
     };
-    const directory = std.fs.path.dirname(found.path).?; // safe: a found file has a directory
+    const directory = std.Io.Dir.path.dirname(found.path).?; // safe: a found file has a directory
     var list: std.ArrayList([]const u8) = .empty;
     for (work.members) |member| {
-        const absolute = try std.fs.path.resolveAlloc(a, &.{ directory, member });
-        const manifest_path = try std.fs.path.join(a, &.{ absolute, "build.zig.zon" });
+        const absolute = try std.Io.Dir.path.resolveAlloc(a, &.{ directory, member });
+        const manifest_path = try std.Io.Dir.path.join(a, &.{ absolute, "build.zig.zon" });
         Io.Dir.cwd().access(io, manifest_path, .{}) catch |err| switch (err) {
             error.FileNotFound => try say.fail(io, "{s} names {s}, which has no build.zig.zon", .{ found.path, member }),
             else => |e| return e,
@@ -133,7 +133,7 @@ const Found = struct { path: []const u8, text: [:0]const u8 };
 fn find(io: Io, a: std.mem.Allocator, from: []const u8) !?Found {
     var directory: []const u8 = from;
     while (true) {
-        const path = try std.fs.path.join(a, &.{ directory, file_name });
+        const path = try std.Io.Dir.path.join(a, &.{ directory, file_name });
         if (intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))) |text_read| {
             const text = text_read.readForParse();
             return .{ .path = path, .text = try a.dupeSentinel(u8, text, 0) };
@@ -141,6 +141,6 @@ fn find(io: Io, a: std.mem.Allocator, from: []const u8) !?Found {
             error.FileNotFound => {},
             else => |e| return e,
         }
-        directory = std.fs.path.dirname(directory) orelse return null;
+        directory = std.Io.Dir.path.dirname(directory) orelse return null;
     }
 }

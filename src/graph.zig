@@ -128,7 +128,7 @@ fn duplicates(r: resolve.Resolution) !void {
 pub fn outdated(r: resolve.Resolution) !void {
     const a = r.input.a;
     const io = r.input.io;
-    const scratch = try std.fs.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "add" });
+    const scratch = try std.Io.Dir.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "add" });
     var roots: std.array_hash_map.String([]const u8) = .empty;
     var prebuilts: std.array_hash_map.String(void) = .empty;
     for ([_][]const select.Revision{ r.graph.mains.values(), r.graph.selected.values() }) |revisions| for (revisions) |revision| for (revision.pins) |pin| {
@@ -206,7 +206,7 @@ fn upstreamOutdated(r: resolve.Resolution, key: []const u8, url: []const u8, unc
 /// in `patches/<key>`, where a package keeps the series retrofit applies in its build.
 fn patchesOf(r: resolve.Resolution, key: []const u8) !usize {
     const io = r.input.io;
-    var dir = Io.Dir.cwd().openDir(io, try std.fs.path.join(r.input.a, &.{ r.input.package, "patches", key }), .{ .iterate = true }) catch |err| switch (err) {
+    var dir = Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(r.input.a, &.{ r.input.package, "patches", key }), .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => return 0,
         else => |e| return e,
     };
@@ -258,7 +258,7 @@ pub fn vendor(r: resolve.Resolution, hosts: Hosts) !void {
         }
     }
     if (hosts == .this_host) try unpack(r, dependencies.written(), "--fetch", null);
-    try say.note(io, "{d} packages vendored into {s}", .{ count, try std.fs.path.join(a, &.{ r.input.package, "zig-pkg" }) });
+    try say.note(io, "{d} packages vendored into {s}", .{ count, try std.Io.Dir.path.join(a, &.{ r.input.package, "zig-pkg" }) });
 }
 
 /// Zig unpacks the packages `dependencies` lists, fetched by `mode`, into the project's
@@ -267,23 +267,23 @@ pub fn vendor(r: resolve.Resolution, hosts: Hosts) !void {
 fn unpack(r: resolve.Resolution, dependencies: []const u8, mode: []const u8, name: ?[]const u8) !void {
     const a = r.input.a;
     const io = r.input.io;
-    const scratch = try std.fs.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "vendor" });
+    const scratch = try std.Io.Dir.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "vendor" });
     try Io.Dir.cwd().deleteTree(io, scratch);
     try Io.Dir.cwd().createDirPath(io, scratch);
     var dir = try Io.Dir.cwd().openDir(io, scratch, .{});
     defer dir.close(io);
     try dir.writeFile(io, .{ .sub_path = "build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" });
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try root.scratchManifest(a, "bay_vendor", dependencies) });
-    const destination = try std.fs.path.join(a, &.{ r.input.package, "zig-pkg" });
+    const destination = try std.Io.Dir.path.join(a, &.{ r.input.package, "zig-pkg" });
     // Relative to the scratch build, as the store's fetch passes it: Zig 0.17 refuses the
     // path dependencies of a package unpacked under an absolute --pkg-dir.
-    const relative = try std.fs.path.join(a, &.{ "..", "..", "..", "zig-pkg" });
+    const relative = try std.Io.Dir.path.join(a, &.{ "..", "..", "..", "zig-pkg" });
     const result = intake.run(a, io, .{ .argv = &.{ r.input.zig, "build", mode, "--pkg-dir", relative }, .cwd = .{ .path = scratch }, .stderr_limit = .limited(1 << 20) }) catch |err|
         try say.fail(io, "could not run {s}: {t}", .{ r.input.zig, err });
     if (result.term != .exited or result.term.exited != 0) {
         // Windows makes a symbolic link only for an account holding the privilege. Zig
         // notes every link it could not make; bay names the first, and what to do.
-        if (builtin.os.tag == .windows) if (linkRefused(result.stderr.readForParse())) |link|
+        if (builtin.target.os.tag == .windows) if (linkRefused(result.stderr.readForParse())) |link|
             try say.fail(io, "{s}, with every package below it, lazy ones included, holds a link this account may not make, {s}: Windows makes one only for an account with SeCreateSymbolicLinkPrivilege, the \"Create symbolic links\" right; `bay vendor` without --all-hosts vendors what this host's builds take", .{ name orelse "the graph", link });
         try say.relay(io, result.stderr.readForParse());
         try say.fail(io, "Zig could not unpack the packages into {s}", .{destination});

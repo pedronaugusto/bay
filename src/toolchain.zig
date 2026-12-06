@@ -21,8 +21,8 @@ const zig_key = minisign.PublicKey.parse("RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxg
     @compileError("Zig's public key does not parse");
 const index_url = "https://ziglang.org/download/index.json";
 /// This host as the index names builds: `aarch64-macos`, `x86_64-linux`, ...
-const host = @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag);
-const executable = if (builtin.os.tag == .windows) "zig.exe" else "zig";
+const host = @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag);
+const executable = if (builtin.target.os.tag == .windows) "zig.exe" else "zig";
 
 /// The oldest Zig bay builds with.
 const oldest: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 0 };
@@ -32,7 +32,7 @@ const oldest: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 0 };
 /// ziglang.org on first use; else `unpinned`.
 pub fn forPackage(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, package: []const u8) ![]const u8 {
     if (environ.get("ZIG")) |zig| return zig;
-    const manifest_path = try std.fs.path.join(a, &.{ package, "build.zig.zon" });
+    const manifest_path = try std.Io.Dir.path.join(a, &.{ package, "build.zig.zon" });
     const text = (try intake.readFile(io, Io.Dir.cwd(), manifest_path, a, .fromRaw(1 << 20))).readForParse();
     const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
         error.InvalidManifest => try say.fail(io, "{s} is not a manifest bay can read", .{manifest_path}),
@@ -57,9 +57,9 @@ pub fn unpinned(io: Io, a: std.mem.Allocator, environ: *const std.process.Enviro
 /// The zig the PATH names, if any.
 fn onPath(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !?[]const u8 {
     const list = environ.get("PATH") orelse return null;
-    var directories = std.mem.tokenizeScalar(u8, list, std.fs.path.delimiter);
+    var directories = std.mem.tokenizeScalar(u8, list, std.Io.Dir.path.delimiter);
     while (directories.next()) |directory| {
-        const candidate = try std.fs.path.join(a, &.{ directory, executable });
+        const candidate = try std.Io.Dir.path.join(a, &.{ directory, executable });
         if (try exists(io, candidate)) return candidate;
     }
     return null;
@@ -70,13 +70,13 @@ fn onPath(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map)
 pub fn path(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, version: []const u8) ![]const u8 {
     // A version is also a directory name: only what semantic versions allow reaches the file system.
     _ = std.SemanticVersion.parse(version) catch try say.fail(io, "{s} is not a Zig version", .{version});
-    const toolchains = try std.fs.path.join(a, &.{ try dirs.data(io, a, environ), "zig" });
-    const home = try std.fs.path.join(a, &.{ toolchains, version });
-    const zig = try std.fs.path.join(a, &.{ home, executable });
+    const toolchains = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, environ), "zig" });
+    const home = try std.Io.Dir.path.join(a, &.{ toolchains, version });
+    const zig = try std.Io.Dir.path.join(a, &.{ home, executable });
     if (try exists(io, zig)) return zig;
     try Io.Dir.cwd().createDirPath(io, toolchains);
     // One install at a time: another bay installing waits here, then finds that install's Zig.
-    const lock = try Io.Dir.cwd().createFile(io, try std.fs.path.join(a, &.{ toolchains, "install.lock" }), .{ .lock = .exclusive, .truncate = false });
+    const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ toolchains, "install.lock" }), .{ .lock = .exclusive, .truncate = false });
     defer lock.close(io);
     if (try exists(io, zig)) return zig;
     var client: std.http.Client = .{ .allocator = a, .io = io };
@@ -97,7 +97,7 @@ fn install(io: Io, a: std.mem.Allocator, client: *std.http.Client, version: []co
         error.InvalidBuild => try say.fail(io, "{s} lists Zig {s} for {s} without a tarball, sha256 and size bay can read", .{ index_url, version, host }),
         error.OutOfMemory => |e| return e,
     };
-    const file = std.fs.path.basenamePosix(build.url);
+    const file = std.Io.Dir.path.basenamePosix(build.url);
     const signature_url = try a.print("{s}.minisig", .{build.url});
     const signature_text = try download.getAlloc(client, a, signature_url, .{ .limit = 4096 });
     const signature = minisign.Signature.parse(signature_text) catch |err|
@@ -113,14 +113,14 @@ fn install(io: Io, a: std.mem.Allocator, client: *std.http.Client, version: []co
     try Io.Dir.cwd().deleteTree(io, partial);
     try Io.Dir.cwd().createDirPath(io, partial);
     // Named by bay, not by the index's URL, which no signature covers.
-    const archive = try std.fs.path.join(a, &.{ partial, if (builtin.os.tag == .windows) "archive.zip" else "archive.tar.xz" });
+    const archive = try std.Io.Dir.path.join(a, &.{ partial, if (builtin.target.os.tag == .windows) "archive.zip" else "archive.tar.xz" });
     try say.note(io, "downloading Zig {s} for {s}", .{ version, host });
     try fetch(io, client, build, archive);
     try check(io, archive, build, &verifier);
-    const tree = try std.fs.path.join(a, &.{ partial, "tree" });
+    const tree = try std.Io.Dir.path.join(a, &.{ partial, "tree" });
     try unpack(io, a, archive, tree);
-    const root = try std.fs.path.join(a, &.{ tree, try onlyDirectory(io, a, tree, file) });
-    if (!try exists(io, try std.fs.path.join(a, &.{ root, executable }))) try say.fail(io, "{s} holds no {s}", .{ file, executable });
+    const root = try std.Io.Dir.path.join(a, &.{ tree, try onlyDirectory(io, a, tree, file) });
+    if (!try exists(io, try std.Io.Dir.path.join(a, &.{ root, executable }))) try say.fail(io, "{s} holds no {s}", .{ file, executable });
     Io.Dir.rename(.cwd(), root, .cwd(), home, io) catch |err| switch (err) {
         // Windows answers AccessDenied where POSIX answers DirNotEmpty.
         error.DirNotEmpty, error.AccessDenied => if (try exists(io, home))
@@ -230,7 +230,7 @@ fn unpack(io: Io, a: std.mem.Allocator, archive: []const u8, into: []const u8) !
     defer file.close(io);
     var buffer: [64 * 1024]u8 = undefined;
     var reader = intake.reader(file, io, &buffer);
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         archive_.extractZip(io, a, dir, &reader, null) catch |err| switch (err) {
             error.ReadFailed => try say.fail(io, "could not read {s}: {t}", .{ archive, reader.err orelse err }),
             else => try say.fail(io, "could not unzip {s}: {t}", .{ archive, err }),

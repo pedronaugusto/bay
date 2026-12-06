@@ -62,10 +62,10 @@ const Taken = union(enum) {
 };
 
 fn take(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, kind: Kind, relative: []const u8) !Taken {
-    const path = try std.fs.path.resolveAlloc(a, &.{ try Io.Dir.cwd().realPathFileAlloc(io, ".", a), relative });
-    const locks = try std.fs.path.join(a, &.{ try dirs.data(io, a, environ), "locks" });
+    const path = try std.Io.Dir.path.resolveAlloc(a, &.{ try Io.Dir.cwd().realPathFileAlloc(io, ".", a), relative });
+    const locks = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, environ), "locks" });
     try Io.Dir.cwd().createDirPath(io, locks);
-    const file_path = try std.fs.path.join(a, &.{ locks, try name(a, kind, path) });
+    const file_path = try std.Io.Dir.path.join(a, &.{ locks, try name(a, kind, path) });
     const holder_path = try std.mem.concat(a, u8, &.{ file_path, ".holder" });
     const file = Io.Dir.cwd().createFile(io, file_path, .{ .lock = .exclusive, .lock_nonblocking = true, .truncate = false, .read = true }) catch |err| switch (err) {
         error.WouldBlock => return .{
@@ -114,7 +114,7 @@ test "a second hold on one path is refused while the first holds it, and taken o
     var gate = (try take(io, a, &environ, .gate, "/w/ring")).held;
     gate.release(io);
     const busy = (try take(io, a, &environ, .train, "/w/ring")).busy;
-    try std.testing.expectEqualStrings("ring", std.fs.path.basename(busy.path));
+    try std.testing.expectEqualStrings("ring", std.Io.Dir.path.basename(busy.path));
     try std.testing.expect(std.mem.startsWith(u8, busy.holder, "since ") and std.mem.endsWith(u8, busy.holder, " UTC"));
     first.release(io);
     var again = (try take(io, a, &environ, .train, "/w/ring")).held;

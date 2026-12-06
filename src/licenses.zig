@@ -64,7 +64,7 @@ pub fn list(r: resolve.Resolution, dev: bool) !void {
 /// What a prebuilt's licence file, `file` in its tree at `directory`, states: its SPDX line
 /// or wording, read as a package's is, else that bay does not read it.
 fn prebuiltLicense(io: Io, a: std.mem.Allocator, directory: []const u8, file: []const u8) ![]const u8 {
-    const text = if (intake.readFile(io, Io.Dir.cwd(), try std.fs.path.join(a, &.{ directory, file }), a, .fromRaw(1 << 20))) |taken| taken.readForParse() else |err| switch (err) {
+    const text = if (intake.readFile(io, Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ directory, file }), a, .fromRaw(1 << 20))) |taken| taken.readForParse() else |err| switch (err) {
         error.FileNotFound => return a.print("no {s} in its tree, which its pin names: look before shipping", .{file}),
         else => |e| return e,
     };

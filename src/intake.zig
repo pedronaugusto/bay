@@ -56,7 +56,7 @@ test "a program that runs past its deadline is stopped there, where it was waite
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     // Ten seconds of doing nothing, on each system's own tools.
-    const sleeper: []const []const u8 = if (@import("builtin").os.tag == .windows) &.{ "ping", "-n", "11", "127.0.0.1" } else &.{ "sleep", "10" };
+    const sleeper: []const []const u8 = if (@import("builtin").target.os.tag == .windows) &.{ "ping", "-n", "11", "127.0.0.1" } else &.{ "sleep", "10" };
     const started = Io.Clock.awake.now(io);
     const ran = runWithin(arena.allocator(), io, .{ .argv = sleeper }, .literal("300ms"));
     const waited = started.durationTo(Io.Clock.awake.now(io));

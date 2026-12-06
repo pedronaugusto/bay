@@ -303,7 +303,7 @@ fn write(comptime Source: type, io: Io, a: std.mem.Allocator, archive: Authentic
         switch (found.kind) {
             .directory => {},
             .file => {
-                if (std.fs.path.dirname(path)) |parent| try out.createDirPath(io, parent);
+                if (std.Io.Dir.path.dirname(path)) |parent| try out.createDirPath(io, parent);
                 const written = try out.createFile(io, path, .{ .exclusive = true });
                 defer written.close(io);
                 var writer = written.writer(io, &contents);
@@ -735,7 +735,7 @@ const Fixture = struct {
         var digest: [Sha256.digest_length]u8 = undefined;
         Sha256.hash(bytes, &digest, .{});
         const where = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
-        return .{ .tmp = tmp, .path = try std.fs.path.join(a, &.{ where, "archive" }), .expected = .{ .sha256 = digest, .size = bytes.len } };
+        return .{ .tmp = tmp, .path = try std.Io.Dir.path.join(a, &.{ where, "archive" }), .expected = .{ .sha256 = digest, .size = bytes.len } };
     }
 
     fn deinit(f: *Fixture) void {
@@ -745,14 +745,14 @@ const Fixture = struct {
     /// The archive authenticated by its digest alone and unpacked into `tree`.
     fn unpacked(f: *Fixture, a: std.mem.Allocator, diagnostic: *Diagnostic) ![]const u8 {
         const archive = try authenticate(testing.io, a, f.path, f.expected, .none);
-        const into = try std.fs.path.join(a, &.{ std.fs.path.dirname(f.path).?, "tree" });
+        const into = try std.Io.Dir.path.join(a, &.{ std.Io.Dir.path.dirname(f.path).?, "tree" });
         try unpack(testing.io, a, archive, into, 1 << 20, diagnostic);
         return into;
     }
 };
 
 fn expectFile(a: std.mem.Allocator, directory: []const u8, name: []const u8, data: []const u8) !void {
-    const text = (try intake.readFile(testing.io, Io.Dir.cwd(), try std.fs.path.join(a, &.{ directory, name }), a, .fromRaw(1 << 20))).readForParse();
+    const text = (try intake.readFile(testing.io, Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ directory, name }), a, .fromRaw(1 << 20))).readForParse();
     try testing.expectEqualStrings(data, text);
 }
 
@@ -786,9 +786,9 @@ test "a tar in gzip or in zstd unpacks as Zig's fetch unpacks it: its one top di
         try expectFile(a, into, "bin/tool", "#!/bin/sh\n");
         try expectFile(a, into, "lib/libc++.dll", "library");
         try expectFile(a, into, "bin/lib/libc++.dll", "library");
-        try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, try std.fs.path.join(a, &.{ into, "empty" }), .{}));
+        try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, try std.Io.Dir.path.join(a, &.{ into, "empty" }), .{}));
         if (Io.File.Permissions.has_executable_bit) {
-            const stat = try Io.Dir.cwd().statFile(testing.io, try std.fs.path.join(a, &.{ into, "bin/tool" }), .{});
+            const stat = try Io.Dir.cwd().statFile(testing.io, try std.Io.Dir.path.join(a, &.{ into, "bin/tool" }), .{});
             try testing.expect(stat.permissions.toMode() & 0o100 != 0);
         }
     }
@@ -865,7 +865,7 @@ test "an entry that climbs out, a link that leaves the tree, a hard link and a n
         var fixture: Fixture = try .init(a, try gzipOf(a, try tarOf(a, case.members)));
         defer fixture.deinit();
         const archive = try authenticate(testing.io, a, fixture.path, fixture.expected, .none);
-        const into = try std.fs.path.join(a, &.{ std.fs.path.dirname(fixture.path).?, "tree" });
+        const into = try std.Io.Dir.path.join(a, &.{ std.Io.Dir.path.dirname(fixture.path).?, "tree" });
         var diagnostic: Diagnostic = .{};
         try testing.expectError(case.err, unpack(testing.io, a, archive, into, 1024, &diagnostic));
         try testing.expectEqualStrings(case.entry, diagnostic.entry);
@@ -914,9 +914,9 @@ test "a zip of stored and deflated entries unpacks as Zig's fetch unpacks it: it
     const into = try fixture.unpacked(a, &diagnostic);
     try expectFile(a, into, "bin/tool", "#!/bin/sh\n");
     try expectFile(a, into, "lib/native.dll", "library");
-    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, try std.fs.path.join(a, &.{ into, "empty" }), .{}));
+    try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, try std.Io.Dir.path.join(a, &.{ into, "empty" }), .{}));
     if (Io.File.Permissions.has_executable_bit) {
-        const stat = try Io.Dir.cwd().statFile(testing.io, try std.fs.path.join(a, &.{ into, "bin/tool" }), .{});
+        const stat = try Io.Dir.cwd().statFile(testing.io, try std.Io.Dir.path.join(a, &.{ into, "bin/tool" }), .{});
         try testing.expect(stat.permissions.toMode() & 0o100 != 0);
     }
 }
@@ -939,7 +939,7 @@ test "a zip entry encrypted, compressed by another method, climbing out, or larg
         var fixture: Fixture = try .init(a, try zipOf(a, case.members));
         defer fixture.deinit();
         const archive = try authenticate(testing.io, a, fixture.path, fixture.expected, .none);
-        const into = try std.fs.path.join(a, &.{ std.fs.path.dirname(fixture.path).?, "tree" });
+        const into = try std.Io.Dir.path.join(a, &.{ std.Io.Dir.path.dirname(fixture.path).?, "tree" });
         var diagnostic: Diagnostic = .{};
         try testing.expectError(case.err, unpack(testing.io, a, archive, into, 1024, &diagnostic));
         try testing.expectEqualStrings(case.entry, diagnostic.entry);
@@ -1047,8 +1047,8 @@ test "any bytes made from a zip unpack within the bound or are refused" {
     try shakedown.check(testing.allocator, Context{
         .examples = examples,
         .tmp = tmp.dir,
-        .path = try std.fs.path.join(a, &.{ where, "archive" }),
-        .into = try std.fs.path.join(a, &.{ where, "tree" }),
+        .path = try std.Io.Dir.path.join(a, &.{ where, "archive" }),
+        .into = try std.Io.Dir.path.join(a, &.{ where, "tree" }),
     }, property.body, .{});
 }
 
@@ -1106,8 +1106,8 @@ test "any bytes made from a tar, in gzip or in zstd, unpack within the bound or 
     try shakedown.check(testing.allocator, Context{
         .tars = tars,
         .tmp = tmp.dir,
-        .path = try std.fs.path.join(a, &.{ where, "archive" }),
-        .into = try std.fs.path.join(a, &.{ where, "tree" }),
+        .path = try std.Io.Dir.path.join(a, &.{ where, "archive" }),
+        .into = try std.Io.Dir.path.join(a, &.{ where, "tree" }),
     }, property.body, .{});
 }
 

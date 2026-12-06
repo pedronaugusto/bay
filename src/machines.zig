@@ -31,7 +31,7 @@ pub const file_name = "machines.zon";
 
 /// The machines the person named; none when there is no `machines.zon`.
 pub fn load(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) ![]const Machine {
-    const path = try std.fs.path.join(a, &.{ try dirs.config(io, a, environ), file_name });
+    const path = try std.Io.Dir.path.join(a, &.{ try dirs.config(io, a, environ), file_name });
     const text = if (intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))) |taken| taken.readForParse() else |err| switch (err) {
         error.FileNotFound => return &.{},
         else => try say.fail(io, "could not read {s}: {t}", .{ path, err }),
@@ -244,11 +244,11 @@ pub fn receive(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ
     defer held.release(io);
     // Beside the copy, and replaced by the next release's.
     const bundle = try a.print("{s}.bundle", .{std.mem.trimEnd(u8, directory, "/\\")});
-    if (std.fs.path.dirname(bundle)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
+    if (std.Io.Dir.path.dirname(bundle)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = bundle, .data = bytes });
     // A gate machine fetches what it gates from the bundle, as git fetches what bay reads (`git_source.fetching`).
     const reads = try git_source.fetching(io, a, environ);
-    const git_dir = try std.fs.path.join(a, &.{ directory, ".git" });
+    const git_dir = try std.Io.Dir.path.join(a, &.{ directory, ".git" });
     if (Io.Dir.cwd().access(io, git_dir, .{})) |_| {} else |err| switch (err) {
         error.FileNotFound => try git(io, a, reads, null, &.{ "init", "--quiet", directory }),
         else => return err,
@@ -264,7 +264,7 @@ pub fn receive(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ
     // source checks, the compiles of named targets); a machine beside it leaves them.
     var gate_environ = try environ.clone(a);
     try gate_environ.put("PREFLIGHT_PORTABLE", "elsewhere");
-    var child = std.process.spawn(io, .{ .argv = &.{ bay, "gate" }, .cwd = .{ .path = try std.fs.path.join(a, &.{ directory, package }) }, .environ_map = &gate_environ }) catch |err|
+    var child = std.process.spawn(io, .{ .argv = &.{ bay, "gate" }, .cwd = .{ .path = try std.Io.Dir.path.join(a, &.{ directory, package }) }, .environ_map = &gate_environ }) catch |err|
         try say.fail(io, "could not run bay gate: {t}", .{err});
     return say.exited(io, "bay gate", try child.wait(io));
 }

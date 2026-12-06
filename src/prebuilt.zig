@@ -96,10 +96,10 @@ pub fn bring(c: Context, url: []const u8, hash: []const u8, fields: manifest.Pre
     const bound = treeSize(hash) orelse try say.fail(io, "{s} is pinned as {s}, which is no hash Zig gives a package", .{ url, hash });
     const kept = try keptDirectory(c);
     // One at a time: another bay bringing a prebuilt waits here, then finds what it brought.
-    const lock = try Io.Dir.cwd().createFile(io, try std.fs.path.join(a, &.{ kept, "fetch.lock" }), .{ .lock = .exclusive, .truncate = false });
+    const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ kept, "fetch.lock" }), .{ .lock = .exclusive, .truncate = false });
     defer lock.close(io);
     const expected: archive.Expected = .{ .sha256 = fields.sha256, .size = fields.size };
-    const authenticated = try keptArchive(c, try std.fs.path.join(a, &.{ kept, try a.print("{x}", .{&fields.sha256}) }), expected) orelse
+    const authenticated = try keptArchive(c, try std.Io.Dir.path.join(a, &.{ kept, try a.print("{x}", .{&fields.sha256}) }), expected) orelse
         (try fetchArchive(c, https, kept, expected, fields.publisher, fields.publisher)).archive;
     const tree = try unpacked(c, url, authenticated, bound, hash);
     const fetched = try zigFetch(c, tree);
@@ -129,15 +129,15 @@ pub fn pin(c: Context, url: []const u8, publisher: manifest.Publisher, package: 
     const https = try httpsOf(c, url, publisher);
     const word: manifest.Publisher = switch (publisher) {
         .openpgp => |key_file| key: {
-            const whole = try std.fs.path.resolveAlloc(a, &.{ package, key_file });
-            if (!std.mem.startsWith(u8, whole, package) or whole.len == package.len or !std.fs.path.isSep(whole[package.len]))
+            const whole = try std.Io.Dir.path.resolveAlloc(a, &.{ package, key_file });
+            if (!std.mem.startsWith(u8, whole, package) or whole.len == package.len or !std.Io.Dir.path.isSep(whole[package.len]))
                 try say.fail(io, "{s} is not in the package: a dependency's pin is checked with the key its package ships", .{key_file});
             break :key .{ .openpgp = whole };
         },
         .minisign, .nuget, .none => publisher,
     };
     const kept = try keptDirectory(c);
-    const lock = try Io.Dir.cwd().createFile(io, try std.fs.path.join(a, &.{ kept, "fetch.lock" }), .{ .lock = .exclusive, .truncate = false });
+    const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ kept, "fetch.lock" }), .{ .lock = .exclusive, .truncate = false });
     defer lock.close(io);
     const fetched = try fetchArchive(c, https, kept, null, word, publisher);
     const tree = try unpacked(c, url, fetched.archive, largest, null);
@@ -157,7 +157,7 @@ fn httpsOf(c: Context, url: []const u8, publisher: manifest.Publisher) ![]const 
 
 /// Where bay keeps prebuilt archives, by their SHA-256: in its data directory.
 fn keptDirectory(c: Context) ![]const u8 {
-    const kept = try std.fs.path.join(c.a, &.{ try dirs.data(c.io, c.a, c.environ), "prebuilt" });
+    const kept = try std.Io.Dir.path.join(c.a, &.{ try dirs.data(c.io, c.a, c.environ), "prebuilt" });
     try Io.Dir.cwd().createDirPath(c.io, kept);
     return kept;
 }
@@ -214,7 +214,7 @@ fn fetchArchive(c: Context, https: []const u8, kept: []const u8, expected: ?arch
     var client: std.http.Client = .{ .allocator = a, .io = io };
     defer client.deinit();
     client.initDefaultProxies(a, c.environ) catch |err| try say.fail(io, "the proxy settings are not usable: {t}", .{err});
-    const partial = try std.fs.path.join(a, &.{ kept, "download.partial" });
+    const partial = try std.Io.Dir.path.join(a, &.{ kept, "download.partial" });
     {
         const file = try Io.Dir.cwd().createFile(io, partial, .{});
         defer file.close(io);
@@ -254,7 +254,7 @@ fn fetchArchive(c: Context, https: []const u8, kept: []const u8, expected: ?arch
     };
     // A pin being written (no digest yet) takes the root from its URL, not from what bay keeps.
     if (signed_root) |root| try nuget_signature.check(.{ .io = io, .a = a, .environ = c.environ, .zig = c.zig, .cloak = c.cloak }, &client, partial, https, root, expected == null);
-    const path = try std.fs.path.join(a, &.{ kept, try a.print("{x}", .{&checked.sha256}) });
+    const path = try std.Io.Dir.path.join(a, &.{ kept, try a.print("{x}", .{&checked.sha256}) });
     try Io.Dir.rename(.cwd(), partial, .cwd(), path, io);
     return .{ .archive = .{ .path = path, .format = authenticated.format }, .expected = checked };
 }
@@ -286,7 +286,7 @@ fn licenseIn(c: Context, url: []const u8, tree: []const u8, license: License) ![
     if (license == .given and !@import("tree.zig").contained(license.given))
         try say.fail(io, "{s}: --license names a file in the archive's tree, by a path inside it", .{license.given});
     switch (license) {
-        .given, .before => |path| if (Io.Dir.cwd().access(io, try std.fs.path.join(a, &.{ tree, path }), .{})) |_| return path else |err| switch (err) {
+        .given, .before => |path| if (Io.Dir.cwd().access(io, try std.Io.Dir.path.join(a, &.{ tree, path }), .{})) |_| return path else |err| switch (err) {
             error.FileNotFound => if (license == .given) try say.fail(io, "{s} holds no {s}: --license names a file in the archive's tree", .{ url, path }),
             else => |e| return e,
         },

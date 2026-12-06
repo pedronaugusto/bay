@@ -162,8 +162,8 @@ pub fn fetch(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map
         if (p.fragment) |fragment| ref = fragment;
         commit = try resolve(io, a, environ, p.repository, ref orelse "HEAD");
     }
-    const repository = try std.fs.path.join(a, &.{ scratch, "repository" });
-    const files = try std.fs.path.join(a, &.{ scratch, "tree" });
+    const repository = try std.Io.Dir.path.join(a, &.{ scratch, "repository" });
+    const files = try std.Io.Dir.path.join(a, &.{ scratch, "tree" });
     try Io.Dir.cwd().deleteTree(io, scratch);
     try Io.Dir.cwd().createDirPath(io, files);
     _ = try git(io, a, environ, null, &.{ "init", "--quiet", "--bare", repository });
@@ -266,7 +266,7 @@ fn write(io: Io, a: std.mem.Allocator, listing: []const u8, out: Io.Dir, reader:
             try links.append(a, .{ .path = path, .target = target });
             continue;
         }
-        if (std.fs.path.dirname(path)) |parent| try out.createDirPath(io, parent);
+        if (std.Io.Dir.path.dirname(path)) |parent| try out.createDirPath(io, parent);
         try out.writeFile(io, .{ .sub_path = path, .data = data, .flags = .{ .permissions = if (entry.kind == .executable) .executable_file else .default_file } });
     }
     // Links last, so no file is ever written through one.
@@ -383,7 +383,7 @@ pub const History = struct {
     /// The history kept in `directory`, made empty when it is not there yet.
     pub fn open(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, directory: []const u8) !History {
         const environ = try fetching(io, a, given);
-        const head = try std.fs.path.join(a, &.{ directory, "HEAD" });
+        const head = try std.Io.Dir.path.join(a, &.{ directory, "HEAD" });
         if (Io.Dir.cwd().access(io, head, .{})) |_| {} else |err| switch (err) {
             error.FileNotFound => {
                 try Io.Dir.cwd().createDirPath(io, directory);
@@ -507,7 +507,7 @@ test "a fetch from a remote that answers 401 fails with git's own error, never w
     var environ = try std.testing.environ.createMap(a);
     try tmp.dir.writeFile(io, .{ .sub_path = "gitconfig", .data = "" });
     try environ.put("GIT_CONFIG_NOSYSTEM", "1");
-    try environ.put("GIT_CONFIG_GLOBAL", try std.fs.path.join(a, &.{ root, "gitconfig" }));
+    try environ.put("GIT_CONFIG_GLOBAL", try std.Io.Dir.path.join(a, &.{ root, "gitconfig" }));
     try environ.put("HOME", root);
     try environ.put("XDG_CONFIG_HOME", root);
     for ([_][]const u8{ "GIT_ASKPASS", "SSH_ASKPASS", "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE" }) |name| _ = environ.swapRemove(name);
@@ -544,7 +544,7 @@ test "a fetch from a remote that answers 401 fails with git's own error, never w
         thread.join();
     }
 
-    const history = try History.open(io, a, &environ, try std.fs.path.join(a, &.{ root, "history.git" }));
+    const history = try History.open(io, a, &environ, try std.Io.Dir.path.join(a, &.{ root, "history.git" }));
     const repository = try a.print("http://127.0.0.1:{d}/owner/repo.git", .{server.socket.address.getPort()});
     const commit = "5d2a92141f0298d76dc5fd602526d55a62b4e11a";
     const ran = try run(a, io, history.environ, null, &.{ "git", "-C", history.directory, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=tree:0", repository, commit ++ ":refs/pins/" ++ commit });
@@ -568,12 +568,12 @@ test "a git fetching what bay reads runs an ssh that asks nothing where the pers
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     // git reads none of the person's configuration: only what a case writes in its global one.
     var environ = try std.testing.environ.createMap(a);
-    const global = try std.fs.path.join(a, &.{ root, "gitconfig" });
+    const global = try std.Io.Dir.path.join(a, &.{ root, "gitconfig" });
     try tmp.dir.writeFile(io, .{ .sub_path = "gitconfig", .data = "" });
     try environ.put("GIT_CONFIG_NOSYSTEM", "1");
     try environ.put("GIT_CONFIG_GLOBAL", global);
     for ([_][]const u8{ "GIT_SSH", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT" }) |name| _ = environ.swapRemove(name);
-    const history_dir = try std.fs.path.join(a, &.{ root, "history.git" });
+    const history_dir = try std.Io.Dir.path.join(a, &.{ root, "history.git" });
     const sshOf = struct {
         fn of(arena_a: std.mem.Allocator, env: *const std.process.Environ.Map) ![]const u8 {
             const ran = try run(arena_a, std.testing.io, env, null, &.{ "git", "-c", "alias.ssh-of=!printenv GIT_SSH_COMMAND || true", "ssh-of" });

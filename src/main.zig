@@ -500,13 +500,13 @@ fn findPackage(io: Io, a: std.mem.Allocator) ![]const u8 {
 fn packageHere(io: Io, a: std.mem.Allocator) !?[]const u8 {
     var path: []const u8 = try Io.Dir.cwd().realPathFileAlloc(io, ".", a);
     while (true) {
-        const candidate = try std.fs.path.join(a, &.{ path, "build.zig.zon" });
+        const candidate = try std.Io.Dir.path.join(a, &.{ path, "build.zig.zon" });
         // Absent or unreadable, the search goes on up; a cancel ends it.
         if (Io.Dir.cwd().access(io, candidate, .{})) |_| return path else |err| switch (err) {
             error.Canceled => return err,
             else => {},
         }
-        path = std.fs.path.dirname(path) orelse return null;
+        path = std.Io.Dir.path.dirname(path) orelse return null;
     }
 }
 
@@ -602,7 +602,7 @@ fn buildArgv(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution
     // what a build runs (a test, a tool) reads the package's files by their path in
     // it, as under plain `zig build`, whichever root builds it. The development root
     // is the build's root through `--build-file`.
-    const build_root = if (where == .development) try std.fs.path.join(env.a, &.{ env.package, root.directory }) else env.package;
+    const build_root = if (where == .development) try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory }) else env.package;
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(env.a, &.{ env.zig, "build" });
     try argv.appendSlice(env.a, try resolution.forks(if (where == .development) .development else .package));
@@ -618,10 +618,10 @@ fn buildArgv(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution
         // The development build shares the package's cache, the one Zig picks for the
         // package build (ZIG_LOCAL_CACHE_DIR when set), and installs where the package does.
         if (env.environ.get("ZIG_LOCAL_CACHE_DIR") == null)
-            try argv.appendSlice(env.a, &.{ "--cache-dir", try std.fs.path.join(env.a, &.{ env.package, ".zig-cache" }) });
+            try argv.appendSlice(env.a, &.{ "--cache-dir", try std.Io.Dir.path.join(env.a, &.{ env.package, ".zig-cache" }) });
         try argv.appendSlice(env.a, &.{
-            "--build-file", try std.fs.path.join(env.a, &.{ build_root, "build.zig" }),
-            "--prefix",     try std.fs.path.join(env.a, &.{ env.package, "zig-out" }),
+            "--build-file", try std.Io.Dir.path.join(env.a, &.{ build_root, "build.zig" }),
+            "--prefix",     try std.Io.Dir.path.join(env.a, &.{ env.package, "zig-out" }),
             // One package directory for both builds: what the package build or `bay vendor` put there.
             // Relative to the package, where Zig runs: under an absolute one, Zig 0.17 refuses
             // the path dependencies of the packages it unpacks there.
@@ -636,7 +636,7 @@ fn buildArgv(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution
 /// stdout, as `cargo locate-project` names a project to a script. A configured
 /// build's paths are relative to its root, so a tool reading one resolves them there.
 fn locate(env: Env, dev: bool) !u8 {
-    const directory = if (dev) try std.fs.path.join(env.a, &.{ env.package, root.directory }) else env.package;
+    const directory = if (dev) try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory }) else env.package;
     try say.out(env.io, "{s}\n", .{directory});
     return 0;
 }
@@ -1029,7 +1029,7 @@ fn prebuiltPin(env: Env, url: []const u8, args: Add, publisher: manifest.Publish
     const key_publisher: manifest.Publisher = switch (publisher) {
         .openpgp => |file| .{ .openpgp = blk: {
             const here = try Io.Dir.cwd().realPathFileAlloc(env.io, ".", env.a);
-            break :blk try std.fs.path.relativeAlloc(env.a, here, env.environ, env.package, try std.fs.path.resolveAlloc(env.a, &.{ here, file }));
+            break :blk try std.Io.Dir.path.relativeAlloc(env.a, here, env.environ, env.package, try std.Io.Dir.path.resolveAlloc(env.a, &.{ here, file }));
         } },
         .minisign, .nuget, .none => publisher,
     };
@@ -1040,7 +1040,7 @@ fn prebuiltPin(env: Env, url: []const u8, args: Add, publisher: manifest.Publish
 /// What `bay add` fetches for `where` (`published.fetchable`), its scratch beside the package.
 fn addable(env: Env, where: []const u8) ![]const u8 {
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
-    return published.fetchable(env.io, env.a, env.zig, packages, try std.fs.path.join(env.a, &.{ env.package, root.directory, "add" }), where);
+    return published.fetchable(env.io, env.a, env.zig, packages, try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" }), where);
 }
 
 /// `dependency` put into each list that pins its name already, keeping whether it
@@ -1083,7 +1083,7 @@ fn isDirectory(env: Env, path: []const u8) !bool {
 /// A directory dependency, named as its own manifest names it, at its path from the package.
 fn local(env: Env, path: []const u8, name: ?[]const u8) !manifest.Dependency {
     const absolute = try Io.Dir.cwd().realPathFileAlloc(env.io, path, env.a);
-    const relative = try std.fs.path.relativeAlloc(env.a, env.package, null, env.package, absolute);
+    const relative = try std.Io.Dir.path.relativeAlloc(env.a, env.package, null, env.package, absolute);
     if (name) |given| return .{ .name = given, .source = .{ .path = relative } };
     var dir = try Io.Dir.cwd().openDir(env.io, absolute, .{});
     defer dir.close(env.io);
@@ -1093,7 +1093,7 @@ fn local(env: Env, path: []const u8, name: ?[]const u8) !manifest.Dependency {
 }
 
 fn fetched(env: Env, url: []const u8, name: ?[]const u8) !?manifest.Dependency {
-    return fetch.fetch(env.io, env.a, env.environ, env.zig, try std.fs.path.join(env.a, &.{ env.package, root.directory, "add" }), url, name);
+    return fetch.fetch(env.io, env.a, env.environ, env.zig, try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" }), url, name);
 }
 
 fn removeCommand(env: Env, args: Remove) !?[:0]const u8 {
@@ -1195,7 +1195,7 @@ fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
     }
     var text = try env.readManifest();
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
-    const scratch = try std.fs.path.join(env.a, &.{ env.package, root.directory, "add" });
+    const scratch = try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" });
     for ([_]manifest.Kind{ .normal, .dev }) |kind| {
         for (if (kind == .normal) parsed.normal else parsed.dev) |dependency| {
             if (names.len != 0 and !contains(names, dependency.name)) continue;
@@ -1236,7 +1236,7 @@ fn releaseOnLine(env: Env, url: []const u8) ![]const u8 {
     const pinned = remotes.versionOf(.{ .name = url[hash + 1 ..], .commit = "" }) orelse return url;
     const repository = remotes.repository(url) orelse return url;
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
-    const scratch = try std.fs.path.join(env.a, &.{ env.package, root.directory, "add" });
+    const scratch = try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" });
     const latest = try published.newest(env.io, env.a, env.zig, packages, scratch, url) orelse return url;
     const newest = remotes.newestOnLine(try remotes.tags(env.io, env.a, env.environ, url), pinned, latest.retracted) orelse return url;
     if (newest.version.order(pinned) != .gt) return url;
@@ -1296,9 +1296,9 @@ fn newCommand(io: Io, a: std.mem.Allocator, zig: []const u8, name: []const u8) !
 
 /// The nearest directory above `path` with a build.zig.zon.
 fn enclosing(io: Io, a: std.mem.Allocator, path: []const u8) !?[]const u8 {
-    var dir = std.fs.path.dirname(path);
-    while (dir) |candidate| : (dir = std.fs.path.dirname(candidate)) {
-        const zon = try std.fs.path.join(a, &.{ candidate, "build.zig.zon" });
+    var dir = std.Io.Dir.path.dirname(path);
+    while (dir) |candidate| : (dir = std.Io.Dir.path.dirname(candidate)) {
+        const zon = try std.Io.Dir.path.join(a, &.{ candidate, "build.zig.zon" });
         // Absent or unreadable, the search goes on up; a cancel ends it.
         if (Io.Dir.cwd().access(io, zon, .{})) |_| return candidate else |err| switch (err) {
             error.Canceled => return err,

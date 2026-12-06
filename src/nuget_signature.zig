@@ -47,7 +47,7 @@ pub fn chosen(a: std.mem.Allocator, project: manifest.Manifest, directory: []con
         if (!std.mem.eql(u8, dependency.name, "cloak")) continue;
         return switch (dependency.source) {
             .remote => |remote| .{ .remote = .{ .url = remote.url, .hash = remote.hash } },
-            .path => |path| .{ .path = try std.fs.path.resolveAlloc(a, &.{ directory, path }) },
+            .path => |path| .{ .path = try std.Io.Dir.path.resolveAlloc(a, &.{ directory, path }) },
         };
     };
     return null;
@@ -83,9 +83,9 @@ pub fn check(c: Context, client: *std.http.Client, package: []const u8, url: []c
 fn rootFile(c: Context, client: *std.http.Client, root: manifest.NugetRoot, fresh: bool) ![]const u8 {
     const io = c.io;
     const a = c.a;
-    const kept = try std.fs.path.join(a, &.{ try dirs.data(io, a, c.environ), "prebuilt", "roots" });
+    const kept = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, c.environ), "prebuilt", "roots" });
     try Io.Dir.cwd().createDirPath(io, kept);
-    const path = try std.fs.path.join(a, &.{ kept, try a.print("{x}.der", .{&root.sha256}) });
+    const path = try std.Io.Dir.path.join(a, &.{ kept, try a.print("{x}.der", .{&root.sha256}) });
     if (!fresh) if (intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(largest_root))) |kept_root_read| {
         const kept_root = kept_root_read.readForParse();
         if (holds(kept_root, root.sha256)) return path;
@@ -114,16 +114,16 @@ fn holds(bytes: []const u8, sha256: [32]u8) bool {
 fn toolPath(c: Context) ![]const u8 {
     const io = c.io;
     const a = c.a;
-    const tools = try std.fs.path.join(a, &.{ try dirs.data(io, a, c.environ), "tools" });
+    const tools = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, c.environ), "tools" });
     try Io.Dir.cwd().createDirPath(io, tools);
     const remote: struct { url: []const u8, hash: []const u8, zig: []const u8 } = switch (c.cloak orelse Cloak{ .remote = .{ .url = pinned.url, .hash = pinned.hash } }) {
-        .path => |path| return build(c, tools, path, c.zig, try std.fs.path.join(a, &.{ tools, try a.print("{s}-checkout", .{tool_name}) })),
+        .path => |path| return build(c, tools, path, c.zig, try std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-checkout", .{tool_name}) })),
         .remote => |r| .{ .url = r.url, .hash = r.hash, .zig = if (c.cloak == null) try toolchain.path(io, a, c.environ, pinned.zig) else c.zig },
     };
-    const tool = try std.fs.path.join(a, &.{ tools, try a.print("{s}-{s}", .{ tool_name, remote.hash }) });
+    const tool = try std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-{s}", .{ tool_name, remote.hash }) });
     if (try exists(io, tool)) return tool;
     // One build at a time: another bay building waits here, then finds that build's tool.
-    const lock = try Io.Dir.cwd().createFile(io, try std.fs.path.join(a, &.{ tools, "build.lock" }), .{ .lock = .exclusive });
+    const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ tools, "build.lock" }), .{ .lock = .exclusive });
     defer lock.close(io);
     if (try exists(io, tool)) return tool;
     try say.note(io, "building {s} from cloak {s}, once", .{ tool_name, remote.hash });
@@ -139,15 +139,15 @@ fn toolPath(c: Context) ![]const u8 {
     if (!std.mem.eql(u8, std.mem.trim(u8, fetched.stdout.readForParse(), " \n"), remote.hash)) try say.fail(io, "{s} is not the cloak pinned as {s}: it hashes to {s}", .{ remote.url, remote.hash, fetched.stdout.readForParse() });
     // The package as Zig keeps it, unpacked as bay unpacks an archive (its one top directory
     // the tree), and built there.
-    const tarball = try std.fs.path.join(a, &.{ try toolchain.globalCache(io, a, remote.zig), "p", try a.print("{s}.tar.gz", .{remote.hash}) });
-    const work = try std.fs.path.join(a, &.{ tools, "build" });
+    const tarball = try std.Io.Dir.path.join(a, &.{ try toolchain.globalCache(io, a, remote.zig), "p", try a.print("{s}.tar.gz", .{remote.hash}) });
+    const work = try std.Io.Dir.path.join(a, &.{ tools, "build" });
     try Io.Dir.cwd().deleteTree(io, work);
     return cleared(io, work, unpackAndBuild(c, tools, tarball, work, remote.zig, tool));
 }
 
 /// The cloak in `tarball` unpacked under `work` and built into `tool`.
 fn unpackAndBuild(c: Context, tools: []const u8, tarball: []const u8, work: []const u8, zig: []const u8, tool: []const u8) ![]const u8 {
-    const tree = try std.fs.path.join(c.a, &.{ work, "tree" });
+    const tree = try std.Io.Dir.path.join(c.a, &.{ work, "tree" });
     var diagnostic: archive.Diagnostic = .{};
     archive.unpack(c.io, c.a, .{ .path = tarball, .format = .tar_gzip }, tree, 1 << 30, &diagnostic) catch |err|
         try say.fail(c.io, "could not unpack cloak ({s}): {t}", .{ tarball, err });
@@ -163,7 +163,7 @@ fn cleared(io: Io, path: []const u8, result: anytype) @TypeOf(result) {
 
 /// cloak's tool built from the cloak at `source` with `zig`, put at `tool`.
 fn build(c: Context, tools: []const u8, source: []const u8, zig: []const u8, tool: []const u8) ![]const u8 {
-    const prefix = try std.fs.path.join(c.a, &.{ tools, "build-out" });
+    const prefix = try std.Io.Dir.path.join(c.a, &.{ tools, "build-out" });
     try Io.Dir.cwd().deleteTree(c.io, prefix);
     return cleared(c.io, prefix, buildInto(c, prefix, source, zig, tool));
 }
@@ -182,7 +182,7 @@ fn buildInto(c: Context, prefix: []const u8, source: []const u8, zig: []const u8
         try say.relay(io, built.stderr.readForParse());
         try say.fail(io, "cloak's {s} did not build in {s}", .{ tool_name, source });
     }
-    try Io.Dir.rename(.cwd(), try std.fs.path.join(a, &.{ prefix, "bin", tool_name }), .cwd(), tool, io);
+    try Io.Dir.rename(.cwd(), try std.Io.Dir.path.join(a, &.{ prefix, "bin", tool_name }), .cwd(), tool, io);
     return tool;
 }
 
@@ -209,7 +209,7 @@ test "a project with cloak among its tools has its own cloak's check, and one wi
     try testing.expectEqualStrings("cloak-0.24.0-AAAA", remote.hash);
     const checkout = try projectWith(a, ".cloak = .{ .path = \"../cloak\" }");
     // Resolved as the system writes paths: `\cloak` on Windows.
-    try testing.expectEqualStrings(std.fs.path.sep_str ++ "cloak", (try chosen(a, checkout, "/p")).?.path);
+    try testing.expectEqualStrings(std.Io.Dir.path.sep_str ++ "cloak", (try chosen(a, checkout, "/p")).?.path);
     const none = try projectWith(a, ".other = .{ .path = \"../cloak\" }");
     try testing.expectEqual(@as(?Cloak, null), try chosen(a, none, "/p"));
 }

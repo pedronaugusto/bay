@@ -49,7 +49,7 @@ pub const LinkTarget = struct {
     pub fn parse(where: Where, text: []const u8) error{OutOfMemory}!LinkTarget {
         if (text.len == 0 or text[0] == '/' or std.mem.findAny(u8, text, "\\:") != null) return .{ .text = text, .within = null };
         var reached: std.ArrayList([]const u8) = .empty;
-        var folders = std.mem.splitScalar(u8, std.fs.path.dirname(where.link) orelse "", '/');
+        var folders = std.mem.splitScalar(u8, std.Io.Dir.path.dirname(where.link) orelse "", '/');
         while (folders.next()) |folder| if (folder.len != 0) try reached.append(where.a, folder);
         var names = std.mem.splitScalar(u8, text, '/');
         while (names.next()) |name| {
@@ -70,7 +70,7 @@ pub const Link = struct { path: []const u8, target: LinkTarget };
 /// the right to make one names the link and the right.
 pub fn writeLinks(io: Io, out: Io.Dir, links: []const Link) !void {
     for (links) |link| {
-        if (std.fs.path.dirname(link.path)) |parent| {
+        if (std.Io.Dir.path.dirname(link.path)) |parent| {
             // A folder on the way that is an earlier link (`A` where the file system
             // takes `a` for it) would carry this one outside the tree.
             if (try throughLink(io, out, parent)) try say.fail(io, "{s} is a link inside another link, which would leave its tree", .{link.path});
@@ -83,7 +83,7 @@ pub fn writeLinks(io: Io, out: Io.Dir, links: []const Link) !void {
             else => |e| return e,
         } else false;
         out.symLink(io, link.target.text, link.path, .{ .is_directory = to_directory }) catch |err| switch (err) {
-            error.PermissionDenied => if (builtin.os.tag == .windows)
+            error.PermissionDenied => if (builtin.target.os.tag == .windows)
                 try say.fail(io, "{s} is a link, to {s}, that this account may not make: Windows makes one only for an account with SeCreateSymbolicLinkPrivilege, the \"Create symbolic links\" right", .{ link.path, link.target.text })
             else
                 return err,
@@ -129,7 +129,7 @@ fn startsAsProgram(header: []const u8) bool {
     if (std.mem.startsWith(u8, header, "#!")) return true;
     if (std.mem.startsWith(u8, header, std.elf.MAGIC)) return true;
     if (header.len < 4) return false;
-    const magic = std.mem.readInt(u32, header[0..4], builtin.cpu.arch.endian());
+    const magic = std.mem.readInt(u32, header[0..4], builtin.target.cpu.arch.endian());
     return switch (magic) {
         std.macho.MH_MAGIC, std.macho.MH_MAGIC_64, std.macho.FAT_MAGIC, std.macho.FAT_MAGIC_64, std.macho.MH_CIGAM, std.macho.MH_CIGAM_64, std.macho.FAT_CIGAM, std.macho.FAT_CIGAM_64 => true,
         else => false,
@@ -233,9 +233,9 @@ test "a folder that is a link is found on a path" {
     const a = std.testing.allocator;
     const where = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(where);
-    const target = try std.fs.path.join(a, &.{ where, "real" });
+    const target = try std.Io.Dir.path.join(a, &.{ where, "real" });
     defer a.free(target);
-    const link = try std.fs.path.join(a, &.{ where, "link" });
+    const link = try std.Io.Dir.path.join(a, &.{ where, "link" });
     defer a.free(link);
     try @import("link").folder(io, target, link);
     try std.testing.expect(try throughLink(io, tmp.dir, "link"));

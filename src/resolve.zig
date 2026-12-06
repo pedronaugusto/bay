@@ -70,7 +70,7 @@ pub const Resolution = struct {
             const directory = try r.forkFor(key) orelse continue;
             // Absolute: Zig reads a fork against where it runs in one configure pass, and
             // against the build's root in the pass it makes after fetching lazy packages.
-            try arguments.append(a, try a.print("--fork={s}", .{try std.fs.path.resolveAlloc(a, &.{directory})}));
+            try arguments.append(a, try a.print("--fork={s}", .{try std.Io.Dir.path.resolveAlloc(a, &.{directory})}));
         }
         return arguments.toOwnedSlice(a);
     }
@@ -150,7 +150,7 @@ pub fn resolve(input: Input) !Resolution {
     for (input.members) |member| try mains.append(a, try store.developedAt(input.io, a, member));
     for (input.parsed.overrides) |override| try mains.append(a, switch (override.source) {
         .path => |path| main: {
-            const directory = try std.fs.path.resolveAlloc(a, &.{ input.package, path });
+            const directory = try std.Io.Dir.path.resolveAlloc(a, &.{ input.package, path });
             break :main try store.revisionAt(input.io, a, directory, .{ .directory = directory });
         },
         .remote => |remote| try store.revisionAt(input.io, a, try packages.directoryOf(.{ .url = remote.url, .hash = remote.hash }), .{ .remote = .{ .url = remote.url, .hash = remote.hash } }),
@@ -185,7 +185,7 @@ pub fn selectAsReleased(input: Input, unmade: []const select.Unmade) !void {
     try mains.append(a, root);
     for (input.parsed.overrides) |override| try mains.append(a, switch (override.source) {
         .path => |path| main: {
-            const directory = try std.fs.path.resolveAlloc(a, &.{ input.package, path });
+            const directory = try std.Io.Dir.path.resolveAlloc(a, &.{ input.package, path });
             break :main try store.revisionAt(input.io, a, directory, .{ .directory = directory });
         },
         .remote => |remote| try store.revisionAt(input.io, a, try packages.directoryOf(.{ .url = remote.url, .hash = remote.hash }), .{ .remote = .{ .url = remote.url, .hash = remote.hash } }),
@@ -218,7 +218,7 @@ fn coexisting(input: Input) ![]const []const u8 {
     try names.appendSlice(a, input.parsed.coexist);
     if (contains(input.parsed.coexist, input.parsed.name)) try say.fail(input.io, "{s} names itself in .coexist; a package builds one line of itself", .{input.parsed.name});
     for (input.members) |member| {
-        const path = try std.fs.path.join(a, &.{ member, "build.zig.zon" });
+        const path = try std.Io.Dir.path.join(a, &.{ member, "build.zig.zon" });
         const text = (try intake.readFile(input.io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))).readForParse();
         const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
             error.InvalidManifest => try say.fail(input.io, "{s} is not a manifest bay can read", .{path}),
@@ -376,7 +376,7 @@ fn raisesOf(r: Resolution, list: *std.ArrayList(manifest.Repin), directory: []co
 /// A copy of the package at `remote` with `rewrites` in its manifest, named by
 /// its hash and the rewrites, so an unchanged selection reuses it.
 fn writeFork(input: Input, packages: *store.Store, remote: select.Place.Remote, rewrites: []const manifest.Dependency) ![]const u8 {
-    const directory = try std.fs.path.join(input.a, &.{ input.package, forks_directory, try input.a.print("{s}-{x}", .{ remote.hash, digestOf(rewrites) }) });
+    const directory = try std.Io.Dir.path.join(input.a, &.{ input.package, forks_directory, try input.a.print("{s}-{x}", .{ remote.hash, digestOf(rewrites) }) });
     if (Io.Dir.cwd().access(input.io, directory, .{})) |_| return directory else |err| switch (err) {
         error.FileNotFound => {},
         else => |e| return e,
@@ -393,7 +393,7 @@ fn writeFork(input: Input, packages: *store.Store, remote: select.Place.Remote, 
 /// update").
 fn writeWorkingFork(input: Input, main: select.Revision, rewrites: []const manifest.Dependency) ![]const u8 {
     const a = input.a;
-    const directory = try std.fs.path.join(a, &.{ input.package, forks_directory, try a.print("{s}-working-{x}", .{ main.identity.name, digestOf(rewrites) }) });
+    const directory = try std.Io.Dir.path.join(a, &.{ input.package, forks_directory, try a.print("{s}-working-{x}", .{ main.identity.name, digestOf(rewrites) }) });
     const marker = try a.print("{s}.digest", .{directory});
     const digest = try a.print("{x}", .{try treeDigest(input.io, a, main.place.directory)});
     const made = if (intake.readFile(input.io, Io.Dir.cwd(), marker, a, .fromRaw(64))) |kept| std.mem.eql(u8, kept.readForParse(), digest) else |err| switch (err) {
@@ -432,7 +432,7 @@ pub fn treeDigest(io: Io, a: std.mem.Allocator, root: []const u8) !u64 {
         switch (entry.kind) {
             .file => try digestFile(io, dir, entry.path, &one),
             .sym_link => {
-                var buffer: [std.fs.max_path_bytes]u8 = undefined;
+                var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
                 one.update(buffer[0..try intake.readLink(dir, io, entry.path, &buffer)]);
             },
             else => {},
@@ -481,7 +481,7 @@ fn materialize(input: Input, source: []const u8, directory: []const u8, rewrites
     const partial = try a.print("{s}.partial", .{directory});
     try Io.Dir.cwd().deleteTree(input.io, partial);
     try copyTree(input.io, a, source, partial);
-    const manifest_path = try std.fs.path.join(a, &.{ partial, "build.zig.zon" });
+    const manifest_path = try std.Io.Dir.path.join(a, &.{ partial, "build.zig.zon" });
     var text = try a.dupeSentinel(u8, (try intake.readFile(input.io, Io.Dir.cwd(), manifest_path, a, .fromRaw(1 << 20))).readForParse(), 0);
     for (rewrites) |rewrite| text = try manifest.put(a, text, .normal, rewrite);
     try Io.Dir.cwd().writeFile(input.io, .{ .sub_path = manifest_path, .data = text });
@@ -502,12 +502,12 @@ pub fn copyTree(io: Io, a: std.mem.Allocator, from: []const u8, to: []const u8) 
             if (entry.kind == .directory) walker.leave(io);
             continue;
         }
-        const target = try std.fs.path.join(a, &.{ to, entry.path });
+        const target = try std.Io.Dir.path.join(a, &.{ to, entry.path });
         switch (entry.kind) {
             .directory => try Io.Dir.cwd().createDirPath(io, target),
             .file => try source.copyFile(entry.path, Io.Dir.cwd(), target, io, .{}),
             .sym_link => {
-                var buffer: [std.fs.max_path_bytes]u8 = undefined;
+                var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
                 const link = try intake.readLink(source, io, entry.path, &buffer);
                 // Windows makes a link to a directory apart from one to a file: what it reaches says which.
                 const to_directory = if (source.statFile(io, entry.path, .{})) |stat| stat.kind == .directory else |err| switch (err) {

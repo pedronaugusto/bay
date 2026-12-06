@@ -86,7 +86,7 @@ pub fn command(c: Context, args: Args) !u8 {
         .list => {
             for (records.items) |record| {
                 try say.out(c.io, "{s}  {s}\n", .{ record.name, record.source });
-                for (record.files) |file| try say.out(c.io, "    {s}\n", .{try std.fs.path.join(c.a, &.{ record.prefix, file })});
+                for (record.files) |file| try say.out(c.io, "    {s}\n", .{try std.Io.Dir.path.join(c.a, &.{ record.prefix, file })});
             }
             if (records.items.len == 0) try say.note(c.io, "nothing installed", .{});
             return 0;
@@ -119,7 +119,7 @@ pub fn uninstall(c: Context, name: []const u8) !u8 {
     var records = try load(c);
     for (records.items, 0..) |record, index| {
         if (!std.mem.eql(u8, record.name, name)) continue;
-        for (record.files) |file| Io.Dir.cwd().deleteFile(c.io, try std.fs.path.join(c.a, &.{ record.prefix, file })) catch |err| switch (err) {
+        for (record.files) |file| Io.Dir.cwd().deleteFile(c.io, try std.Io.Dir.path.join(c.a, &.{ record.prefix, file })) catch |err| switch (err) {
             error.FileNotFound => {},
             else => return err,
         };
@@ -136,7 +136,7 @@ pub fn uninstall(c: Context, name: []const u8) !u8 {
 /// and a fork wherever content differs.
 fn buildCommand(c: Context, work: []const u8, stage: []const u8, cache: []const u8) ![]const []const u8 {
     const zig = try toolchain.forPackage(c.io, c.a, c.environ, work);
-    const manifest_path = try std.fs.path.join(c.a, &.{ work, "build.zig.zon" });
+    const manifest_path = try std.Io.Dir.path.join(c.a, &.{ work, "build.zig.zon" });
     var text = try c.a.dupeSentinel(u8, (try intake.readFile(c.io, Io.Dir.cwd(), manifest_path, c.a, .fromRaw(1 << 20))).readForParse(), 0);
     const resolution = try resolve.resolve(.{ .io = c.io, .a = c.a, .environ = c.environ, .zig = zig, .package = work, .parsed = try manifest.parse(c.a, text), .development = false });
     for (resolution.raises) |raise| text = try manifest.put(c.a, text, raise.kind, raise.to);
@@ -153,23 +153,23 @@ fn buildCommand(c: Context, work: []const u8, stage: []const u8, cache: []const 
 fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_prefix: []const u8, given_name: ?[]const u8, force: bool) !u8 {
     const data = try dirs.data(c.io, c.a, c.environ);
     var recorded = source;
-    const prefix = try std.fs.path.resolveAlloc(c.a, &.{ try Io.Dir.cwd().realPathFileAlloc(c.io, ".", c.a), given_prefix });
+    const prefix = try std.Io.Dir.path.resolveAlloc(c.a, &.{ try Io.Dir.cwd().realPathFileAlloc(c.io, ".", c.a), given_prefix });
     const package_dir = if (std.mem.find(u8, source, "://") == null) recorded: {
         recorded = try Io.Dir.cwd().realPathFileAlloc(c.io, source, c.a);
         break :recorded recorded;
     } else directory: {
         // As `bay add` keeps them: packages unpacked under the store's place, fetches in a
         // scratch beside them, which each fetch empties.
-        const place = try std.fs.path.join(c.a, &.{ data, "fetch" });
+        const place = try std.Io.Dir.path.join(c.a, &.{ data, "fetch" });
         const packages = try store.Store.init(c.io, c.a, c.environ, c.zig, place, null);
-        const scratch = try std.fs.path.join(c.a, &.{ place, root.directory, "add" });
+        const scratch = try std.Io.Dir.path.join(c.a, &.{ place, root.directory, "add" });
         // A repository's URL is installed at its newest release, as `bay add` pins it.
         const url = try published.fetchable(c.io, c.a, c.zig, packages, scratch, source);
         const dependency = try fetch.fetch(c.io, c.a, c.environ, c.zig, scratch, url, given_name) orelse return 1;
         recorded = dependency.source.remote.url;
         break :directory try packages.directoryOf(.{ .url = dependency.source.remote.url, .hash = dependency.source.remote.hash });
     };
-    const package_text = (intake.readFile(c.io, Io.Dir.cwd(), try std.fs.path.join(c.a, &.{ package_dir, "build.zig.zon" }), c.a, .fromRaw(1 << 20)) catch
+    const package_text = (intake.readFile(c.io, Io.Dir.cwd(), try std.Io.Dir.path.join(c.a, &.{ package_dir, "build.zig.zon" }), c.a, .fromRaw(1 << 20)) catch
         try say.fail(c.io, "{s} has no build.zig.zon", .{source})).readForParse();
     const name = given_name orelse (try manifest.parse(c.a, try c.a.dupeSentinel(u8, package_text, 0))).name;
     // The name names directories bay writes and deletes: it must be a Zig identifier, as a manifest's is.
@@ -181,12 +181,12 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
     if (find(records.items, name)) |index| if (!force and !std.mem.eql(u8, records.items[index].prefix, prefix))
         try say.fail(c.io, "{s} is installed under {s}, from {s}; installing it under {s} would remove that install: --name records this one beside it under another name, --force moves it here", .{ name, records.items[index].prefix, records.items[index].source, prefix });
     // The build runs in a copy, so Zig's package cache is never written to.
-    const work = try std.fs.path.join(c.a, &.{ data, "work", name });
-    const stage = try std.fs.path.join(c.a, &.{ data, "stage", name });
+    const work = try std.Io.Dir.path.join(c.a, &.{ data, "work", name });
+    const stage = try std.Io.Dir.path.join(c.a, &.{ data, "stage", name });
     try Io.Dir.cwd().deleteTree(c.io, work);
     try Io.Dir.cwd().deleteTree(c.io, stage);
     try resolve.copyTree(c.io, c.a, package_dir, work);
-    const argv = try buildCommand(c, work, stage, try std.fs.path.join(c.a, &.{ data, "cache", name }));
+    const argv = try buildCommand(c, work, stage, try std.Io.Dir.path.join(c.a, &.{ data, "cache", name }));
     var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work } }) catch |err|
         try say.fail(c.io, "could not run {s}: {t}", .{ argv[0], err });
     const code = try say.exited(c.io, argv[0], try child.wait(c.io));
@@ -195,7 +195,7 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
     if (files.len == 0) try say.fail(c.io, "{s} installs nothing", .{name});
     const previous = find(records.items, name);
     for (files) |file| {
-        const destination = try std.fs.path.join(c.a, &.{ prefix, file });
+        const destination = try std.Io.Dir.path.join(c.a, &.{ prefix, file });
         for (records.items) |record| {
             if (std.mem.eql(u8, record.name, name) or !std.mem.eql(u8, record.prefix, prefix)) continue;
             if (contains(record.files, file)) try say.fail(c.io, "{s} belongs to {s}; bay uninstall {s} first", .{ destination, record.name, record.name });
@@ -211,7 +211,7 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
     // What the earlier install put in place and this one does not: all of it, when the prefix moved.
     if (previous) |index| for (records.items[index].files) |file| {
         if (std.mem.eql(u8, records.items[index].prefix, prefix) and contains(files, file)) continue;
-        Io.Dir.cwd().deleteFile(c.io, try std.fs.path.join(c.a, &.{ records.items[index].prefix, file })) catch |err| switch (err) {
+        Io.Dir.cwd().deleteFile(c.io, try std.Io.Dir.path.join(c.a, &.{ records.items[index].prefix, file })) catch |err| switch (err) {
             // Removed by hand since: nothing is left to remove.
             error.FileNotFound => {},
             else => |e| return e,
@@ -230,7 +230,7 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
     if (previous) |index| records.items[index] = record else try records.append(c.a, record);
     try save(c, records.items);
     try say.note(c.io, "{s} installed from {s}", .{ name, recorded });
-    for (files) |file| try say.out(c.io, "{s}\n", .{try std.fs.path.join(c.a, &.{ prefix, file })});
+    for (files) |file| try say.out(c.io, "{s}\n", .{try std.Io.Dir.path.join(c.a, &.{ prefix, file })});
     return 0;
 }
 
@@ -257,12 +257,12 @@ fn listTree(c: Context, path: []const u8) ![]const []const u8 {
 
 /// `~/.local`, whose `bin` is on PATH on most systems; `%LOCALAPPDATA%\bay` on Windows.
 fn defaultPrefix(c: Context) ![]const u8 {
-    if (builtin.os.tag == .windows) return std.fs.path.join(c.a, &.{ c.environ.get("LOCALAPPDATA") orelse try say.fail(c.io, "LOCALAPPDATA is not set; give --prefix", .{}), "bay" });
-    return std.fs.path.join(c.a, &.{ c.environ.get("HOME") orelse try say.fail(c.io, "HOME is not set; give --prefix", .{}), ".local" });
+    if (builtin.target.os.tag == .windows) return std.Io.Dir.path.join(c.a, &.{ c.environ.get("LOCALAPPDATA") orelse try say.fail(c.io, "LOCALAPPDATA is not set; give --prefix", .{}), "bay" });
+    return std.Io.Dir.path.join(c.a, &.{ c.environ.get("HOME") orelse try say.fail(c.io, "HOME is not set; give --prefix", .{}), ".local" });
 }
 
 fn load(c: Context) !std.ArrayList(Record) {
-    const path = try std.fs.path.join(c.a, &.{ try dirs.data(c.io, c.a, c.environ), "installed.zon" });
+    const path = try std.Io.Dir.path.join(c.a, &.{ try dirs.data(c.io, c.a, c.environ), "installed.zon" });
     const text = if (intake.readFile(c.io, Io.Dir.cwd(), path, c.a, .fromRaw(1 << 24))) |taken| taken.readForParse() else |err| switch (err) {
         error.FileNotFound => return .empty,
         else => return err,
@@ -280,7 +280,7 @@ fn save(c: Context, records: []const Record) !void {
     var out: Io.Writer.Allocating = .init(c.a);
     try strand.zon.write(&out.writer, Records{ .installs = records }, .{});
     try out.writer.writeByte('\n');
-    _ = try airlock.writeFile(c.io, Io.Dir.cwd(), try std.fs.path.join(c.a, &.{ data, "installed.zon" }), out.written(), .{});
+    _ = try airlock.writeFile(c.io, Io.Dir.cwd(), try std.Io.Dir.path.join(c.a, &.{ data, "installed.zon" }), out.written(), .{});
 }
 
 /// Whether `name` is a Zig identifier: what a manifest's `.name` must be.
@@ -299,7 +299,7 @@ test "an install's name is an identifier, never a path" {
 /// On Windows a running program cannot be written over, only renamed: the one
 /// being replaced, bay itself among them, moves aside to `<file>.old` first.
 fn moveAside(c: Context, dir: Io.Dir, file: []const u8) !void {
-    if (builtin.os.tag != .windows) return;
+    if (builtin.target.os.tag != .windows) return;
     dir.access(c.io, file, .{}) catch |err| switch (err) {
         error.FileNotFound => return,
         else => |e| return e,

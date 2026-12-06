@@ -37,7 +37,7 @@ const Vulnerability = struct {
 pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
     const a = r.input.a;
     const io = r.input.io;
-    const scratch = try std.fs.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "add" });
+    const scratch = try std.Io.Dir.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "add" });
     var client: std.http.Client = .{ .allocator = a, .io = io };
     defer client.deinit();
     const named = try upstream.keys(a, r.graph);

@@ -270,7 +270,7 @@ fn gatedRecord(c: Context, tag: []const u8) ![]const u8 {
 fn gatedPath(a: std.mem.Allocator, data: []const u8, git_dir: []const u8, tag: []const u8) ![]const u8 {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(git_dir, &digest, .{});
-    return std.fs.path.join(a, &.{ data, "gated", &std.fmt.bytesToHex(digest, .lower), tag });
+    return std.Io.Dir.path.join(a, &.{ data, "gated", &std.fmt.bytesToHex(digest, .lower), tag });
 }
 
 /// The commit a record at `path` holds, gated or checked green here; null where there is none.
@@ -284,7 +284,7 @@ fn recorded(io: Io, a: std.mem.Allocator, path: []const u8) !?[]const u8 {
 }
 
 fn record(io: Io, path: []const u8, commit: []const u8) !void {
-    try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
+    try Io.Dir.cwd().createDirPath(io, std.Io.Dir.path.dirname(path).?);
     _ = try airlock.writeFile(io, Io.Dir.cwd(), path, commit, .{});
 }
 
@@ -343,7 +343,7 @@ fn alone(c: Context) !void {
     const others = try workspace.members(c.io, c.a, c.package);
     if (others.len == 0) return;
     const names = try c.a.alloc([]const u8, others.len);
-    for (names, others) |*name, member| name.* = std.fs.path.basename(member);
+    for (names, others) |*name, member| name.* = std.Io.Dir.path.basename(member);
     const file = (try workspace.fileOf(c.io, c.a, c.package)).?; // safe: a workspace has other members only when its file is found
     try say.fail(c.io, "{s} holds this package with {s}: their trees would stand in for the pins, so the gate would not be the release's; release the workspace with bay --workspace release, or this package from a clone outside it", .{ file, try listed(c.a, names) });
 }
@@ -844,9 +844,9 @@ fn annotate(c: Context, tag: Tag, commit: []const u8) ![]const u8 {
         try message.append(c.a, '\n');
         for (pages) |page| try message.print(c.a, "Proved-by: {s}\n", .{page});
     }
-    const cache = try std.fs.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release" });
+    const cache = try std.Io.Dir.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release" });
     try Io.Dir.cwd().createDirPath(c.io, cache);
-    const file = try std.fs.path.join(c.a, &.{ cache, try c.a.print("tag-{s}", .{tag.name}) });
+    const file = try std.Io.Dir.path.join(c.a, &.{ cache, try c.a.print("tag-{s}", .{tag.name}) });
     try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = file, .data = try c.a.print("object {s}\ntype commit\ntag {s}\ntagger {s}\n\n{s}", .{ commit, tag.name, tagger, message.items }) });
     return must(c, &.{ "hash-object", "-t", "tag", "-w", file });
 }
@@ -1122,9 +1122,9 @@ fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.Semant
 /// their SHA256SUMS. Nothing where the build has no `dist` step.
 fn programs(c: Context, tag: []const u8) ![]const github.Asset {
     if (!hasStep(try bayOut(c, &.{ "build", "-l" }), "dist")) return &.{};
-    const prefix = try std.fs.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release", tag });
+    const prefix = try std.Io.Dir.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release", tag });
     try bayIn(c, &.{ "build", "dist", "--prefix", prefix });
-    const built = try std.fs.path.join(c.a, &.{ prefix, "dist" });
+    const built = try std.Io.Dir.path.join(c.a, &.{ prefix, "dist" });
     var dir = Io.Dir.cwd().openDir(c.io, built, .{ .iterate = true }) catch |err|
         try say.fail(c.io, "the dist step made no {s}: {t}", .{ built, err });
     defer dir.close(c.io);
@@ -1209,7 +1209,7 @@ fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Releas
 /// is that member's release, read in its tree, as the train re-pins it before the run reads
 /// it; a pin any other package makes stays what it is, as no train moves it.
 fn oneHashEach(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
-    const package = try std.fs.path.resolveAlloc(c.a, &.{c.package});
+    const package = try std.Io.Dir.path.resolveAlloc(c.a, &.{c.package});
     const zig = try toolchain.forPackage(c.io, c.a, c.environ, package);
     const packages = try store.Store.init(c.io, c.a, c.environ, zig, package, try nuget_signature.chosen(c.a, parsed, package));
     const Hashes = struct { hashes: std.ArrayList([]const u8) = .empty, by: std.ArrayList([]const u8) = .empty };
@@ -1265,7 +1265,7 @@ fn pinnedFor(c: Context, cars: []const each.Car, car: each.Car, done: []const bo
     var list: std.ArrayList(u8) = .empty;
     for (cars, done) |other, released| {
         if (released or std.mem.eql(u8, other.directory, car.directory)) continue;
-        if (list.items.len != 0) try list.append(c.a, std.fs.path.delimiter);
+        if (list.items.len != 0) try list.append(c.a, std.Io.Dir.path.delimiter);
         try list.appendSlice(c.a, other.directory);
     }
     const environ = try c.a.create(std.process.Environ.Map);
@@ -1490,7 +1490,7 @@ test "a Zig package is released at a version tag, an archive that is no package 
 fn pinsHoldTheirHashes(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
     const zig = try toolchain.forPackage(c.io, c.a, c.environ, c.package);
     // In the package's cache, which each fetch clears for itself.
-    const scratch = try std.fs.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release-fetch" });
+    const scratch = try std.Io.Dir.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release-fetch" });
     var wrong: std.ArrayList([]const u8) = .empty;
     for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev, parsed.overrides }) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
         .path => {},
@@ -1699,15 +1699,15 @@ test "a revision is a release at a version tag, by name or by the commit it name
 /// are green; else each red gate and where its log is, for the refusal to name.
 fn gateEverywhere(c: Context, gate_machines: []const machines.Machine) !?[]const u8 {
     var terminal: machines.Terminal = .init(.{});
-    const cache = try std.fs.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release" });
+    const cache = try std.Io.Dir.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release" });
     try Io.Dir.cwd().createDirPath(c.io, cache);
     var request: machines.Request = .{ .bundle = "", .repository = "", .package = "." };
     if (gate_machines.len != 0) {
         const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
         const prefix = (try git(c, &.{ "rev-parse", "--show-prefix" })).out;
         request = .{
-            .bundle = try std.fs.path.join(c.a, &.{ cache, "release.bundle" }),
-            .repository = std.fs.path.basename(top),
+            .bundle = try std.Io.Dir.path.join(c.a, &.{ cache, "release.bundle" }),
+            .repository = std.Io.Dir.path.basename(top),
             .package = if (prefix.len == 0) "." else std.mem.trimEnd(u8, prefix, "/"),
         };
         _ = try must(c, &.{ "bundle", "create", "--quiet", request.bundle, "HEAD", "--tags" });
@@ -1715,7 +1715,7 @@ fn gateEverywhere(c: Context, gate_machines: []const machines.Machine) !?[]const
     const gates = try c.a.alloc(Gate, gate_machines.len + 1);
     for (gates, 0..) |*one, index| {
         const name = if (index == 0) "here" else gate_machines[index - 1].name;
-        const log = try std.fs.path.join(c.a, &.{ cache, try c.a.print("gate-{s}.log", .{name}) });
+        const log = try std.Io.Dir.path.join(c.a, &.{ cache, try c.a.print("gate-{s}.log", .{name}) });
         one.* = .{ .where = if (index == 0) "here" else try c.a.print("on {s}", .{name}), .log = log, .output = .{
             .name = if (index == 0) null else name,
             .log = .init(try Io.Dir.cwd().createFile(c.io, log, .{})),
@@ -2222,7 +2222,7 @@ fn bayIn(c: Context, args: []const []const u8) !void {
 /// what to delete once used; `package` the package's directory in it.
 pub fn checkout(c: Context, name: []const u8) !struct { top: []const u8, package: []const u8 } {
     const here = try Io.Dir.cwd().realPathFileAlloc(c.io, c.package, c.a);
-    const top_copy = try std.fs.path.join(c.a, &.{ here, ".zig-cache", "bay", name });
+    const top_copy = try std.Io.Dir.path.join(c.a, &.{ here, ".zig-cache", "bay", name });
     try Io.Dir.cwd().deleteTree(c.io, top_copy);
     const top = try git(c, &.{ "rev-parse", "--show-toplevel" });
     if (!top.ok) {
@@ -2231,7 +2231,7 @@ pub fn checkout(c: Context, name: []const u8) !struct { top: []const u8, package
     }
     _ = try must(c, &.{ "clone", "--quiet", "--shared", top.out, top_copy });
     const prefix = std.mem.trimEnd(u8, (try git(c, &.{ "rev-parse", "--show-prefix" })).out, "/");
-    const package = if (prefix.len == 0) top_copy else try std.fs.path.join(c.a, &.{ top_copy, prefix });
+    const package = if (prefix.len == 0) top_copy else try std.Io.Dir.path.join(c.a, &.{ top_copy, prefix });
     // What the tree holds beside its commit, a dry run's pins among it: `bay tidy --dry-run` plans a tree as it stands.
     try resolve.copyTree(c.io, c.a, here, package);
     return .{ .top = top_copy, .package = package };
@@ -2298,7 +2298,7 @@ fn inCopy(c: Context, package: []const u8) !Context {
     environ.* = try c.environ.clone(c.a);
     if (c.environ.get("ZIG_LOCAL_CACHE_DIR") == null) {
         const here = try Io.Dir.cwd().realPathFileAlloc(c.io, c.package, c.a);
-        try environ.put("ZIG_LOCAL_CACHE_DIR", try std.fs.path.join(c.a, &.{ here, ".zig-cache" }));
+        try environ.put("ZIG_LOCAL_CACHE_DIR", try std.Io.Dir.path.join(c.a, &.{ here, ".zig-cache" }));
     }
     return .{ .io = c.io, .a = c.a, .environ = environ, .package = package };
 }
@@ -2387,7 +2387,7 @@ const Proven = struct {
     }
 
     fn holds(p: Proven, c: Context, inputs_name: []const u8) !bool {
-        Io.Dir.cwd().access(c.io, try std.fs.path.join(c.a, &.{ p.directory, inputs_name }), .{}) catch |err| switch (err) {
+        Io.Dir.cwd().access(c.io, try std.Io.Dir.path.join(c.a, &.{ p.directory, inputs_name }), .{}) catch |err| switch (err) {
             error.FileNotFound => return false,
             else => |e| return e,
         };
@@ -2396,7 +2396,7 @@ const Proven = struct {
 
     fn keep(p: Proven, c: Context, inputs_name: []const u8) !void {
         try Io.Dir.cwd().createDirPath(c.io, p.directory);
-        try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.fs.path.join(c.a, &.{ p.directory, inputs_name }), .data = "" });
+        try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = try std.Io.Dir.path.join(c.a, &.{ p.directory, inputs_name }), .data = "" });
     }
 };
 
@@ -2404,7 +2404,7 @@ const Proven = struct {
 /// the workspace's bay cache.
 fn provenDirectory(c: Context) ![]const u8 {
     const file = (try workspace.fileOf(c.io, c.a, c.package)).?; // safe: a train found its workspace before it plans
-    return std.fs.path.join(c.a, &.{ std.fs.path.dirname(file) orelse ".", ".zig-cache", "bay", "train-proven" });
+    return std.Io.Dir.path.join(c.a, &.{ std.Io.Dir.path.dirname(file) orelse ".", ".zig-cache", "bay", "train-proven" });
 }
 
 /// The directories of the workspace members each car's build reaches: those its manifest
@@ -2652,7 +2652,7 @@ fn planBuilds(c: Context, cars: []const each.Car, builds: []const PlanBuild, kep
     const bay = c.environ.get("BAY").?; // safe: main sets BAY before any command
     const tasks = try c.a.alloc(each.Task, builds.len);
     for (tasks, builds, cars) |*task, build, car| {
-        const directory = try std.fs.path.join(c.a, &.{ car.directory, ".zig-cache", "bay", "plan" });
+        const directory = try std.Io.Dir.path.join(c.a, &.{ car.directory, ".zig-cache", "bay", "plan" });
         try Io.Dir.cwd().createDirPath(c.io, directory);
         var dir = try Io.Dir.cwd().openDir(c.io, directory, .{});
         defer dir.close(c.io);
@@ -2671,7 +2671,7 @@ fn planBuilds(c: Context, cars: []const each.Car, builds: []const PlanBuild, kep
         environ.* = try build.planned.environ.clone(c.a);
         // Its share, which it builds with, and which the tools it runs read as theirs.
         for (job_share_variables) |name| try environ.put(name, share);
-        task.* = .{ .directory = car.directory, .name = car.name, .needs = car.needs, .argv = try c.a.dupe([]const u8, &.{ bay, "release", "--plan-member", try std.fs.path.join(c.a, &.{ directory, "spec.json" }) }), .environ = environ };
+        task.* = .{ .directory = car.directory, .name = car.name, .needs = car.needs, .argv = try c.a.dupe([]const u8, &.{ bay, "release", "--plan-member", try std.Io.Dir.path.join(c.a, &.{ directory, "spec.json" }) }), .environ = environ };
     }
     try say.out(c.io, "the members built at once, {d} at most, {d} jobs each:\n", .{ sized.width, sized.share });
     const ended = try each.tasks(c.io, c.a, c.environ, tasks, sized.width);
@@ -2686,8 +2686,8 @@ fn planBuilds(c: Context, cars: []const each.Car, builds: []const PlanBuild, kep
 pub fn planMember(c: Context, path: []const u8) !void {
     // The files the plan wrote, beside the spec.
     var plan = c;
-    plan.package = std.fs.path.dirname(path) orelse ".";
-    const text = try read(plan, std.fs.path.basename(path)) orelse try say.fail(c.io, "no plan at {s}", .{path});
+    plan.package = std.Io.Dir.path.dirname(path) orelse ".";
+    const text = try read(plan, std.Io.Dir.path.basename(path)) orelse try say.fail(c.io, "no plan at {s}", .{path});
     const spec = try strand.json.parseLeaky(PlanSpec, c.a, text, .{});
     const after_text = try read(plan, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon beside {s}", .{path});
     const log = try read(plan, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md beside {s}", .{path});
