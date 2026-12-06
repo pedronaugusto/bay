@@ -705,6 +705,61 @@ test "a release on GitHub is proved by every job of its release tier green on th
     try std.testing.expectEqualStrings("", try w.out("h", &.{ "status", "--porcelain" }));
 }
 
+test "a release on GitHub carries each release-<file> its proving runs offer, as <file>, fetched from where GitHub sends it without the token; an expired one or another artifact is not offered" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    try w.package("h", "1.0.0", "");
+    const bare = try onGitHub(&w, "h");
+    const main_ref = try std.fs.path.join(a, &.{ bare, "refs", "heads", "main" });
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    try w.change("h", "### Added\n\n- A step.\n");
+    try w.git("h", &.{ "push", "--quiet", "origin", "main" });
+
+    // Its ci run (11) and nightly run (13) prove it. The nightly offers two files, one more it
+    // let expire, and keeps its proof beside them; the ci run offers none. GitHub sends each
+    // download to storage, which takes no token.
+    const api = try fake.url(a);
+    const linux = "linux's toolchain\x00\x01\xff";
+    const macos = "macos's toolchain";
+    const page = "https://github.com/o/h/releases/tag/v1.1.0";
+    const offers = "{\"total_count\":4,\"artifacts\":[{\"id\":501,\"name\":\"release-toolchain-linux.tar.gz\",\"expired\":false},{\"id\":502,\"name\":\"release-toolchain-macos.tar.gz\",\"expired\":false},{\"id\":503,\"name\":\"release-gone\",\"expired\":true},{\"id\":504,\"name\":\"preflight-nightly-x\",\"expired\":false}]}";
+    const offered: []const FakeGitHub.Route = &.{
+        .{ .target = "/repos/o/h/actions/runs/11/artifacts", .replies = &.{.{ .status = .ok, .body = "{\"total_count\":0,\"artifacts\":[]}" }} },
+        .{ .target = "/repos/o/h/actions/runs/13/artifacts", .replies = &.{.{ .status = .ok, .body = offers }} },
+        .{ .target = "/repos/o/h/actions/artifacts/501/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/501", .{api}) }} },
+        .{ .target = "/repos/o/h/actions/artifacts/502/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/502", .{api}) }} },
+        .{ .target = "/storage/501", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "toolchain-linux.tar.gz", linux) }} },
+        .{ .target = "/storage/502", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "toolchain-macos.tar.gz", macos) }} },
+        .{ .target = "/repos/o/h/releases/tags/", .replies = &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }} },
+        .{ .target = "/repos/o/h/releases", .replies = &.{.{ .status = .created, .body = try a.print("{{\"id\":7,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"{s}\"}}", .{ api, page }) }} },
+        .{ .target = "/upload", .replies = &.{.{ .status = .created, .body = "{}" }} },
+    };
+    const released = try fake.routed(&w, "h", &.{"release"}, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ offered, try release_world.baseRuns(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, main_ref, &.{}) }));
+    try std.testing.expect(succeeded(released));
+    try std.testing.expect(contains(released.stderr, try a.print("v1.1.0 on GitHub: {s}, with 2 files", .{page})));
+    var uploads: usize = 0;
+    for (fake.seen.items) |seen| {
+        if (std.mem.startsWith(u8, seen.target, "/upload")) {
+            uploads += 1;
+            if (std.mem.eql(u8, seen.target, "/upload?name=toolchain-linux.tar.gz")) {
+                try std.testing.expectEqualStrings(linux, seen.body);
+            } else {
+                try std.testing.expectEqualStrings("/upload?name=toolchain-macos.tar.gz", seen.target);
+                try std.testing.expectEqualStrings(macos, seen.body);
+            }
+        }
+        // The token goes to the API alone, never to the storage GitHub sends a download to.
+        if (std.mem.startsWith(u8, seen.target, "/storage/")) try std.testing.expectEqualStrings("", seen.authorization);
+        if (std.mem.endsWith(u8, seen.target, "/zip")) try std.testing.expectEqualStrings("Bearer t", seen.authorization);
+        try std.testing.expect(std.mem.find(u8, seen.target, "503") == null and std.mem.find(u8, seen.target, "504") == null);
+    }
+    try std.testing.expectEqual(2, uploads);
+}
+
 test "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

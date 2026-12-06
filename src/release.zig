@@ -51,6 +51,7 @@ const git_source = @import("git.zig");
 const advertised = @import("remote.zig");
 const github = @import("github.zig");
 const proof = @import("proof.zig");
+const archives = @import("archive.zig");
 
 pub const Context = struct {
     io: Io,
@@ -1089,7 +1090,7 @@ fn abbreviated(sha: []const u8) []const u8 {
 
 /// The GitHub Release of a version's tag: the section the CHANGELOG released it with as its
 /// notes, and, where the build has a `dist` step, the programs it makes from the release
-/// commit and their SHA256SUMS. A remote off github.com has none. GitHub makes the release
+/// commit and their SHA256SUMS, and the files its proving runs offer (`provedFiles`). A remote off github.com has none. GitHub makes the release
 /// once and keeps it, so a run that stopped part way is finished by the next `bay release`
 /// at the tag.
 fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.SemanticVersion, when: enum { just_pushed, resumed }) !void {
@@ -1105,16 +1106,57 @@ fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.Semant
     const runs = try runsOf(c.a, message);
     var notes: []const u8 = section_notes;
     if (runs.len != 0) notes = try c.a.print("{s}\n\nProved by the runs on GitHub of the head it is cut from: {s}", .{ section_notes, try std.mem.join(c.a, ", ", runs) });
-    const assets = try programs(c, tag);
     var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
     defer client.deinit();
     const base = c.environ.get("GITHUB_API_URL") orelse "";
+    const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token };
     var problem: github.Problem = .{};
-    const page = github.publish(.{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token }, repository, tag, notes, !up.maintenance, assets, &problem) catch |err| switch (err) {
+    const assets = try std.mem.concat(c.a, github.Asset, &.{ try programs(c, tag), try provedFiles(c, api, repository, runs, &problem) });
+    const page = github.publish(api, repository, tag, notes, !up.maintenance, assets, &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try say.fail(c.io, "{s} is tagged and pushed, and its GitHub Release is not finished: {s}; bay release at {s} finishes it", .{ tag, problem.what, tag }),
     };
     try say.note(c.io, "{s} on GitHub: {s}{s}", .{ tag, page, if (assets.len == 0) "" else try c.a.print(", with {d} files", .{assets.len}) });
+}
+
+/// The prefix of an artifact a proving run offers its release: `release-<file>` is attached
+/// to the GitHub Release as `<file>`, the bytes the run made and its jobs ran green with,
+/// never built again. preflight's release run offers its toolchain so.
+const offered = "release-";
+
+/// The files the runs that prove a release (`runs`, its tag's `Proved-by:` pages) offer it,
+/// each `release-<file>` artifact one of them keeps, as `<file>`: the one GitHub serves as a
+/// zip of that file alone. A name two runs offer is taken from the first.
+fn provedFiles(c: Context, api: github.Api, repository: []const u8, runs: []const []const u8, problem: *github.Problem) ![]const github.Asset {
+    const runs_at = try c.a.print("https://github.com/{s}/actions/runs/", .{repository});
+    var files: std.ArrayList(github.Asset) = .empty;
+    for (runs) |page| {
+        const id = (if (std.mem.startsWith(u8, page, runs_at)) std.fmt.parseInt(u64, page[runs_at.len..], 10) catch null else null) orelse
+            try say.fail(c.io, "its Proved-by names {s}, no run of {s}", .{ page, repository });
+        const artifacts = github.runArtifacts(api, repository, id, problem) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.GitHub => try say.fail(c.io, "the files run {s} offers its release could not be read: {s}", .{ page, problem.what }),
+        };
+        for (artifacts) |artifact| {
+            if (artifact.expired or !std.mem.startsWith(u8, artifact.name, offered)) continue;
+            const name = artifact.name[offered.len..];
+            if (name.len == 0) continue;
+            const taken = for (files.items) |file| {
+                if (std.mem.eql(u8, file.name, name)) break true;
+            } else false;
+            if (taken) continue;
+            const zip = github.artifactZip(api, repository, artifact.id, 1 << 30, problem) catch |err| switch (err) {
+                error.GitHub => try say.fail(c.io, "{s} of run {s} could not be downloaded: {s}", .{ artifact.name, page, problem.what }),
+                else => |e| return e,
+            };
+            const bytes = archives.soleFile(c.a, zip, name) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Malformed, error.NotSoleFile => try say.fail(c.io, "{s} of run {s} is not a zip of {s} alone, as a run uploads one file ({t})", .{ artifact.name, page, name, err }),
+            };
+            try files.append(c.a, .{ .name = name, .bytes = bytes });
+        }
+    }
+    return files.items;
 }
 
 /// What a release ships beside its notes: each program the build's `dist` step installs into
@@ -1836,7 +1878,7 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
     if (github.slug(up.url)) |repository| {
         const unset = (try githubToken(c)).len == 0;
         const left: []const u8 = if (unset) " (GITHUB_TOKEN is not set and gh has no login: it would be left for a later run)" else "";
-        try say.out(c.io, "publish its GitHub Release on {s}: the section as its notes, and the dist step's programs and their SHA256SUMS where the build has one{s}\n", .{ repository, left });
+        try say.out(c.io, "publish its GitHub Release on {s}: the section as its notes, and the dist step's programs and their SHA256SUMS where the build has one, and each release-<file> its proving runs offer{s}\n", .{ repository, left });
     }
 }
 

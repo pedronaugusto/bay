@@ -386,10 +386,52 @@ pub fn newestRun(api: Api, repository: []const u8, branch: []const u8, head_sha:
 /// An artifact a run uploaded, as bay reads it: its name, whether GitHub has let it expire, and
 /// the run that made it, with the commit that run ran on.
 pub const Artifact = struct {
+    /// GitHub's id of it, which its download is asked by; 0 where an answer leaves it out.
+    id: u64 = 0,
     name: []const u8,
     expired: bool = false,
     workflow_run: ?struct { id: u64, head_sha: []const u8 = "" } = null,
 };
+
+/// The zip GitHub serves artifact `id` of `repository` as, up to `limit` bytes. GitHub answers
+/// `GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip` with a redirect to storage whose
+/// address is its own authorization, so the token goes only to the API, never there. Its
+/// download failing is said where it fails (`download.get`), as `error.Reported`.
+pub fn artifactZip(api: Api, repository: []const u8, id: u64, limit: u64, problem: *Problem) ![]const u8 {
+    const location = try artifactLocation(api, repository, id, problem);
+    return download.getAlloc(api.client, api.a, location, .{ .limit = limit });
+}
+
+fn artifactLocation(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const u8 {
+    const a = api.a;
+    const url = try a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api.base, repository, id });
+    const Ask = struct {
+        fn once(on: Api, at: []const u8) anyerror!struct { status: std.http.Status, location: ?[]const u8 } {
+            const headers = [_]std.http.Header{
+                .{ .name = "accept", .value = "application/vnd.github+json" },
+                .{ .name = "x-github-api-version", .value = "2022-11-28" },
+            };
+            var asked = try on.client.request(.GET, try std.Uri.parse(at), .{
+                .headers = .{ .user_agent = .{ .override = "bay" }, .authorization = if (on.token.len == 0) .omit else .{ .override = try on.a.print("Bearer {s}", .{on.token}) } },
+                .extra_headers = &headers,
+                // Answered, not followed: the redirect's target takes no token.
+                .redirect_behavior = .unhandled,
+            });
+            defer asked.deinit();
+            try asked.sendBodiless();
+            var redirect_buffer: [8 * 1024]u8 = undefined;
+            const response = try asked.receiveHead(&redirect_buffer);
+            return .{ .status = response.head.status, .location = if (response.head.location) |to| try on.a.dupe(u8, to) else null };
+        }
+    };
+    const answer = download.within(api.client.io, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Timeout => return fail(a, problem, "{s} did not answer within {f}", .{ url, api.deadline }),
+        else => return fail(a, problem, "could not reach {s}: {t}", .{ url, err }),
+    };
+    if (answer.status.class() != .redirect) return fail(a, problem, "{s} answered {d}, not where to download it", .{ url, @backingInt(answer.status) });
+    return answer.location orelse fail(a, problem, "{s} answered {d} with no location", .{ url, @backingInt(answer.status) });
+}
 
 /// The artifacts as `GET /repos/{owner}/{repo}/actions/artifacts` and
 /// `GET /repos/{owner}/{repo}/actions/runs/{id}/artifacts` answer them.

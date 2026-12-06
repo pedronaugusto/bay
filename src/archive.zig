@@ -521,6 +521,35 @@ pub fn extractTar(io: Io, a: std.mem.Allocator, dir: Io.Dir, input: *Io.Reader, 
     _ = try hold.extract(io, a, dir, .{ .tar = &tar }, .{ .times = false, .diagnostic = diagnostic });
 }
 
+/// The bytes of the one file the zip `bytes` holds, named `name`: what GitHub serves an
+/// Actions artifact of one file as. Read by hold's zip reader, its records checked against the
+/// archive's bounds and the file's CRC-32; another name, a second entry, an encrypted one or
+/// none is refused.
+pub fn soleFile(a: std.mem.Allocator, bytes: []const u8, name: []const u8) error{ OutOfMemory, Malformed, NotSoleFile }![]const u8 {
+    var zip = hold.zip.Archive.open(a, .{ .memory = bytes }, .{}) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => return error.Malformed,
+    };
+    defer zip.deinit();
+    var records = zip.iterate();
+    const record = records.next() orelse return error.NotSoleFile;
+    if (records.next() != null or !std.mem.eql(u8, record.raw_name, name)) return error.NotSoleFile;
+    if (record.encryption != .none) return error.Malformed;
+    var entry: hold.zip.Archive.Contents = undefined;
+    var buffer: [16 * 1024]u8 = undefined;
+    zip.contents(&entry, record, &buffer, .{}) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => return error.Malformed,
+    };
+    defer entry.deinit();
+    var out: Io.Writer.Allocating = .init(a);
+    _ = entry.reader().streamRemaining(&out.writer) catch |err| switch (err) {
+        error.WriteFailed => return error.OutOfMemory,
+        error.ReadFailed => return error.Malformed,
+    };
+    return out.written();
+}
+
 /// Extracts the zip `file` holds into `dir`, as `extractTar` a tar.
 pub fn extractZip(io: Io, a: std.mem.Allocator, dir: Io.Dir, file: *Io.File.Reader, diagnostic: ?*hold.Diagnostic) (hold.zip.Archive.OpenError || hold.Extract.Error)!void {
     var zip = try hold.zip.Archive.open(a, .{ .file = file }, .{ .diagnostic = diagnostic });
@@ -1183,4 +1212,22 @@ test "a minisign signature naming the archive, or the SHA-512 its publisher's in
     _ = try authenticate(testing.io, a, fixture.path, fixture.expected, .{ .sha512 = sha512 });
     sha512[0] ^= 1;
     try testing.expectError(error.PublisherMismatch, authenticate(testing.io, a, fixture.path, fixture.expected, .{ .sha512 = sha512 }));
+}
+
+test "an artifact's zip of one file gives that file's bytes; another name, a second file, an encrypted one, none or damaged bytes are refused" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = "the toolchain\x00\xff";
+    try testing.expectEqualStrings(bytes, try soleFile(a, try zipOf(a, &.{.{ .name = "toolchain-linux.tar.gz", .data = bytes }}), "toolchain-linux.tar.gz"));
+    try testing.expectEqualStrings(bytes, try soleFile(a, try zipOf(a, &.{.{ .name = "t", .data = bytes, .method = .store }}), "t"));
+    try testing.expectError(error.NotSoleFile, soleFile(a, try zipOf(a, &.{.{ .name = "other", .data = bytes }}), "t"));
+    try testing.expectError(error.NotSoleFile, soleFile(a, try zipOf(a, &.{ .{ .name = "t", .data = bytes }, .{ .name = "u", .data = bytes } }), "t"));
+    try testing.expectError(error.NotSoleFile, soleFile(a, try zipOf(a, &.{}), "t"));
+    try testing.expectError(error.Malformed, soleFile(a, try zipOf(a, &.{.{ .name = "t", .data = bytes, .encrypted = true }}), "t"));
+    // Its bytes changed after the CRC-32 was written: refused, never handed on.
+    const damaged = try zipOf(a, &.{.{ .name = "t", .data = bytes, .method = .store }});
+    damaged[30 + 1 + 3] ^= 1;
+    try testing.expectError(error.Malformed, soleFile(a, damaged, "t"));
+    try testing.expectError(error.Malformed, soleFile(a, "not a zip", "t"));
 }

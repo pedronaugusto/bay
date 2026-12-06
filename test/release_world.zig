@@ -286,8 +286,9 @@ pub const FakeGitHub = struct {
     /// the reply, as GitHub names the commit a run is on.
     head_from: []const u8 = "",
 
-    /// `head`, where set, is the ref file read for `{head}` in this reply in place of `head_from`.
-    pub const Reply = struct { status: std.http.Status, body: []const u8, head: []const u8 = "" };
+    /// `head`, where set, is the ref file read for `{head}` in this reply in place of `head_from`;
+    /// `location`, where set, is the reply's Location, as a redirect names where to go.
+    pub const Reply = struct { status: std.http.Status, body: []const u8, head: []const u8 = "", location: []const u8 = "" };
     pub const Route = struct { target: []const u8, replies: []const Reply };
     const Seen = struct { method: std.http.Method, target: []const u8, authorization: []const u8, body: []const u8 };
 
@@ -353,7 +354,8 @@ pub const FakeGitHub = struct {
             const commit = std.mem.trim(u8, try Io.Dir.cwd().readFileAlloc(io, head_from, a, .limited(256)), " \r\n");
             break :sent try std.mem.replaceOwned(u8, a, reply.body, "{head}", commit);
         } else reply.body;
-        try asked.respond(sent, .{ .status = reply.status, .keep_alive = false });
+        const location = [_]std.http.Header{.{ .name = "location", .value = reply.location }};
+        try asked.respond(sent, .{ .status = reply.status, .keep_alive = false, .extra_headers = if (reply.location.len == 0) &.{} else &location });
     }
 
     /// `bay release` in `dir` with this API and `token`, the replies answered in turn.
@@ -426,6 +428,62 @@ pub fn published(a: std.mem.Allocator, repository: []const u8, page: []const u8)
         .{ .target = try a.print("/repos/{s}/releases/tags/", .{repository}), .replies = &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }} },
         .{ .target = try a.print("/repos/{s}/releases", .{repository}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .created, .body = try a.print("{{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"{s}\"}}", .{page}) }}) },
     });
+}
+
+/// A zip of one file, `name`, stored: what GitHub serves an Actions artifact of one file as.
+pub fn zipOfOne(a: std.mem.Allocator, name: []const u8, data: []const u8) ![]const u8 {
+    var out: Io.Writer.Allocating = .init(a);
+    const crc = std.hash.Crc32.hash(data);
+    const size: u32 = @intCast(data.len);
+    const name_len: u16 = @intCast(name.len);
+    try out.writer.writeStruct(std.zip.LocalFileHeader{
+        .signature = std.zip.local_file_header_sig,
+        .version_needed_to_extract = 20,
+        .flags = @bitCast(@as(u16, 0)),
+        .compression_method = .store,
+        .last_modification_time = 0,
+        .last_modification_date = 0,
+        .crc32 = crc,
+        .compressed_size = size,
+        .uncompressed_size = size,
+        .filename_len = name_len,
+        .extra_len = 0,
+    }, .little);
+    try out.writer.writeAll(name);
+    try out.writer.writeAll(data);
+    const at: u32 = @intCast(out.written().len);
+    try out.writer.writeStruct(std.zip.CentralDirectoryFileHeader{
+        .signature = std.zip.central_file_header_sig,
+        .version_made_by = 20,
+        .version_needed_to_extract = 20,
+        .flags = @bitCast(@as(u16, 0)),
+        .compression_method = .store,
+        .last_modification_time = 0,
+        .last_modification_date = 0,
+        .crc32 = crc,
+        .compressed_size = size,
+        .uncompressed_size = size,
+        .filename_len = name_len,
+        .extra_len = 0,
+        .comment_len = 0,
+        .disk_number = 0,
+        .internal_file_attributes = 0,
+        .external_file_attributes = 0,
+        .local_file_header_offset = 0,
+    }, .little);
+    try out.writer.writeAll(name);
+    const directory: u32 = @intCast(out.written().len - at);
+    try out.writer.writeStruct(std.zip.EndRecord{
+        .signature = std.zip.end_record_sig,
+        .disk_number = 0,
+        .central_directory_disk_number = 0,
+        .record_count_disk = 1,
+        .record_count_total = 1,
+        .central_directory_size = directory,
+        .central_directory_offset = at,
+        .comment_len = 0,
+    }, .little);
+    return out.written();
 }
 
 /// The package's build with a `dist` step: its program, `p-program`, the release's file.

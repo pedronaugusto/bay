@@ -94,6 +94,7 @@ const release_halves_list = [2][]const Share{
         .{ .root = "test/release.zig", .tests = &.{
             "a release stopped after its commit or its push is finished, and never tags a commit no gate passed",
             "a release on GitHub is published with its section as notes and the dist step's programs; one left without a token is finished at its tag",
+            "a release on GitHub carries each release-<file> its proving runs offer, as <file>, fetched from where GitHub sends it without the token; an expired one or another artifact is not offered",
             "each refusal names its cause and leaves the branch, the tags and the remote as they were",
             "a release on GitHub is proved by every job of its release tier green on the head it is cut from, in any run, refused before anything is made naming each job no green run holds, and refused unlanded where it is not that head cut",
             "two branches adding lines under one group rebase with no conflict, and release as one group",
