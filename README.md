@@ -248,6 +248,9 @@ already set up for it:
 bay add git+ssh://git@github.com/owner/private#v1.0.0
 ```
 
+The remote as git names it is the same pin: `ssh://git@github.com/owner/private` and
+`git@github.com:owner/private` are both added as `git+ssh://git@github.com/owner/private`.
+
 bay writes the commit's tree as git stores it and has Zig hash it, so the pin is the
 hash Zig gives the same commit over https, and Zig's cache keeps the package, where
 every build finds it. `git+file://` works the same for a repository on disk. Tags,

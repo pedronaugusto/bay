@@ -201,16 +201,52 @@ pub fn fetchable(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store
     return a.print("{s}#{s}", .{ url, latest.tag });
 }
 
-/// `where` as a git URL when it is an http(s) URL of a repository rather than
-/// of an archive: Zig fetches a plain https URL as a file, and a repository's
-/// page is HTML, which it refuses by its Content-Type.
+/// `where` as a git URL fetched with the scheme it names. An SSH remote, as
+/// git names one (`ssh://host/path`, or `[user@]host:path` with no `/` before
+/// the `:`), is `git+ssh://`, which bay fetches with git over SSH (`git.zig`):
+/// the scp form's path is read from the root, as Go's `cmd/go` reads it, which
+/// is where GitHub and the like keep every repository. An http(s) URL of a
+/// repository rather than of an archive is `git+` that URL: Zig fetches a
+/// plain https URL as a file, and a repository's page is HTML, which it
+/// refuses by its Content-Type.
 fn repositoryUrl(a: std.mem.Allocator, where: []const u8) ![]const u8 {
+    if (std.mem.startsWith(u8, where, "ssh://")) return a.print("git+{s}", .{where});
+    if (scpPath(where)) |colon| {
+        const path = where[colon + 1 ..];
+        return a.print("git+ssh://{s}{s}{s}", .{ where[0..colon], if (std.mem.startsWith(u8, path, "/")) "" else "/", path });
+    }
     if (!std.mem.startsWith(u8, where, "https://") and !std.mem.startsWith(u8, where, "http://")) return where;
     const path = where[0 .. std.mem.findAny(u8, where, "?#") orelse where.len];
     for ([_][]const u8{ ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar", ".zip" }) |suffix| {
         if (std.mem.endsWith(u8, path, suffix)) return where;
     }
     return a.print("git+{s}", .{std.mem.trimEnd(u8, where, "/")});
+}
+
+/// The `:` of git's scp form, `[user@]host:path`, as git tells it from a path:
+/// no `://`, a host before the `:` with no `/` in it, and not one letter, which
+/// is a Windows drive (`C:\x`).
+fn scpPath(where: []const u8) ?usize {
+    if (std.mem.find(u8, where, "://") != null) return null;
+    const colon = std.mem.findScalar(u8, where, ':') orelse return null;
+    const host = where[0..colon];
+    if (std.mem.findAny(u8, host, "/\\") != null) return null;
+    const name = host[if (std.mem.findScalar(u8, host, '@')) |at| at + 1 else 0..];
+    if (name.len < 2 or colon + 1 == where.len) return null;
+    return colon;
+}
+
+test "an SSH remote as git names one is fetched as git+ssh, its path from the root" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("git+ssh://git@github.com/o/r.git", try repositoryUrl(a, "git@github.com:o/r.git"));
+    try std.testing.expectEqualStrings("git+ssh://git@github.com/o/r#v1.0.0", try repositoryUrl(a, "git@github.com:o/r#v1.0.0"));
+    try std.testing.expectEqualStrings("git+ssh://host/srv/r.git", try repositoryUrl(a, "host:/srv/r.git"));
+    try std.testing.expectEqualStrings("git+ssh://git@example.org:2222/o/r", try repositoryUrl(a, "ssh://git@example.org:2222/o/r"));
+    try std.testing.expectEqualStrings("git+ssh://git@example.org/o/r", try repositoryUrl(a, "git+ssh://git@example.org/o/r"));
+    // A path, a drive's or one with a `:` after a `/`, is no remote.
+    for ([_][]const u8{ "C:\\pkgs\\r", "C:/pkgs/r", "./a:b", "dir/x:y", "git@host:", "name" }) |path| try std.testing.expectEqualStrings(path, try repositoryUrl(a, path));
 }
 
 test "a repository's page URL is fetched as its git repository, an archive as a file" {

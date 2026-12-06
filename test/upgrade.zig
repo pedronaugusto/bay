@@ -6,6 +6,7 @@
 const std = @import("std");
 const Io = std.Io;
 const fixture = @import("fixture.zig");
+const options = @import("options");
 const Fixture = fixture.Fixture;
 const refused = fixture.refused;
 const succeeded = fixture.succeeded;
@@ -27,6 +28,28 @@ test "a repository Zig cannot fetch is fetched with git, to the hash Zig gives i
     try std.testing.expect(std.mem.find(u8, pinned, repository.expected) != null);
     try std.testing.expect(std.mem.find(u8, pinned, "?ref=v0.1.0#") != null);
     try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{ "build", "run" })).stderr, "lib 0.1.0") != null);
+}
+
+test "an SSH remote as git names it, scp's host:path or ssh://, is fetched over ssh and pinned as git+ssh" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try tagRelease(&f, "lib", "lib", "0.1.0", "");
+    try f.package("plain", "lib", "0.1.0", "", &.{}, "");
+    const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
+    // Nothing goes over https: a request that tried would reach no proxy.
+    for ([_][]const u8{ "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" }) |name| try f.env.put(name, "http://127.0.0.1:9");
+    // The tests' ssh reaches the repository by its path from the root: `/C:/x` on Windows.
+    const path = try std.mem.replaceOwned(u8, f.a, try std.fs.path.join(f.a, &.{ f.root, "lib" }), "\\", "/");
+    const rooted = if (path[0] == '/') path else try f.a.print("/{s}", .{path});
+    for ([_][]const u8{ "scp", "ssh" }, [_][]const u8{ try f.a.print("git@example.org:{s}", .{rooted}), try f.a.print("ssh://git@example.org{s}", .{rooted}) }) |app, where| {
+        try f.application(app, "", &.{"lib"}, "pub fn main() void {}");
+        try std.testing.expect(succeeded(try f.bay(app, &.{ "add", where })));
+        const pinned = try f.tmp.dir.readFileAlloc(f.io, try f.a.print("{s}/build.zig.zon", .{app}), f.a, .limited(1 << 16));
+        try std.testing.expect(std.mem.find(u8, pinned, try f.a.print("\"git+ssh://git@example.org{s}?ref=v0.1.0#", .{rooted})) != null);
+        try std.testing.expect(std.mem.find(u8, pinned, expected) != null);
+    }
 }
 
 test "a repository's release line is followed by update, a new line and a retracted version are named" {
