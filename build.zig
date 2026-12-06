@@ -87,6 +87,7 @@ const release_halves_list = [2][]const Share{
             "a member a build reaches by path is built from that path, with no fork Zig would refuse",
             "with no Zig named and none on the PATH, a new package is made by the Zig bay was built with",
             "a member reached by its directory and pinned by hash in one build is refused",
+            "bays run at once in one package each build, the forks made once between them",
         } },
     },
     &.{
