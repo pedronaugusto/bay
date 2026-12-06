@@ -41,10 +41,13 @@ pub fn main(init: std.process.Init) !u8 {
         } else return error.Usage;
     }
     // ssh://host/C:/x reaches here as /C:/x.
-    var directory = path.items;
+    var directory: []const u8 = path.items;
     if (directory.len > 2 and directory[0] == '/' and directory[2] == ':') directory = directory[1..];
     // A relative path is under the server's home, `SSH_HOME`: `git@github.com:o/r.git` reaches
-    // `$SSH_HOME/o/r.git`.
+    // `$SSH_HOME/o/r.git`. github.com reads `/o/r.git` as `o/r.git`, as GitHub does.
+    const host = args[args.len - 2];
+    const github = std.mem.eql(u8, host[if (std.mem.findScalar(u8, host, '@')) |at| at + 1 else 0..], "github.com");
+    if (github and init.environ_map.get("SSH_HOME") != null) directory = std.mem.trimStart(u8, directory, "/");
     if (!std.fs.path.isAbsolute(directory)) if (init.environ_map.get("SSH_HOME")) |home| {
         directory = try std.fs.path.join(a, &.{ home, directory });
     };

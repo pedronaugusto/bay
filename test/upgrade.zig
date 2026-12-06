@@ -52,6 +52,40 @@ test "an SSH remote as git names it, scp's host:path or ssh://, is fetched over 
     }
 }
 
+test "a GitHub repository added by its SSH remote as git names it is fetched over SSH and pinned by its public https URL, a git+ssh pin as given" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try tagRelease(&f, "lib", "lib", "0.1.0", "");
+    try f.package("plain", "lib", "0.1.0", "", &.{}, "");
+    const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
+    const commit = std.mem.trim(u8, (try f.run("lib", &.{ "git", "rev-parse", "HEAD" })).stdout, "\r\n");
+    // GitHub as the tests' ssh serves it: o/lib under its home.
+    const home = try std.fs.path.join(f.a, &.{ f.root, "ssh-home" });
+    try std.testing.expect(succeeded(try f.run(".", &.{ "git", "clone", "--quiet", "--bare", try std.fs.path.join(f.a, &.{ f.root, "lib" }), try std.fs.path.join(f.a, &.{ home, "o", "lib" }) })));
+    try f.env.put("SSH_HOME", home);
+    // Nothing goes over https: a request that tried would reach no proxy.
+    for ([_][]const u8{ "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" }) |name| try f.env.put(name, "http://127.0.0.1:9");
+    // At a commit, in scp's form; at its newest release, by ssh://.
+    for ([_][]const u8{ "scp", "ssh" }, [_][]const u8{ try f.a.print("git@github.com:o/lib#{s}", .{commit}), "ssh://git@github.com/o/lib" }, [_][]const u8{ try f.a.print("\"git+https://github.com/o/lib#{s}\"", .{commit}), try f.a.print("\"git+https://github.com/o/lib?ref=v0.1.0#{s}\"", .{commit}) }) |app, where, url| {
+        try f.application(app, "", &.{"lib"}, "pub fn main() void {}");
+        const added = try f.bay(app, &.{ "add", where });
+        if (!succeeded(added)) std.debug.print("{s}\n", .{added.stderr});
+        try std.testing.expect(succeeded(added));
+        const pinned = try f.tmp.dir.readFileAlloc(f.io, try f.a.print("{s}/build.zig.zon", .{app}), f.a, .limited(1 << 16));
+        if (std.mem.find(u8, pinned, url) == null) std.debug.print("expected {s} in:\n{s}\n", .{ url, pinned });
+        try std.testing.expect(std.mem.find(u8, pinned, url) != null);
+        try std.testing.expect(std.mem.find(u8, pinned, "git+ssh") == null);
+        try std.testing.expect(std.mem.find(u8, pinned, expected) != null);
+    }
+    // A git+ssh pin, the manifest's own form, is recorded as given: a private repository's.
+    try f.application("private", "", &.{"lib"}, "pub fn main() void {}");
+    try std.testing.expect(succeeded(try f.bay("private", &.{ "add", "git+ssh://git@github.com/o/lib" })));
+    const private = try f.tmp.dir.readFileAlloc(f.io, "private/build.zig.zon", f.a, .limited(1 << 16));
+    try std.testing.expect(std.mem.find(u8, private, try f.a.print("\"git+ssh://git@github.com/o/lib?ref=v0.1.0#{s}\"", .{commit})) != null);
+}
+
 test "a repository's release line is followed by update, a new line and a retracted version are named" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

@@ -981,7 +981,11 @@ fn add(env: Env, args: Add) !?[:0]const u8 {
             continue;
         }
         if (publisher != null or args.license != null) try say.fail(env.io, "{s} is not a prebuilt (bay+https://): a publisher and --license are a prebuilt's", .{where});
-        const dependency = if (try isDirectory(env, where)) try local(env, where, args.name) else try fetched(env, try addable(env, where), args.name) orelse return null;
+        var dependency = if (try isDirectory(env, where)) try local(env, where, args.name) else try fetched(env, try addable(env, where), args.name) orelse return null;
+        switch (dependency.source) {
+            .remote => |*remote| remote.url = try published.recorded(env.a, where, remote.url),
+            else => {},
+        }
         text = try pinInto(env, pinned, text, dependency, kind, args.lazy);
     }
     return text;

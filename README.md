@@ -248,8 +248,11 @@ already set up for it:
 bay add git+ssh://git@github.com/owner/private#v1.0.0
 ```
 
-The remote as git names it is the same pin: `ssh://git@github.com/owner/private` and
-`git@github.com:owner/private` are both added as `git+ssh://git@github.com/owner/private`.
+The remote as git names it, `ssh://git@host/owner/repo` or `git@host:owner/repo`, is fetched
+the same way. On GitHub, GitLab, Codeberg and Bitbucket it is pinned by its public URL,
+`git+https://github.com/owner/repo`, so every consumer and hosted job fetches it without your
+keys, as Go records a module's path whatever fetched it; the commit and the hash are the same.
+On another host it is pinned as `git+ssh://`. A `git+ssh://` URL is pinned as given.
 
 bay writes the commit's tree as git stores it and has Zig hash it, so the pin is the
 hash Zig gives the same commit over https, and Zig's cache keeps the package, where

@@ -223,6 +223,30 @@ fn repositoryUrl(a: std.mem.Allocator, where: []const u8) ![]const u8 {
     return a.print("git+{s}", .{std.mem.trimEnd(u8, where, "/")});
 }
 
+/// The URL `bay add` records for `url`, the pin it fetched for `where`: an SSH remote as git
+/// names one (`ssh://`, or scp's `[user@]host:path`) on a forge is recorded by its public
+/// `git+https://` URL (`git.public`), so every consumer and hosted job fetches the pin without
+/// the keys that fetched it here, as Go records a module's path whatever transport fetched it.
+/// A `git+ssh://` URL is the manifest's own form, given as the pin, and recorded as given: a
+/// private repository, which no one fetches anonymously, is pinned so.
+pub fn recorded(a: std.mem.Allocator, where: []const u8, url: []const u8) ![]const u8 {
+    if (!std.mem.startsWith(u8, where, "ssh://") and scpPath(where) == null) return url;
+    return git.public(a, url);
+}
+
+test "an SSH remote as git names it is recorded by its forge's public URL; a git+ssh pin as given" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pin = "git+ssh://git@github.com/o/r?ref=v1.0.0#5d2a92141f0298d76dc5fd602526d55a62b4e11a";
+    const public = "git+https://github.com/o/r?ref=v1.0.0#5d2a92141f0298d76dc5fd602526d55a62b4e11a";
+    try std.testing.expectEqualStrings(public, try recorded(a, "git@github.com:o/r", pin));
+    try std.testing.expectEqualStrings(public, try recorded(a, "ssh://git@github.com/o/r", pin));
+    try std.testing.expectEqualStrings(pin, try recorded(a, "git+ssh://git@github.com/o/r", pin));
+    const elsewhere = "git+ssh://git@example.org/o/r#5d2a92141f0298d76dc5fd602526d55a62b4e11a";
+    try std.testing.expectEqualStrings(elsewhere, try recorded(a, "git@example.org:o/r", elsewhere));
+}
+
 /// The `:` of git's scp form, `[user@]host:path`, as git tells it from a path:
 /// no `://`, a host before the `:` with no `/` in it, and not one letter, which
 /// is a Windows drive (`C:\x`).

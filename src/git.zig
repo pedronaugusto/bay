@@ -125,6 +125,41 @@ pub fn handles(url: []const u8) bool {
     return std.mem.startsWith(u8, url, "git+ssh://") or std.mem.startsWith(u8, url, "git+file://");
 }
 
+/// The forges that serve a repository at one path over SSH and over https, to anyone who may
+/// read it: what Go's `cmd/go` resolves by the host alone.
+const forges = [_][]const u8{ "github.com", "gitlab.com", "codeberg.org", "bitbucket.org" };
+
+/// The URL a manifest records for `url`, a pin bay fetched: a forge's repository fetched over
+/// SSH (`git+ssh://[user@]<forge>/<path>`) as its public `git+https://<forge>/<path>`, which
+/// every consumer and every hosted job fetches without the keys that fetched it here, as Go
+/// records a module's path and leaves the transport to the machine. The commit, and so the
+/// hash, are the same either way. Any other URL as it is: another host's SSH path has no
+/// https form bay can know.
+pub fn public(a: std.mem.Allocator, url: []const u8) ![]const u8 {
+    const scheme = "git+ssh://";
+    if (!std.mem.startsWith(u8, url, scheme)) return url;
+    const rest = url[scheme.len..];
+    const slash = std.mem.findScalar(u8, rest, '/') orelse return url;
+    const authority = rest[0..slash];
+    const host = authority[if (std.mem.findScalar(u8, authority, '@')) |at| at + 1 else 0..];
+    for (forges) |forge| {
+        if (std.ascii.eqlIgnoreCase(host, forge)) return a.print("git+https://{s}{s}", .{ forge, rest[slash..] });
+    }
+    return url;
+}
+
+test "a forge's repository fetched over SSH is recorded by its public https URL, any other remote as it is" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const commit = "5d2a92141f0298d76dc5fd602526d55a62b4e11a";
+    try std.testing.expectEqualStrings("git+https://github.com/o/r#" ++ commit, try public(a, "git+ssh://git@github.com/o/r#" ++ commit));
+    try std.testing.expectEqualStrings("git+https://github.com/o/r.git?ref=v1.0.0#" ++ commit, try public(a, "git+ssh://git@GitHub.com/o/r.git?ref=v1.0.0#" ++ commit));
+    try std.testing.expectEqualStrings("git+https://codeberg.org/o/r#" ++ commit, try public(a, "git+ssh://codeberg.org/o/r#" ++ commit));
+    // Another host, or a forge reached on another port, has no https form bay can know.
+    for ([_][]const u8{ "git+ssh://git@example.org/o/r#" ++ commit, "git+ssh://git@github.com:2222/o/r#" ++ commit, "git+file:///srv/r#" ++ commit, "git+https://github.com/o/r#" ++ commit }) |url| try std.testing.expectEqualStrings(url, try public(a, url));
+}
+
 /// A pinned URL's parts: `git+<repository>?ref=<ref>#<fragment>`.
 pub const Parts = struct {
     repository: []const u8,

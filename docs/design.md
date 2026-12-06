@@ -86,7 +86,8 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   written out and hashed by `zig fetch <dir>`, which gives the hash Zig gives the same commit over https and keeps it
   in Zig's cache, so Zig builds the pin and never fetches it. Tags, `update` and `outdated` read such remotes with
   `git ls-remote`. `bay add` takes an SSH remote as git names it (`ssh://`, or scp's `user@host:path`, its path read
-  from the root as Go reads it) as `git+ssh://`.
+  from the root as Go reads it) as `git+ssh://` to fetch, and records a forge's (GitHub, GitLab, Codeberg, Bitbucket)
+  by its public `git+https://` URL, which a consumer fetches without the keys; a `git+ssh://` pin is recorded as given.
 - `bay update` follows a recorded ref: a branch to its head, a release tag to the newest release on its line; a new
   line is `bay add` at its tag.
 
