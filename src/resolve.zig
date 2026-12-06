@@ -63,8 +63,18 @@ pub const Resolution = struct {
     /// (a workspace member's own directory) is built from there already.
     /// `from` is the directory Zig runs in, which is the build's root: Zig reads a
     /// fork's path from there.
+    /// One bay writes a package's forks at a time, as cargo holds a build directory: another
+    /// in the package (preflight runs a package's option builds side by side, each a bay)
+    /// waits, then finds each fork made. Two once copied into one staging directory, and the
+    /// one that began second deleted it under the other. The lock is let go before Zig runs,
+    /// so a step of the build that runs bay in the package takes it in turn.
     pub fn forks(r: Resolution, build: Build) ![]const []const u8 {
         const a = r.input.a;
+        const io = r.input.io;
+        const held = try std.Io.Dir.path.join(a, &.{ r.input.package, forks_directory });
+        try Io.Dir.cwd().createDirPath(io, held);
+        const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ held, "write.lock" }), .{ .lock = .exclusive, .truncate = false });
+        defer lock.close(io);
         var arguments: std.ArrayList([]const u8) = .empty;
         for (try r.reachable(build)) |key| {
             const directory = try r.forkFor(key) orelse continue;

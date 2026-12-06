@@ -71,6 +71,34 @@ test "a member whose pins are behind builds from a copy with them rewritten, and
     try std.testing.expect(std.mem.find(u8, after, "c-0.1.1-") != null);
 }
 
+test "bays run at once in one package each build, the forks made once between them" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try diamond(&f);
+    try f.application("app", try std.mem.concat(f.a, u8, &.{ try f.pin("a", "a"), try f.pin("b", "b"), try f.pin("c", "c2") }), &.{ "a", "b" }, main_ab);
+    // a's pins are behind, so each build needs a's working tree copied with them rewritten.
+    try f.write(".", "bay.work", ".{ .members = .{ \"app\", \"a\" } }\n");
+    const script = try f.tmp.dir.readFileAlloc(f.io, "a/build.zig", f.a, .limited(1 << 16));
+    const app = try std.fs.path.join(f.a, &.{ f.root, "app" });
+    // preflight's option builds run side by side in one package, each a bay: a changed tree
+    // (a fork to copy again) each round, met by every bay at once.
+    for (0..4) |round| {
+        try f.write("a", "build.zig", try f.a.print("{s}// round {d}\n", .{ script, round }));
+        var children: [6]std.process.Child = undefined;
+        for (&children) |*child| child.* = try std.process.spawn(f.io, .{ .argv = &.{ f.bay_path, "build", "-l" }, .cwd = .{ .path = app }, .environ_map = &f.env, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+        var failed: usize = 0;
+        for (&children) |*child| {
+            const term = try child.wait(f.io);
+            if (!(term == .exited and term.exited == 0)) failed += 1;
+        }
+        try std.testing.expectEqual(0, failed);
+    }
+    // And the fork the last round left is that round's tree, whole.
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "build", "run" })));
+}
+
 test "a member a build reaches by path is built from that path, with no fork Zig would refuse" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

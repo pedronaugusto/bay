@@ -84,12 +84,18 @@ pub const Store = struct {
     /// The directory of a pinned package: unpacked already, unpacked from Zig's
     /// archive, or fetched by Zig first.
     pub fn directoryOf(store: *Store, remote: select.Place.Remote) ![]const u8 {
+        if (store.found.get(remote.hash)) |directory| return directory;
+        // One bay writes a package's store at a time: another in the package (preflight runs a
+        // package's option builds side by side, each a bay) waits, then finds what it wrote.
+        // Two once fetched into one scratch build and unpacked into one staging directory, and
+        // the one that began second deleted them under the other.
+        const held = try store.lock();
+        defer held.close(store.io);
         // Zig fetches no prebuilt: bay brings it into Zig's cache, checked, and reads it there.
         if (remote.prebuilt) |pin| if (!try store.withZig(remote.hash)) try prebuilt.bring(.{ .io = store.io, .a = store.a, .environ = store.environ, .zig = store.zig, .cloak = store.cloak }, remote.url, remote.hash, pin);
         // Zig never fetches what only git reaches: such a package must be where Zig
         // looks, the project's zig-pkg or Zig's cache, not only in bay's copy.
         if (git.handles(remote.url) and !try store.withZig(remote.hash)) try store.fetch(remote);
-        if (store.found.get(remote.hash)) |directory| return directory;
         const directory = try store.search(remote.hash) orelse
             try store.unpack(remote.hash) orelse fetched: {
             try store.fetch(remote);
@@ -150,6 +156,14 @@ pub const Store = struct {
             }
         }
         return false;
+    }
+
+    /// The package's store lock, held: `packages.lock` beside the unpacked packages. The system
+    /// lets it go when the process ends, however it ends.
+    fn lock(store: *Store) !Io.File {
+        const held = std.Io.Dir.path.dirname(store.unpacked).?; // safe: joined under the package
+        try Io.Dir.cwd().createDirPath(store.io, held);
+        return Io.Dir.cwd().createFile(store.io, try std.Io.Dir.path.join(store.a, &.{ held, "packages.lock" }), .{ .lock = .exclusive, .truncate = false });
     }
 
     fn search(store: *Store, hash: []const u8) !?[]const u8 {
