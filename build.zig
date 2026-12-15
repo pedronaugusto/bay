@@ -1,7 +1,7 @@
 const std = @import("std");
 const zon = @import("build.zig.zon");
 
-/// The bay program: std, aegis, airlock, ensign, hold and warp; and the `changelog` module, std and aegis. Its tests are
+/// The bay program: std, aegis, airlock, ensign, hold and warp; the `changelog` module, std and aegis; and `zig_store`, aegis and airlock. Its tests are
 /// its development build's (`bay test`).
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -14,6 +14,13 @@ pub fn build(b: *std.Build) void {
     // Its imports are its own: a consumer adds none (preflight's compiled-API check builds it so).
     _ = b.addModule("changelog", .{ .root_source_file = b.path("src/changelog.zig"), .target = target, .optimize = optimize, .imports = &.{
         .{ .name = "aegis", .module = b.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
+    } });
+    // Zig's package store as bay keeps it (src/zig_store.zig), for a tool that keeps a package in it
+    // without `zig fetch` (preflight's held toolchains and its graph check); held to what this
+    // build gives it by test/zig_store.zig.
+    _ = b.addModule("zig_store", .{ .root_source_file = b.path("src/zig_store.zig"), .target = target, .optimize = optimize, .imports = &.{
+        .{ .name = "aegis", .module = b.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
+        .{ .name = "airlock", .module = b.dependency("airlock", .{ .target = target, .optimize = optimize }).module("airlock") },
     } });
 }
 
@@ -238,6 +245,18 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     }), .filters = filters });
     step.dependOn(&b.addRunArtifact(answers).step);
     check.dependOn(&answers.step);
+    // The `zig_store` module as a package depending on bay takes it.
+    const store_test = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = package.path("test/zig_store.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zig_store", .module = package.modules.get("zig_store").? }}, // safe: `build` adds it
+        }),
+        .filters = filters,
+    });
+    step.dependOn(&b.addRunArtifact(store_test).step);
+    check.dependOn(&store_test.step);
     const unit_module = program(b, package, target, optimize);
     unit_module.addImport("shakedown", shakedown);
     unit_module.addImport("link", link);

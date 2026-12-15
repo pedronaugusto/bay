@@ -6,6 +6,7 @@
 
 - `bay fix`, as `cargo fix` and `go fix`: the build's `fix` step (preflight's: glint's deterministic fixes, the Zig release's deprecations among them), run again while a pass changes the package's `.zig` and `.zon` files, so a fix one pass exposes, or one that needs the types the next pass compiles from the fixed code, is made too; the first pass that changes nothing ends it, with that pass's status. Ten passes that each change the sources are refused as fixes that undo each other. `bay fix` ran the step once, as any step name does.
 - A release's GitHub Release carries the files its proving runs offer it: each `release-<file>` artifact a run its tag names as proof keeps is attached as `<file>`, the bytes that run made and ran green with, never built again (preflight's release and nightly runs offer each runner's toolchain so, which a package pinned to the release fetches by its package hash). The artifact is read as GitHub serves it, a zip of that one file, from the storage GitHub redirects its download to, which takes no token. A name two runs offer is taken from the first.
+- The `zig_store` module: Zig's package store as bay keeps it, for a tool that keeps a package there without `zig fetch`. `hashTree` names a tree as Zig's fetch names it (its manifest's `paths` applied, the files they leave out deleted), `place` keeps it as `p/<hash>.tar.gz` as Zig's build does, `holds` checks an entry against its name, and `onlyDirectory` names an archive's single top directory.
 
 ### Changed
 
