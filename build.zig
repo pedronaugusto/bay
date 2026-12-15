@@ -1,7 +1,7 @@
 const std = @import("std");
 const zon = @import("build.zig.zon");
 
-/// The bay program: std, aegis, airlock, ensign, hold and warp; and the `changelog` module, std only. Its tests are
+/// The bay program: std, aegis, airlock, ensign, hold and warp; and the `changelog` module, std and aegis. Its tests are
 /// its development build's (`bay test`).
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -11,7 +11,10 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run bay").dependOn(&b.addRunArtifact(exe).step);
     dist(b);
     // CHANGELOG.md as bay releases it, for a tool that checks a package against it (preflight).
-    _ = b.addModule("changelog", .{ .root_source_file = b.path("src/changelog.zig"), .target = target, .optimize = optimize });
+    // Its imports are its own: a consumer adds none (preflight's compiled-API check builds it so).
+    _ = b.addModule("changelog", .{ .root_source_file = b.path("src/changelog.zig"), .target = target, .optimize = optimize, .imports = &.{
+        .{ .name = "aegis", .module = b.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
+    } });
 }
 
 /// The programs a release carries, one per host bay runs on, built ReleaseSafe
