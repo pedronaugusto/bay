@@ -236,10 +236,25 @@ pub const World = struct {
     }
 };
 
+/// Whether `text` holds `part`: a question, which prints nothing. A check asserts with
+/// `expectContains` or `expectLacks`, which say what they looked for only when it fails: a
+/// passing test's output names no failure.
 pub fn contains(text: []const u8, part: []const u8) bool {
-    if (std.mem.find(u8, text, part) != null) return true;
+    return std.mem.find(u8, text, part) != null;
+}
+
+/// Fails unless `text` holds `part`, saying both.
+pub fn expectContains(text: []const u8, part: []const u8) !void {
+    if (contains(text, part)) return;
     std.debug.print("expected to find:\n{s}\nin:\n{s}\n", .{ part, text });
-    return false;
+    return error.TestExpectedContains;
+}
+
+/// Fails where `text` holds `part`, saying both.
+pub fn expectLacks(text: []const u8, part: []const u8) !void {
+    if (!contains(text, part)) return;
+    std.debug.print("expected not to find:\n{s}\nin:\n{s}\n", .{ part, text });
+    return error.TestExpectedLacks;
 }
 
 pub fn today(a: std.mem.Allocator) ![]const u8 {

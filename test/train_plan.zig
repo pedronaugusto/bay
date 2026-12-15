@@ -10,6 +10,8 @@ const succeeded = fixture.succeeded;
 const release_world = @import("release_world.zig");
 const World = release_world.World;
 const contains = release_world.contains;
+const expectContains = release_world.expectContains;
+const expectLacks = release_world.expectLacks;
 const familyPolicy = release_world.familyPolicy;
 const tool_build = release_world.tool_build;
 const toolGenerator = release_world.toolGenerator;
@@ -57,12 +59,12 @@ test "a train's plan refuses the pins its run refuses: a package no member, pinn
     for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
         const refusal = try w.f.bay(".", args);
         try std.testing.expect(refused(refusal));
-        try std.testing.expect(contains(refusal.stderr, "ext (a Zig package at "));
-        try std.testing.expect(contains(refusal.stderr, ") pinned at no release"));
+        try expectContains(refusal.stderr, "ext (a Zig package at ");
+        try expectContains(refusal.stderr, ") pinned at no release");
         try std.testing.expectEqualStrings(head, try w.head("user"));
         try std.testing.expectEqualStrings("", try w.remoteAt("user", "refs/tags/v0.1.1"));
     }
-    try std.testing.expect(contains((try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" })).stderr, "user: the train would stop at it, at its pins, before it releases"));
+    try expectContains((try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" })).stderr, "user: the train would stop at it, at its pins, before it releases");
     // At its release, the plan and the run both go through.
     try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("ext")}) })));
     try w.git("user", &.{ "add", "." });
@@ -107,10 +109,10 @@ test "a release's graph holds each package at a version under one hash, in the p
     for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
         const refusal = try w.f.bay(".", args);
         try std.testing.expect(refused(refusal));
-        try std.testing.expect(contains(refusal.stderr, "dep 0.1.0 (fingerprint 0x"));
-        try std.testing.expect(contains(refusal.stderr, "(pinned by mid)"));
-        try std.testing.expect(contains(refusal.stderr, "(pinned by top)"));
-        try std.testing.expect(contains(refusal.stderr, "the graph Zig fetches holds one package at one version under two hashes"));
+        try expectContains(refusal.stderr, "dep 0.1.0 (fingerprint 0x");
+        try expectContains(refusal.stderr, "(pinned by mid)");
+        try expectContains(refusal.stderr, "(pinned by top)");
+        try expectContains(refusal.stderr, "the graph Zig fetches holds one package at one version under two hashes");
         try std.testing.expectEqualStrings(head, try w.head("top"));
         try std.testing.expectEqualStrings("", try w.remoteAt("top", "refs/tags/v0.1.1"));
     }
@@ -154,7 +156,7 @@ test "a train's plan moves a member it releases in every tree it reaches, as the
         std.debug.print("the train refused at its plan:\n{s}\n", .{plan.stderr});
         return error.TestUnexpectedResult;
     }
-    try std.testing.expect(contains(plan.stdout, "z 0.1.0 -> 0.1.1 (fix): its [Unreleased] section, and pins "));
+    try expectContains(plan.stdout, "z 0.1.0 -> 0.1.1 (fix): its [Unreleased] section, and pins ");
     for ([_][]const u8{ "x", "y", "u", "z" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
 }
 
@@ -198,7 +200,7 @@ test "a train's plan pins a member with nothing to release at its release, in ev
         std.debug.print("the train refused at its plan:\n{s}\n", .{plan.stderr});
         return error.TestUnexpectedResult;
     }
-    try std.testing.expect(contains(plan.stdout, "1. l 0.1.0: nothing to release\n"));
+    try expectContains(plan.stdout, "1. l 0.1.0: nothing to release\n");
     for ([_][]const u8{ "a", "b", "z" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
 }
 
@@ -241,7 +243,7 @@ test "a train's plan takes up a release under way as its run does: its version, 
     try w.git("l", &.{ "merge-base", "--is-ancestor", under_way, "v0.2.0" });
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, try w.read("l", "CHANGELOG.md"), "## [0.2.0]"));
     try std.testing.expectEqualStrings(try w.head("d"), try w.remoteAt("d", "refs/tags/v0.1.1"));
-    try std.testing.expect(contains(try w.read("d", "build.zig.zon"), "?ref=v0.2.0#"));
+    try expectContains(try w.read("d", "build.zig.zon"), "?ref=v0.2.0#");
 }
 
 test "a train names a release under way's re-pins in its own section, in its plan and its run, and tags it" {
@@ -269,12 +271,12 @@ test "a train names a release under way's re-pins in its own section, in its pla
         std.debug.print("the train refused:\n{s}\n", .{plan.stderr});
         return error.TestUnexpectedResult;
     }
-    try std.testing.expect(contains(plan.stdout, "2. u 0.1.1: under way at HEAD, its version commit made, and pins l 0.2.0 in its section\n"));
+    try expectContains(plan.stdout, "2. u 0.1.1: under way at HEAD, its version commit made, and pins l 0.2.0 in its section\n");
     try std.testing.expectEqualStrings(try w.head("u"), try w.remoteAt("u", "refs/tags/v0.1.1"));
     const log = try w.read("u", "CHANGELOG.md");
     const own = std.mem.find(u8, log, "## [0.1.1]").?;
     try std.testing.expect(std.mem.find(u8, log, "- Pins l 0.2.0.").? > own);
-    try std.testing.expect(contains(try w.read("u", "build.zig.zon"), "?ref=v0.2.0#"));
+    try expectContains(try w.read("u", "build.zig.zon"), "?ref=v0.2.0#");
 }
 
 test "a train's plan refuses a release under way where its run does: entries waiting in its [Unreleased] section" {
@@ -292,7 +294,7 @@ test "a train's plan refuses a release under way where its run does: entries wai
     try w.f.write(".", "bay.work", ".{ .members = .{ \"l\" } }\n");
     const plan = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     try std.testing.expect(refused(plan));
-    try std.testing.expect(contains(plan.stderr, "l: CHANGELOG.md releases 0.1.1, which no tag names yet, and its [Unreleased] section lists entries, so the train would stop at it"));
+    try expectContains(plan.stderr, "l: CHANGELOG.md releases 0.1.1, which no tag names yet, and its [Unreleased] section lists entries, so the train would stop at it");
     try std.testing.expectEqualStrings("", try w.remoteAt("l", "refs/tags/v0.1.1"));
 }
 
@@ -352,9 +354,9 @@ test "a train's dry run runs each closing re-pin's generate against the trees be
     // the tool's tree, is refused before anything moves, with the generator's own words.
     const plan = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     try std.testing.expect(refused(plan));
-    try std.testing.expect(contains(plan.stdout, "then rider develops with tool 0.1.1, checked here and pushed with no tag\n"));
-    try std.testing.expect(contains(plan.stderr, "generate: unknown key \"compile_once\" in ci/preflight.json"));
-    try std.testing.expect(contains(plan.stderr, "rider: its closing re-pin would stop the train there, once the releases before it are tagged and pushed"));
+    try expectContains(plan.stdout, "then rider develops with tool 0.1.1, checked here and pushed with no tag\n");
+    try expectContains(plan.stderr, "generate: unknown key \"compile_once\" in ci/preflight.json");
+    try expectContains(plan.stderr, "rider: its closing re-pin would stop the train there, once the releases before it are tagged and pushed");
     for ([_][]const u8{ "rider", "tool" }, heads) |dir, head| {
         try std.testing.expectEqualStrings(head, try w.head(dir));
         try std.testing.expectEqualStrings("", try w.out(dir, &.{ "status", "--porcelain" }));
@@ -383,20 +385,20 @@ test "a train's dry run refuses a member not on its remote's default branch, as 
     for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
         const off = try w.f.bay(".", args);
         try std.testing.expect(refused(off));
-        try std.testing.expect(contains(off.stderr, "line would go to origin/line, and a release goes only to origin's default branch, main"));
+        try expectContains(off.stderr, "line would go to origin/line, and a release goes only to origin's default branch, main");
         try std.testing.expectEqualStrings(start, try w.head("lib"));
         try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
         try std.testing.expectEqualStrings(remote_main, try w.remoteAt("lib", "refs/heads/main"));
     }
     const plan = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
-    try std.testing.expect(contains(plan.stderr, "lib: the train would stop at it before anything of it moves"));
+    try expectContains(plan.stderr, "lib: the train would stop at it before anything of it moves");
     // On the default branch, the plan passes.
     try w.git("lib", &.{ "checkout", "--quiet", "main" });
     try w.git("lib", &.{ "merge", "--quiet", "--ff-only", "line" });
     const clean = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     if (!succeeded(clean)) std.debug.print("{s}\n{s}\n", .{ clean.stdout, clean.stderr });
     try std.testing.expect(succeeded(clean));
-    try std.testing.expect(contains(clean.stdout, "1. lib 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n"));
+    try expectContains(clean.stdout, "1. lib 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n");
 }
 
 test "a train's plan resolves each member as its run on GitHub does: a released tool's pin its batch's version commit does not contain is refused" {
@@ -437,9 +439,9 @@ test "a train's plan resolves each member as its run on GitHub does: a released 
     const plan = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     if (!refused(plan)) std.debug.print("the plan passed:\n{s}\n{s}\n", .{ plan.stdout, plan.stderr });
     try std.testing.expect(refused(plan));
-    try std.testing.expect(contains(plan.stderr, "lib is pinned at commits that diverge"));
-    try std.testing.expect(contains(plan.stderr, aside[0..12]));
-    try std.testing.expect(contains(plan.stderr, "user: its run on GitHub resolves it with its own pins, no workspace, and the batch members before it at their version commits"));
+    try expectContains(plan.stderr, "lib is pinned at commits that diverge");
+    try expectContains(plan.stderr, aside[0..12]);
+    try expectContains(plan.stderr, "user: its run on GitHub resolves it with its own pins, no workspace, and the batch members before it at their version commits");
     // tool on a commit lib's main holds: lib's version commit contains it, and the plan passes.
     try w.git("tool", &.{ "fetch", "--quiet", "origin" });
     try w.git("lib", &.{ "fetch", "--quiet", "origin" });
@@ -456,5 +458,5 @@ test "a train's plan resolves each member as its run on GitHub does: a released 
     const clean = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     if (!succeeded(clean)) std.debug.print("the plan refused:\n{s}\n{s}\n", .{ clean.stdout, clean.stderr });
     try std.testing.expect(succeeded(clean));
-    try std.testing.expect(contains(clean.stdout, "2. user 0.1.0 -> 0.1.1 (fix): its [Unreleased] section, and pins lib 0.1.1"));
+    try expectContains(clean.stdout, "2. user 0.1.0 -> 0.1.1 (fix): its [Unreleased] section, and pins lib 0.1.1");
 }

@@ -11,6 +11,8 @@ const succeeded = fixture.succeeded;
 const release_world = @import("release_world.zig");
 const World = release_world.World;
 const contains = release_world.contains;
+const expectContains = release_world.expectContains;
+const expectLacks = release_world.expectLacks;
 const today = release_world.today;
 const familyPolicy = release_world.familyPolicy;
 const FakeGitHub = release_world.FakeGitHub;
@@ -45,14 +47,14 @@ test "a train releases a member's maintenance line from its line's branch, and p
     const train = try w.f.bay(".", &.{ "--workspace", "release" });
     if (!succeeded(train)) std.debug.print("{s}\n", .{train.stderr});
     try std.testing.expect(succeeded(train));
-    try std.testing.expect(contains(train.stdout, "1. a 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n"));
-    try std.testing.expect(contains(train.stdout, "landed on origin/line/0.1"));
+    try expectContains(train.stdout, "1. a 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n");
+    try expectContains(train.stdout, "landed on origin/line/0.1");
     // a's patch landed and tagged on its line's branch; its default branch is as it was.
     try std.testing.expectEqualStrings(try w.head("a"), try w.remoteAt("a", "refs/heads/line/0.1"));
     try std.testing.expectEqualStrings(try w.head("a"), try w.out("a", &.{ "rev-parse", "v0.1.1^{commit}" }));
     try std.testing.expectEqualStrings(a_main, try w.remoteAt("a", "refs/heads/main"));
     // b pins a at the patch, its own release on its default branch.
-    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), "?ref=v0.1.1#"));
+    try expectContains(try w.read("b", "build.zig.zon"), "?ref=v0.1.1#");
     try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/heads/main"));
     try std.testing.expectEqualStrings(try w.head("b"), try w.out("b", &.{ "rev-parse", "v0.1.1^{commit}" }));
 }
@@ -91,7 +93,7 @@ test "a workspace's train releases its members in order, each pinned at the rele
         for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
             const off = try w.f.bay(".", args);
             try std.testing.expect(refused(off));
-            try std.testing.expect(contains(off.stderr, said));
+            try expectContains(off.stderr, said);
         }
     }
     try familyPolicy(&w, "a", "family");
@@ -100,7 +102,7 @@ test "a workspace's train releases its members in order, each pinned at the rele
     // One member released alone would gate with the others' trees in place of its pins.
     const alone = try w.releaseIn("a", &.{});
     try std.testing.expect(refused(alone));
-    try std.testing.expect(contains(alone.stderr, "bay.work holds this package with c and b: their trees would stand in for the pins"));
+    try expectContains(alone.stderr, "bay.work holds this package with c and b: their trees would stand in for the pins");
     try std.testing.expectEqualStrings(heads[0], try w.head("a"));
     try std.testing.expectEqualStrings("", try w.remoteAt("a", "refs/tags/v0.1.1"));
     // The train's first step is its plan: each release, the pins that make it, the closing pass.
@@ -127,21 +129,21 @@ test "a workspace's train releases its members in order, each pinned at the rele
     try std.testing.expect(std.mem.find(u8, said, "released b v0.1.1").? < std.mem.find(u8, said, "released c v0.1.1").?);
     for ([_][]const u8{ "b", "c" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
     for ([_][]const u8{ "b", "c" }, [_][]const u8{ "a", "b" }) |dir, dependency| {
-        try std.testing.expect(contains(try w.read(dir, "build.zig.zon"), "?ref=v0.1.1#"));
+        try expectContains(try w.read(dir, "build.zig.zon"), "?ref=v0.1.1#");
         // What follows from the pins made again with them, in the re-pin's commit.
         try std.testing.expectEqualStrings(try w.out(dir, &.{ "show", "HEAD^:build.zig.zon" }), try w.out(dir, &.{ "show", "HEAD^:pins.txt" }));
-        try std.testing.expect(contains(try w.read(dir, "CHANGELOG.md"), try w.f.a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins {s} 0.1.1.\n", .{ try today(w.f.a), dependency })));
+        try expectContains(try w.read(dir, "CHANGELOG.md"), try w.f.a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins {s} 0.1.1.\n", .{ try today(w.f.a), dependency }));
         try std.testing.expectEqualStrings("Release v0.1.1", try w.out(dir, &.{ "log", "-1", "--format=%s" }));
         try std.testing.expectEqualStrings(try w.f.a.print("Pin {s} 0.1.1", .{dependency}), try w.out(dir, &.{ "log", "-1", "--format=%s", "HEAD^" }));
     }
     // Each gated on what its release publishes. a went first, developed with c, which ships b,
     // which ships a: its release was gated with c and b at its pins (c v0.1.0), not their trees.
     const a_release = try w.remoteAt("a", "refs/tags/v0.1.1");
-    for ([_][]const u8{ "b", "c" }) |dir| try std.testing.expect(contains(try w.gatedPinned(a_release), try w.real(dir)));
+    for ([_][]const u8{ "b", "c" }) |dir| try expectContains(try w.gatedPinned(a_release), try w.real(dir));
     // b ships a, released before it: gated on a's new tag, its tree, and c, not yet released, at its pin.
     const b_pinned = try w.gatedPinned(try w.remoteAt("b", "refs/tags/v0.1.1"));
     try std.testing.expect(std.mem.find(u8, b_pinned, try w.real("a")) == null);
-    try std.testing.expect(contains(b_pinned, try w.real("c")));
+    try expectContains(b_pinned, try w.real("c"));
     // c, last, on both releases.
     try std.testing.expectEqualStrings("", try w.gatedPinned(try w.remoteAt("c", "refs/tags/v0.1.1")));
     // a's development pin moved after c's tag: gated and pushed, a release of nothing.
@@ -182,7 +184,7 @@ test "a train refuses a development pin on a member it builds at the pin, at a c
     for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
         const refusal = try w.f.bay(".", args);
         try std.testing.expect(refused(refusal));
-        try std.testing.expect(contains(refusal.stderr, try w.f.a.print("user develops with tool at {s}, which no branch or tag of {s}'s origin holds", .{ aside[0..12], try w.real("tool") })));
+        try expectContains(refusal.stderr, try w.f.a.print("user develops with tool at {s}, which no branch or tag of {s}'s origin holds", .{ aside[0..12], try w.real("tool") }));
         try std.testing.expectEqualStrings(head, try w.head("user"));
         try std.testing.expectEqualStrings("", try w.remoteAt("user", "refs/tags/v0.1.1"));
     }
@@ -217,9 +219,9 @@ test "a train builds a member pinned below a released member at the pins it writ
         std.debug.print("the train refused:\n{s}\n", .{train.stderr});
         return error.TestUnexpectedResult;
     }
-    try std.testing.expect(contains(train.stderr, "its release commit, at 0.1.1, builds (made in a copy: bay fetch, bay check)"));
+    try expectContains(train.stderr, "its release commit, at 0.1.1, builds (made in a copy: bay fetch, bay check)");
     for ([_][]const u8{ "mid", "lib" }) |dir| try std.testing.expectEqualStrings(try w.head(dir), try w.remoteAt(dir, "refs/tags/v0.1.1"));
-    try std.testing.expect(contains(try w.read("lib", "build.zig.zon"), "?ref=v0.1.1#"));
+    try expectContains(try w.read("lib", "build.zig.zon"), "?ref=v0.1.1#");
 }
 
 test "a train builds each member on the pins it moved it to, and one that does not build goes no further" {
@@ -244,9 +246,9 @@ test "a train builds each member on the pins it moved it to, and one that does n
     const remote_main = try w.remoteAt("y", "refs/heads/main");
     const train = try w.f.bay(".", &.{ "--workspace", "release" });
     try std.testing.expect(refused(train));
-    try std.testing.expect(contains(train.stderr, "does not build here (bay fetch, bay check): nothing was landed or tagged"));
-    try std.testing.expect(contains(train.stderr, try w.f.a.print("y: nothing of it landed, and it is back at {s}", .{head[0..12]})));
-    try std.testing.expect(contains(train.stderr, "x 0.1.1 changed what y calls"));
+    try expectContains(train.stderr, "does not build here (bay fetch, bay check): nothing was landed or tagged");
+    try expectContains(train.stderr, try w.f.a.print("y: nothing of it landed, and it is back at {s}", .{head[0..12]}));
+    try expectContains(train.stderr, "x 0.1.1 changed what y calls");
     // x went out; y is as it was, here and on its remote, and was never gated: it failed
     // its build here, before it could land.
     try std.testing.expectEqualStrings(try w.head("x"), try w.remoteAt("x", "refs/tags/v0.1.1"));
@@ -349,8 +351,8 @@ test "a train run again builds only the release commits whose inputs changed sin
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"app\" } }\n");
     const stopped = try w.f.bay(".", &.{ "--workspace", "release" });
     try std.testing.expect(refused(stopped));
-    try std.testing.expect(contains(stopped.stderr, "app is not fixed yet"));
-    try std.testing.expect(contains(stopped.stderr, "the plan stops above: nothing moved"));
+    try expectContains(stopped.stderr, "app is not fixed yet");
+    try expectContains(stopped.stderr, "the plan stops above: nothing moved");
     try std.testing.expectEqual(1, std.mem.count(u8, stopped.stderr, "builds (made in a copy"));
     try std.testing.expectEqualStrings("", try w.remoteAt("core", "refs/tags/v0.1.1"));
     // app fixed: core's release commit, its inputs as they were, is not built again.
@@ -479,18 +481,18 @@ test "a train releases each member on the green runs of the head it is cut from;
     try std.testing.expectEqualStrings(core_base, try w.head("core"));
     try std.testing.expectEqualStrings(core_base, try w.remoteAt("core", "refs/heads/main"));
     try std.testing.expectEqualStrings("", try w.remoteAt("core", "refs/tags/v0.1.1"));
-    try std.testing.expect(contains(run.stderr, "its release run https://github.com/o/core/actions/runs/12 ended failure"));
-    try std.testing.expect(contains(run.stderr, "core: failed"));
+    try expectContains(run.stderr, "its release run https://github.com/o/core/actions/runs/12 ended failure");
+    try expectContains(run.stderr, "core: failed");
     // b: released on its base's runs, its tag naming them.
     try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
     try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/21\nProved-by: https://github.com/o/b/actions/runs/23", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
-    try std.testing.expect(contains(run.stderr, "b: released v0.1.1"));
+    try expectContains(run.stderr, "b: released v0.1.1");
     // No run is dispatched for a release: b, released, has its caches on main warmed by a ci run
     // there, the one dispatch; core, refused, none.
     for (fake.seen.items) |seen| if (std.mem.endsWith(u8, seen.target, "/dispatches")) try std.testing.expectEqualStrings("{\"ref\":\"main\",\"inputs\":{\"tier\":\"ci\"}}", seen.body);
     try std.testing.expect(try warmed(&fake, a, "b"));
     try std.testing.expect(!try warmed(&fake, a, "core"));
-    try std.testing.expect(contains(run.stderr, "b on main: its ci run (ci tier"));
+    try expectContains(run.stderr, "b on main: its ci run (ci tier");
 }
 
 test "a train's member moves its pin of a batch member from the head that member was cut from onto its version commit, and is released on its own base's runs; a pin of another commit of it is refused, the member put back" {
@@ -539,11 +541,11 @@ test "a train's member moves its pin of a batch member from the head that member
     const core_released = try w.head("core");
     try std.testing.expectEqualStrings(core_base, try w.out("core", &.{ "rev-parse", "HEAD~1" }));
     try std.testing.expectEqualStrings(core_released, try w.remoteAt("core", "refs/tags/v0.1.1"));
-    try std.testing.expect(contains(first.stderr, try a.print("it moves core's pin from {s} onto {s}, which is not that commit cut: it adds lib.zig", .{ core_older[0..12], core_released[0..12] })));
+    try expectContains(first.stderr, try a.print("it moves core's pin from {s} onto {s}, which is not that commit cut: it adds lib.zig", .{ core_older[0..12], core_released[0..12] }));
     try std.testing.expectEqualStrings(b_start, try w.head("b"));
     try std.testing.expectEqualStrings(b_start, try w.remoteAt("b", "refs/heads/main"));
     try std.testing.expectEqualStrings("", try w.remoteAt("b", "refs/tags/v0.1.1"));
-    try std.testing.expect(contains(first.stderr, "b: failed"));
+    try expectContains(first.stderr, "b: failed");
 
     // b develops with core's base, landed, its runs green there: the train releases b, its pin
     // moved from core's base onto core's version commit as core's tag names it.
@@ -563,8 +565,8 @@ test "a train's member moves its pin of a batch member from the head that member
     try std.testing.expectEqualStrings(b_base, try w.out("b", &.{ "rev-parse", "HEAD~2" }));
     try std.testing.expectEqualStrings("Pin core 0.1.1", try w.out("b", &.{ "log", "-1", "--skip=1", "--format=%s" }));
     try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
-    try std.testing.expect(contains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_released})));
-    try std.testing.expect(contains(try w.read("b", "CHANGELOG.md"), try a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins core 0.1.1.\n", .{try today(a)})));
+    try expectContains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_released}));
+    try expectContains(try w.read("b", "CHANGELOG.md"), try a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins core 0.1.1.\n", .{try today(a)}));
     try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/31\nProved-by: https://github.com/o/b/actions/runs/33", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
     // b, whose workflow offers no ci tier to dispatch, is not warmed.
     try std.testing.expect(!try warmed(&fake, a, "b"));

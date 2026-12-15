@@ -16,6 +16,8 @@ const release_world = @import("release_world.zig");
 const gate_build = release_world.gate_build;
 const World = release_world.World;
 const contains = release_world.contains;
+const expectContains = release_world.expectContains;
+const expectLacks = release_world.expectLacks;
 const today = release_world.today;
 const familyPolicy = release_world.familyPolicy;
 const refusePushes = release_world.refusePushes;
@@ -58,13 +60,13 @@ test "a release cuts the section, gates that commit, and pushes the branch and i
     const released = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(released));
     const commit = try w.head("lib");
-    try std.testing.expect(contains(released.stderr, try w.f.a.print("v0.1.1's version commit {s} landed on origin/main", .{commit[0..12]})));
-    try std.testing.expect(contains(released.stderr, try w.f.a.print("released lib v0.1.1 at {s}: the tag v0.1.1 on origin", .{commit[0..12]})));
+    try expectContains(released.stderr, try w.f.a.print("v0.1.1's version commit {s} landed on origin/main", .{commit[0..12]}));
+    try expectContains(released.stderr, try w.f.a.print("released lib v0.1.1 at {s}: the tag v0.1.1 on origin", .{commit[0..12]}));
     try std.testing.expect(!std.mem.eql(u8, before, commit));
     try std.testing.expectEqualStrings(before, try w.out("lib", &.{ "rev-parse", "HEAD^" }));
     try std.testing.expectEqualStrings("Release v0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
-    try std.testing.expect(contains(try w.read("lib", "build.zig.zon"), ".version = \"0.1.1\""));
-    try std.testing.expect(contains(try w.read("lib", "CHANGELOG.md"), try w.f.a.print("## [Unreleased]\n\n## [0.1.1] - {s}\n\n### Fixed\n\n- A fix.\n\n## [0.1.0]", .{try today(w.f.a)})));
+    try expectContains(try w.read("lib", "build.zig.zon"), ".version = \"0.1.1\"");
+    try expectContains(try w.read("lib", "CHANGELOG.md"), try w.f.a.print("## [Unreleased]\n\n## [0.1.1] - {s}\n\n### Fixed\n\n- A fix.\n\n## [0.1.0]", .{try today(w.f.a)}));
     // The gate saw that commit, once; the remote holds it as main and as the tag, and so does the clone.
     try std.testing.expectEqual(1, try w.gated(commit));
     try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/heads/main"));
@@ -78,7 +80,7 @@ test "a release cuts the section, gates that commit, and pushes the branch and i
     // Released, it has nothing more to release.
     const again = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(again));
-    try std.testing.expect(contains(again.stderr, "nothing to release"));
+    try expectContains(again.stderr, "nothing to release");
     try std.testing.expectEqualStrings(commit, try w.head("lib"));
 }
 
@@ -96,7 +98,7 @@ test "a release goes only to the remote's default branch, which a branch with no
     for ([_][]const []const u8{ &.{"--dry-run"}, &.{} }) |args| {
         const off = try w.releaseIn("lib", args);
         try std.testing.expect(refused(off));
-        try std.testing.expect(contains(off.stderr, "line-0.1 would go to origin/line-0.1, and a release goes only to origin's default branch, main, or to the maintenance line of the version it is on, line/0.1"));
+        try expectContains(off.stderr, "line-0.1 would go to origin/line-0.1, and a release goes only to origin's default branch, main, or to the maintenance line of the version it is on, line/0.1");
         try std.testing.expectEqualStrings(start, try w.head("lib"));
         try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/heads/line-0.1"));
         try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
@@ -108,14 +110,14 @@ test "a release goes only to the remote's default branch, which a branch with no
     try w.git("lib", &.{ "branch", "--unset-upstream" });
     const dry = try w.releaseIn("lib", &.{"--dry-run"});
     try std.testing.expect(succeeded(dry));
-    try std.testing.expect(contains(dry.stdout, "land it on origin/main"));
-    try std.testing.expect(contains(dry.stdout, "which becomes the branch's upstream"));
+    try expectContains(dry.stdout, "land it on origin/main");
+    try expectContains(dry.stdout, "which becomes the branch's upstream");
     // The dry run set nothing.
     try std.testing.expect(!succeeded(try w.f.run("lib", &.{ "git", "config", "--get", "branch.main.remote" })));
     const released = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(released));
     const commit = try w.head("lib");
-    try std.testing.expect(contains(released.stderr, "main has origin/main as its upstream now"));
+    try expectContains(released.stderr, "main has origin/main as its upstream now");
     try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/heads/main"));
     try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/tags/v0.1.1"));
     try std.testing.expectEqualStrings("origin/main", try w.out("lib", &.{ "rev-parse", "--abbrev-ref", "main@{upstream}" }));
@@ -146,7 +148,7 @@ test "a maintenance line releases its patches from its own branch, made from its
     for ([_][]const []const u8{ &.{"--dry-run"}, &.{} }) |args| {
         const breaking = try w.releaseIn("lib", args);
         try std.testing.expect(refused(breaking));
-        try std.testing.expect(contains(breaking.stderr, "line/0.1 is 0.1's maintenance line, which takes patch releases: [Unreleased] makes 0.2.0, a release of another line, made from origin's default branch, main"));
+        try expectContains(breaking.stderr, "line/0.1 is 0.1's maintenance line, which takes patch releases: [Unreleased] makes 0.2.0, a release of another line, made from origin's default branch, main");
         try std.testing.expectEqualStrings(line_start, try w.remoteAt("lib", "refs/heads/line/0.1"));
     }
     try w.git("lib", &.{ "reset", "--quiet", "--hard", line_start });
@@ -154,7 +156,7 @@ test "a maintenance line releases its patches from its own branch, made from its
     try w.change("lib", "### Fixed\n\n- A fix on the old line.\n");
     const dry = try w.releaseIn("lib", &.{"--dry-run"});
     try std.testing.expect(succeeded(dry));
-    try std.testing.expect(contains(dry.stdout, "land it on origin/line/0.1"));
+    try expectContains(dry.stdout, "land it on origin/line/0.1");
     const released = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(released));
     const commit = try w.head("lib");
@@ -168,7 +170,7 @@ test "a maintenance line releases its patches from its own branch, made from its
     try w.change("lib", "### Fixed\n\n- Another.\n");
     const other = try w.releaseIn("lib", &.{});
     try std.testing.expect(refused(other));
-    try std.testing.expect(contains(other.stderr, "line/0.3 would go to origin/line/0.3, and a release goes only to origin's default branch, main, or to the maintenance line of the version it is on, line/0.1"));
+    try expectContains(other.stderr, "line/0.3 would go to origin/line/0.3, and a release goes only to origin's default branch, main, or to the maintenance line of the version it is on, line/0.1");
 }
 
 test "the version is the section's largest change, and a dry run changes nothing" {
@@ -190,9 +192,9 @@ test "the version is the section's largest change, and a dry run changes nothing
         const start = try w.head(case.dir);
         const dry = try w.releaseIn(case.dir, &.{"--dry-run"});
         try std.testing.expect(succeeded(dry));
-        try std.testing.expect(contains(dry.stdout, case.version));
-        try std.testing.expect(contains(dry.stdout, "gate it here"));
-        try std.testing.expect(contains(dry.stdout, "push the tag v"));
+        try expectContains(dry.stdout, case.version);
+        try expectContains(dry.stdout, "gate it here");
+        try expectContains(dry.stdout, "push the tag v");
         // Nothing moved: the commit, the tree, the tags, the remote.
         try std.testing.expectEqualStrings(start, try w.head(case.dir));
         try std.testing.expectEqualStrings("", try w.out(case.dir, &.{ "status", "--porcelain" }));
@@ -214,7 +216,7 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
         fn refusal(world: *World, said: []const u8, at: []const u8, main: []const u8) !void {
             const result = try world.releaseIn("lib", &.{});
             try std.testing.expect(refused(result));
-            try std.testing.expect(contains(result.stderr, said));
+            try expectContains(result.stderr, said);
             try std.testing.expectEqualStrings(at, try world.head("lib"));
             try std.testing.expectEqualStrings("v0.1.0", try world.out("lib", &.{ "tag", "--list" }));
             try std.testing.expectEqualStrings(main, try world.remoteAt("lib", "refs/heads/main"));
@@ -306,7 +308,7 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
     try w.git("other", &.{ "push", "--quiet", "origin", "v0.1.1" });
     const tagged = try w.releaseIn("lib", &.{});
     try std.testing.expect(refused(tagged));
-    try std.testing.expect(contains(tagged.stderr, "v0.1.1 is on origin already"));
+    try expectContains(tagged.stderr, "v0.1.1 is on origin already");
     try std.testing.expectEqualStrings(start, try w.head("lib"));
     try w.git("other", &.{ "push", "--quiet", "origin", ":refs/tags/v0.1.1" });
     // A branch behind its remote.
@@ -319,7 +321,7 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
     try w.git("lib", &.{ "reset", "--quiet", "--hard", "origin/main" });
     const empty = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(empty));
-    try std.testing.expect(contains(empty.stderr, "nothing to release"));
+    try expectContains(empty.stderr, "nothing to release");
 }
 
 test "a red gate tags nothing, pushes nothing, and puts the branch back" {
@@ -335,13 +337,13 @@ test "a red gate tags nothing, pushes nothing, and puts the branch back" {
     const result = try w.releaseIn("lib", &.{});
     // Refused is exit 1, never 0: a script reads the code, not the sentence.
     try std.testing.expect(result.term == .exited and result.term.exited == 1);
-    try std.testing.expect(contains(result.stderr, "the gate is red here (its output: "));
-    try std.testing.expect(contains(result.stderr, "gate-here.log): nothing was tagged or pushed"));
+    try expectContains(result.stderr, "the gate is red here (its output: ");
+    try expectContains(result.stderr, "gate-here.log): nothing was tagged or pushed");
     // The log holds the red gate's own output.
-    try std.testing.expect(contains(try w.read("lib", ".zig-cache/bay/release/gate-here.log"), "error: Red"));
+    try expectContains(try w.read("lib", ".zig-cache/bay/release/gate-here.log"), "error: Red");
     try std.testing.expectEqualStrings(start, try w.head("lib"));
     try std.testing.expectEqualStrings("", try w.out("lib", &.{ "status", "--porcelain" }));
-    try std.testing.expect(contains(try w.read("lib", "CHANGELOG.md"), "## [Unreleased]\n\n### Fixed\n\n- A fix.\n"));
+    try expectContains(try w.read("lib", "CHANGELOG.md"), "## [Unreleased]\n\n### Fixed\n\n- A fix.\n");
     try std.testing.expectEqualStrings("v0.1.0", try w.out("lib", &.{ "tag", "--list" }));
     try std.testing.expectEqualStrings(remote_main, try w.remoteAt("lib", "refs/heads/main"));
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
@@ -365,13 +367,15 @@ test "two branches adding lines under one group rebase with no conflict, and rel
     try w.git("lib", &.{ "fetch", "--quiet", "origin" });
     try w.git("lib", &.{ "rebase", "--quiet", "origin/main" });
     const merged = try w.read("lib", "CHANGELOG.md");
-    try std.testing.expect(contains(merged, "- Ours.") and contains(merged, "- Theirs."));
+    try expectContains(merged, "- Ours.");
+    try expectContains(merged, "- Theirs.");
     try std.testing.expect(std.mem.find(u8, merged, "<<<<<<<") == null);
     try std.testing.expect(succeeded(try w.releaseIn("lib", &.{})));
-    try std.testing.expect(contains(try w.read("lib", "CHANGELOG.md"), "## [0.1.1]"));
+    try expectContains(try w.read("lib", "CHANGELOG.md"), "## [0.1.1]");
     const released = try w.read("lib", "CHANGELOG.md");
     try std.testing.expectEqual(1, std.mem.count(u8, released, "### Fixed\n\n- Base.\n"));
-    try std.testing.expect(contains(released, "- Theirs.") and contains(released, "- Ours."));
+    try expectContains(released, "- Theirs.");
+    try expectContains(released, "- Ours.");
     // Without the union driver, git leaves the same rebase in conflict.
     try w.package("plain", "0.1.0", "");
     try w.f.write("plain", ".gitattributes", "");
@@ -399,7 +403,7 @@ test "a release stopped after its commit or its push is finished, and never tags
     try refusePushes(&w, hook);
     const stopped = try w.releaseIn("lib", &.{});
     try std.testing.expect(refused(stopped));
-    try std.testing.expect(contains(stopped.stderr, "the push to origin failed, and nothing moved there"));
+    try expectContains(stopped.stderr, "the push to origin failed, and nothing moved there");
     const commit = try w.head("lib");
     try std.testing.expectEqualStrings("Release v0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
     try std.testing.expectEqualStrings(commit, try w.gateRecord("lib", "v0.1.1"));
@@ -413,7 +417,7 @@ test "a release stopped after its commit or its push is finished, and never tags
     try w.f.tmp.dir.deleteFile(w.f.io, hook);
     const resumed = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(resumed));
-    try std.testing.expect(contains(resumed.stderr, "v0.1.1 is under way"));
+    try expectContains(resumed.stderr, "v0.1.1 is under way");
     try std.testing.expectEqual(2, try w.gated(commit));
     try std.testing.expectEqualStrings("", try w.gateRecord("lib", "v0.1.1"));
     try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/tags/v0.1.1"));
@@ -425,14 +429,14 @@ test "a release stopped after its commit or its push is finished, and never tags
     try w.f.tmp.dir.deleteFile(w.f.io, hook);
     const pushed = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(pushed));
-    try std.testing.expect(contains(pushed.stderr, "was gated green here; landing it"));
+    try expectContains(pushed.stderr, "was gated green here; landing it");
     try std.testing.expectEqual(1, try w.gated(second));
     try std.testing.expectEqualStrings(second, try w.remoteAt("lib", "refs/tags/v0.1.2"));
     // Held with --no-push: gated, recorded, nothing on the remote; the next run pushes it ungated.
     try w.change("lib", "### Fixed\n\n- A held fix.\n");
     const held = try w.releaseIn("lib", &.{"--no-push"});
     try std.testing.expect(succeeded(held));
-    try std.testing.expect(contains(held.stderr, "v0.1.3 at"));
+    try expectContains(held.stderr, "v0.1.3 at");
     const third = try w.head("lib");
     try std.testing.expectEqualStrings(third, try w.gateRecord("lib", "v0.1.3"));
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.3"));
@@ -443,7 +447,7 @@ test "a release stopped after its commit or its push is finished, and never tags
     try w.git("lib", &.{ "tag", "--delete", "v0.1.3" });
     const confirmed = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(confirmed));
-    try std.testing.expect(contains(confirmed.stderr, "v0.1.3 is on origin at"));
+    try expectContains(confirmed.stderr, "v0.1.3 is on origin at");
     try std.testing.expectEqualStrings(third, try w.out("lib", &.{ "rev-parse", "v0.1.3^{commit}" }));
     try std.testing.expectEqualStrings("tag", try w.out("lib", &.{ "cat-file", "-t", "v0.1.3" }));
     // A stopped release under a later commit whose entry is under [Unreleased] is refused,
@@ -455,7 +459,7 @@ test "a release stopped after its commit or its push is finished, and never tags
     try w.change("lib", "### Fixed\n\n- Later.\n");
     const buried = try w.releaseIn("lib", &.{});
     try std.testing.expect(refused(buried));
-    try std.testing.expect(contains(buried.stderr, "CHANGELOG.md releases 0.1.4, which no tag names yet, and its [Unreleased] section lists entries"));
+    try expectContains(buried.stderr, "CHANGELOG.md releases 0.1.4, which no tag names yet, and its [Unreleased] section lists entries");
     try w.git("lib", &.{ "reset", "--quiet", "--hard", "HEAD~1" });
     const log = try w.read("lib", "CHANGELOG.md");
     try w.f.write("lib", "CHANGELOG.md", try std.mem.replaceOwned(u8, w.f.a, log, "- A third fix.\n", "- A third fix.\n- Later.\n"));
@@ -463,14 +467,14 @@ test "a release stopped after its commit or its push is finished, and never tags
     const later = try w.head("lib");
     const taken = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(taken));
-    try std.testing.expect(contains(taken.stderr, "v0.1.4 is under way"));
+    try expectContains(taken.stderr, "v0.1.4 is under way");
     try std.testing.expectEqualStrings(later, try w.remoteAt("lib", "refs/tags/v0.1.4"));
     // A tag made here and never pushed is refused.
     try w.change("lib", "### Fixed\n\n- A fourth fix.\n");
     try w.git("lib", &.{ "tag", "v0.1.5" });
     const local = try w.releaseIn("lib", &.{});
     try std.testing.expect(refused(local));
-    try std.testing.expect(contains(local.stderr, "is tagged here already"));
+    try expectContains(local.stderr, "is tagged here already");
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.5"));
 }
 
@@ -520,8 +524,8 @@ test "a machine gates the release beside this one, and its red stops it" {
     try std.testing.expect(succeeded(result));
     const commit = try w.head("lib");
     // Gated here and there, the machine's lines named.
-    try std.testing.expect(contains(result.stderr, "elsewhere: bay: gating"));
-    try std.testing.expect(contains(result.stderr, "gate on elsewhere: green"));
+    try expectContains(result.stderr, "elsewhere: bay: gating");
+    try expectContains(result.stderr, "gate on elsewhere: green");
     try std.testing.expectEqualStrings(commit, try w.out("machine/lib", &.{ "rev-parse", "HEAD" }));
     if (try w.gated(commit) != 2) {
         std.debug.print("{s} gated {d} times; bay said:\n{s}\n", .{ commit, try w.gated(commit), result.stderr });
@@ -537,8 +541,8 @@ test "a machine gates the release beside this one, and its red stops it" {
     const red = try w.releaseIn("lib", &.{});
     try std.testing.expect(refused(red));
     try std.testing.expect(red.term == .exited and red.term.exited == 1);
-    try std.testing.expect(contains(red.stderr, "the gate is red on broken (its output: "));
-    try std.testing.expect(contains(red.stderr, "gate-broken.log)"));
+    try expectContains(red.stderr, "the gate is red on broken (its output: ");
+    try expectContains(red.stderr, "gate-broken.log)");
     try std.testing.expectEqualStrings(start, try w.head("lib"));
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.2"));
 }
@@ -577,7 +581,7 @@ test "a release on GitHub is published with its section as notes and the dist st
         .{ .status = .created, .body = "{}" },
     });
     try std.testing.expect(succeeded(published));
-    try std.testing.expect(contains(published.stderr, "v1.1.0 on GitHub: https://github.com/o/p/releases/tag/v1.1.0, with 2 files"));
+    try expectContains(published.stderr, "v1.1.0 on GitHub: https://github.com/o/p/releases/tag/v1.1.0, with 2 files");
     const seen = fake.seen.items;
     try std.testing.expectEqual(4, seen.len);
     try std.testing.expectEqualStrings("/repos/o/p/releases/tags/v1.1.0", seen[0].target);
@@ -595,7 +599,7 @@ test "a release on GitHub is published with its section as notes and the dist st
     const later = try w.read("p", "lib.zig");
     const tokenless = try fake.release(&w, "p", "", &.{});
     try std.testing.expect(succeeded(tokenless));
-    try std.testing.expect(contains(tokenless.stderr, "v1.1.1 has no GitHub Release: GITHUB_TOKEN is not set"));
+    try expectContains(tokenless.stderr, "v1.1.1 has no GitHub Release: GITHUB_TOKEN is not set");
     try std.testing.expectEqual(0, fake.seen.items.len);
     try std.testing.expectEqualStrings(try w.head("p"), try w.remoteAt("p", "refs/tags/v1.1.1"));
     // Run again at the tag with one, it finishes the release a run that stopped part way left:
@@ -607,7 +611,7 @@ test "a release on GitHub is published with its section as notes and the dist st
         .{ .status = .created, .body = "{}" },
     });
     try std.testing.expect(succeeded(finished));
-    try std.testing.expect(contains(finished.stderr, "nothing to release"));
+    try expectContains(finished.stderr, "nothing to release");
     try std.testing.expectEqual(2, fake.seen.items.len);
     try std.testing.expectEqualStrings("/repos/o/p/releases/tags/v1.1.1", fake.seen.items[0].target);
     try std.testing.expectEqualStrings("/upload?name=SHA256SUMS", fake.seen.items[1].target);
@@ -633,7 +637,7 @@ test "a release on GitHub is proved by every job of its release tier green on th
     // With no login to read its runs, refused before anything is made.
     const logged_out = try fake.release(&w, "h", "", &.{});
     try std.testing.expect(refused(logged_out));
-    try std.testing.expect(contains(logged_out.stderr, "o/h is released on the green runs of the head it is cut from, read on GitHub: log in with gh auth login, or set GITHUB_TOKEN"));
+    try expectContains(logged_out.stderr, "o/h is released on the green runs of the head it is cut from, read on GitHub: log in with gh auth login, or set GITHUB_TOKEN");
     try std.testing.expectEqualStrings(base, try w.head("h"));
     try std.testing.expectEqual(0, fake.seen.items.len);
 
@@ -643,7 +647,7 @@ test "a release on GitHub is proved by every job of its release tier green on th
     // release tier's, which take -Dci-release.
     const short = try fake.routed(&w, "h", &.{"release"}, "t", try release_world.baseRuns(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "failure" } }, main_ref, &.{}));
     try std.testing.expect(refused(short));
-    try std.testing.expect(contains(short.stderr, try a.print("v1.1.0 would be cut from origin/main at {s}, and 2 jobs of its release tier ran green in no run there: source checks, test (macos-latest, ReleaseSafe); its nightly run https://github.com/o/h/actions/runs/13 ended failure. A release is proved by every job of its release tier green on the head it is cut from, in any run, so run release or nightly green there (gh workflow run ci.yml --ref main -f tier=release, or -f tier=nightly) and release again; nothing was made", .{base[0..12]})));
+    try expectContains(short.stderr, try a.print("v1.1.0 would be cut from origin/main at {s}, and 2 jobs of its release tier ran green in no run there: source checks, test (macos-latest, ReleaseSafe); its nightly run https://github.com/o/h/actions/runs/13 ended failure. A release is proved by every job of its release tier green on the head it is cut from, in any run, so run release or nightly green there (gh workflow run ci.yml --ref main -f tier=release, or -f tier=nightly) and release again; nothing was made", .{base[0..12]}));
     try std.testing.expectEqualStrings(base, try w.head("h"));
     try std.testing.expectEqualStrings("", try w.out("h", &.{ "status", "--porcelain" }));
     // Each tier's proof looked up at the base, by the name preflight's proof job uploads it with.
@@ -653,8 +657,8 @@ test "a release on GitHub is proved by every job of its release tier green on th
     // A run still going is not green either.
     const going = try fake.routed(&w, "h", &.{"release"}, "t", try release_world.baseRuns(a, "o/h", 11, .{ .{ .ended = "success" }, .going, .none }, main_ref, &.{}));
     try std.testing.expect(refused(going));
-    try std.testing.expect(contains(going.stderr, "its release run https://github.com/o/h/actions/runs/12 has not ended"));
-    try std.testing.expect(!contains(going.stderr, "gh workflow run"));
+    try expectContains(going.stderr, "its release run https://github.com/o/h/actions/runs/12 has not ended");
+    try expectLacks(going.stderr, "gh workflow run");
     try std.testing.expectEqualStrings(base, try w.head("h"));
 
     // A nightly that runs not every release-only job: its ci and nightly runs green, the job
@@ -666,7 +670,7 @@ test "a release on GitHub is proved by every job of its release tier green on th
     try w.git("h", &.{ "push", "--quiet", "origin", "main" });
     const thin = try fake.routed(&w, "h", &.{"release"}, "t", try release_world.baseRuns(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, main_ref, &.{}));
     try std.testing.expect(refused(thin));
-    try std.testing.expect(contains(thin.stderr, try a.print("at {s}, and a job of its release tier ran green in no run there: test (macos-latest, ReleaseSafe). A release is proved by every job of its release tier green on the head it is cut from, in any run, so run release green there (gh workflow run ci.yml --ref main -f tier=release) and release", .{(try w.head("h"))[0..12]})));
+    try expectContains(thin.stderr, try a.print("at {s}, and a job of its release tier ran green in no run there: test (macos-latest, ReleaseSafe). A release is proved by every job of its release tier green on the head it is cut from, in any run, so run release green there (gh workflow run ci.yml --ref main -f tier=release) and release", .{(try w.head("h"))[0..12]}));
     try w.f.write("h", ".github/workflows/ci.yml", full_nightly);
     try w.git("h", &.{ "commit", "--quiet", "-am", "The nightly runs the ReleaseSafe test" });
     try w.git("h", &.{ "push", "--quiet", "origin", "main" });
@@ -687,8 +691,8 @@ test "a release on GitHub is proved by every job of its release tier green on th
     try std.testing.expectEqualStrings("v1.1.0\n\nProved-by: https://github.com/o/h/actions/runs/11\nProved-by: https://github.com/o/h/actions/runs/13", try w.out("h", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v1.1.0" }));
     for (fake.seen.items) |seen| try std.testing.expect(!std.mem.endsWith(u8, seen.target, "/dispatches"));
     const notes = fake.seen.items[fake.seen.items.len - 1].body;
-    try std.testing.expect(contains(notes, "Proved by the runs on GitHub of the head it is cut from: https://github.com/o/h/actions/runs/11, https://github.com/o/h/actions/runs/13"));
-    try std.testing.expect(contains(green.stderr, try a.print("v1.1.0: its nightly run at {s} is green, https://github.com/o/h/actions/runs/13", .{base[0..12]})));
+    try expectContains(notes, "Proved by the runs on GitHub of the head it is cut from: https://github.com/o/h/actions/runs/11, https://github.com/o/h/actions/runs/13");
+    try expectContains(green.stderr, try a.print("v1.1.0: its nightly run at {s} is green, https://github.com/o/h/actions/runs/13", .{base[0..12]}));
     // Built here as any landing is; never gated, the runs on GitHub its proof.
     try std.testing.expectEqual(0, try w.gated(commit));
 
@@ -698,7 +702,7 @@ test "a release on GitHub is proved by every job of its release tier green on th
     const unlanded = try w.head("h");
     const not_cut = try fake.routed(&w, "h", &.{"release"}, "t", try release_world.baseRuns(a, "o/h", 21, .{ .{ .ended = "success" }, .{ .ended = "success" }, .{ .ended = "success" } }, main_ref, &.{}));
     try std.testing.expect(refused(not_cut));
-    try std.testing.expect(contains(not_cut.stderr, "is not origin/main's head cut: lib.zig changes more than nothing. Its runs there ran none of it: land it on origin/main first, its runs green there, then release; nothing was landed or tagged"));
+    try expectContains(not_cut.stderr, "is not origin/main's head cut: lib.zig changes more than nothing. Its runs there ran none of it: land it on origin/main first, its runs green there, then release; nothing was landed or tagged");
     try std.testing.expectEqualStrings(unlanded, try w.head("h"));
     try std.testing.expectEqualStrings(commit, try w.remoteAt("h", "refs/heads/main"));
     try std.testing.expectEqualStrings("", try w.remoteAt("h", "refs/tags/v1.1.1"));
@@ -759,7 +763,7 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
     };
     const released = try fake.routed(&w, "h", &.{"release"}, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ offered, try release_world.baseRunsKeeping(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, .{ &.{}, &.{}, offers }, main_ref, &.{}) }));
     try std.testing.expect(succeeded(released));
-    try std.testing.expect(contains(released.stderr, try a.print("v1.1.0 on GitHub: {s}, with 2 files", .{page})));
+    try expectContains(released.stderr, try a.print("v1.1.0 on GitHub: {s}, with 2 files", .{page}));
     var uploads: usize = 0;
     var fetched: usize = 0;
     for (fake.seen.items) |seen| {
@@ -852,13 +856,13 @@ test "bay audit releases names each tag since the first proved release that bay 
     const audited = try fake.routed(&w, "fresh", &.{ "audit", "releases" }, "t", routes.items);
     try std.testing.expect(refused(audited));
     const said = audited.stdout;
-    try std.testing.expect(contains(said, "history: v1.0.0 came before the first release proved on GitHub, v1.1.0\n"));
+    try expectContains(said, "history: v1.0.0 came before the first release proved on GitHub, v1.1.0\n");
     try std.testing.expect(std.mem.find(u8, said, "v1.1.0:") == null);
-    try std.testing.expect(contains(said, "v1.2.0: a lightweight tag, which names no run; no GitHub Release\n"));
+    try expectContains(said, "v1.2.0: a lightweight tag, which names no run; no GitHub Release\n");
     const unrun = "source checks, test (macos-latest, ReleaseSafe) in none of them";
-    try std.testing.expect(contains(said, try a.print("v1.3.0: its runs ran not every job of the release tier at {s}: {s}; a GitHub Release whose notes name not the runs its tag names, which bay release did not make\n", .{ commits[2][0..12], unrun })));
-    try std.testing.expect(contains(said, try a.print("v1.4.0: its run {s}32 ended failure, not green; its run {s}32 ran on {s}, not on {s} as the runs before it; its run {s}33 holds no preflight-<tier>-{s}: no tier's gate passed in it; its runs ran not every job of the release tier at {s}: {s}\n", .{ runs, runs, commits[3][0..12], commits[2][0..12], runs, commits[2][0..12], commits[2][0..12], unrun })));
-    try std.testing.expect(contains(said, "o/h: 3 of 4 releases since are not as bay release makes them\n"));
+    try expectContains(said, try a.print("v1.3.0: its runs ran not every job of the release tier at {s}: {s}; a GitHub Release whose notes name not the runs its tag names, which bay release did not make\n", .{ commits[2][0..12], unrun }));
+    try expectContains(said, try a.print("v1.4.0: its run {s}32 ended failure, not green; its run {s}32 ran on {s}, not on {s} as the runs before it; its run {s}33 holds no preflight-<tier>-{s}: no tier's gate passed in it; its runs ran not every job of the release tier at {s}: {s}\n", .{ runs, runs, commits[3][0..12], commits[2][0..12], runs, commits[2][0..12], commits[2][0..12], unrun }));
+    try expectContains(said, "o/h: 3 of 4 releases since are not as bay release makes them\n");
     try std.testing.expectEqualStrings("", try w.out("fresh", &.{ "tag", "--list" }));
     // No route went unanswered: every request was one the audit makes.
     for (fake.seen.items) |seen| try std.testing.expect(std.mem.startsWith(u8, seen.target, "/repos/o/h/"));
@@ -870,13 +874,13 @@ test "bay audit releases names each tag since the first proved release that bay 
     try w.git("old", &.{ "push", "--quiet", "origin", "main", "--tags" });
     const before = try fake.bay(&w, "old", &.{ "audit", "releases" }, "t", &.{});
     try std.testing.expect(succeeded(before));
-    try std.testing.expect(contains(before.stdout, "o/old: no release proved on GitHub yet, so its 1 release tag is history\n"));
+    try expectContains(before.stdout, "o/old: no release proved on GitHub yet, so its 1 release tag is history\n");
     try std.testing.expectEqual(0, fake.seen.items.len);
     // A remote off github.com is refused: the audit reads what GitHub holds for its tags.
     try w.package("elsewhere", "0.1.0", "");
     const off = try w.f.bay("elsewhere", &.{ "audit", "releases" });
     try std.testing.expect(refused(off));
-    try std.testing.expect(contains(off.stderr, "no repository on github.com"));
+    try expectContains(off.stderr, "no repository on github.com");
 }
 
 test "bay pin moves a package onto a dependency's release: pushed with no tag alone, released with the entries before it" {
@@ -904,28 +908,28 @@ test "bay pin moves a package onto a dependency's release: pushed with no tag al
         const args, const said = case;
         const off = try w.f.bay("lib", args);
         try std.testing.expect(refused(off));
-        try std.testing.expect(contains(off.stderr, said));
+        try expectContains(off.stderr, said);
         try std.testing.expectEqualStrings(start, try w.head("lib"));
         try std.testing.expectEqualStrings("", try w.out("lib", &.{ "status", "--porcelain" }));
     }
     // A re-pin alone: named, committed, gated, pushed with no tag.
     const dry = try w.f.bay("lib", &.{ "pin", "--dry-run", "dep", "v0.1.1" });
     try std.testing.expect(succeeded(dry));
-    try std.testing.expect(contains(dry.stdout, "pin dep at v0.1.1 and tidy; name the re-pin under ### Changed and commit it; then gate it and push it with no tag"));
+    try expectContains(dry.stdout, "pin dep at v0.1.1 and tidy; name the re-pin under ### Changed and commit it; then gate it and push it with no tag");
     try std.testing.expectEqualStrings(start, try w.head("lib"));
     const alone = try w.f.bay("lib", &.{ "pin", "dep", "0.1.1" });
     try std.testing.expect(succeeded(alone));
     const pinned = try w.head("lib");
     try std.testing.expectEqualStrings("Pin dep 0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
-    try std.testing.expect(contains(try w.read("lib", "build.zig.zon"), "?ref=v0.1.1#"));
-    try std.testing.expect(contains(try w.read("lib", "CHANGELOG.md"), "## [Unreleased]\n\n### Changed\n\n- Pins dep 0.1.1.\n"));
+    try expectContains(try w.read("lib", "build.zig.zon"), "?ref=v0.1.1#");
+    try expectContains(try w.read("lib", "CHANGELOG.md"), "## [Unreleased]\n\n### Changed\n\n- Pins dep 0.1.1.\n");
     try std.testing.expectEqual(1, try w.gated(pinned));
     try std.testing.expectEqualStrings(pinned, try w.remoteAt("lib", "refs/heads/main"));
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
     // Pinned there already: nothing moves.
     const again = try w.f.bay("lib", &.{ "pin", "dep", "0.1.1" });
     try std.testing.expect(succeeded(again));
-    try std.testing.expect(contains(again.stderr, "dep is pinned at v0.1.1 already: nothing moved"));
+    try expectContains(again.stderr, "dep is pinned at v0.1.1 already: nothing moved");
     try std.testing.expectEqualStrings(pinned, try w.head("lib"));
     // With entries of its own waiting, the re-pin is released with them.
     try w.change("lib", "### Fixed\n\n- A fix.\n");
@@ -936,8 +940,8 @@ test "bay pin moves a package onto a dependency's release: pushed with no tag al
     try std.testing.expectEqualStrings("Pin dep 0.1.2", try w.out("lib", &.{ "log", "-1", "--format=%s", "HEAD^" }));
     try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/tags/v0.1.1"));
     const log = try w.read("lib", "CHANGELOG.md");
-    try std.testing.expect(contains(log, "- Pins dep 0.1.2.\n"));
-    try std.testing.expect(contains(log, "### Fixed\n\n- A fix.\n"));
+    try expectContains(log, "- Pins dep 0.1.2.\n");
+    try expectContains(log, "### Fixed\n\n- A fix.\n");
 }
 
 test "a dry run makes the release commit in a copy at its version and builds it, refusing one that does not build there" {
@@ -968,13 +972,13 @@ test "a dry run makes the release commit in a copy at its version and builds it,
     // Alone, and as a train's car: refused in the plan, before any commit, with Zig's words.
     const alone = try w.releaseIn("lib", &.{"--dry-run"});
     try std.testing.expect(refused(alone));
-    try std.testing.expect(contains(alone.stderr, "version.zig names 0.1.0; build.zig.zon names 0.1.1"));
-    try std.testing.expect(contains(alone.stderr, "the version commit, at 0.1.1, does not build here, so it would not land"));
+    try expectContains(alone.stderr, "version.zig names 0.1.0; build.zig.zon names 0.1.1");
+    try expectContains(alone.stderr, "the version commit, at 0.1.1, does not build here, so it would not land");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"lib\" } }\n");
     const plan = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     try std.testing.expect(refused(plan));
-    try std.testing.expect(contains(plan.stderr, "version.zig names 0.1.0; build.zig.zon names 0.1.1"));
-    try std.testing.expect(contains(plan.stderr, "lib: its release commit, at 0.1.1, does not build here, so the train would stop at it"));
+    try expectContains(plan.stderr, "version.zig names 0.1.0; build.zig.zon names 0.1.1");
+    try expectContains(plan.stderr, "lib: its release commit, at 0.1.1, does not build here, so the train would stop at it");
     try std.testing.expectEqualStrings(start, try w.head("lib"));
     try std.testing.expectEqualStrings("", try w.out("lib", &.{ "status", "--porcelain" }));
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
@@ -997,7 +1001,7 @@ test "a dry run makes the release commit in a copy at its version and builds it,
     const clean = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     if (!succeeded(clean)) std.debug.print("{s}\n{s}\n", .{ clean.stdout, clean.stderr });
     try std.testing.expect(succeeded(clean));
-    try std.testing.expect(contains(clean.stderr, "its release commit, at 0.1.1, builds (made in a copy: bay fetch, bay check)"));
+    try expectContains(clean.stderr, "its release commit, at 0.1.1, builds (made in a copy: bay fetch, bay check)");
     try std.testing.expectError(error.FileNotFound, w.f.tmp.dir.access(w.f.io, candidate, .{}));
     try std.testing.expectEqualStrings("", try w.out("lib", &.{ "status", "--porcelain" }));
 }
@@ -1049,7 +1053,7 @@ test "a dry run's tidy resolves the package itself in its copy, with tidy's pins
     const plan = try w.f.bay("lib", &.{ "tidy", "--dry-run" });
     if (!succeeded(plan)) std.debug.print("{s}\n{s}\n", .{ plan.stdout, plan.stderr });
     try std.testing.expect(succeeded(plan));
-    try std.testing.expect(contains(plan.stderr, "core would be pinned at its release"));
+    try expectContains(plan.stderr, "core would be pinned at its release");
     try std.testing.expect(std.mem.find(u8, plan.stderr, "file exists in modules") == null);
     try std.testing.expectEqualStrings(head, try w.head("lib"));
     try std.testing.expectEqualStrings("", try w.out("lib", &.{ "status", "--porcelain" }));
