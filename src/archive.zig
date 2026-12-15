@@ -521,6 +521,54 @@ pub fn extractTar(io: Io, a: std.mem.Allocator, dir: Io.Dir, input: *Io.Reader, 
     _ = try hold.extract(io, a, dir, .{ .tar = &tar }, .{ .times = false, .diagnostic = diagnostic });
 }
 
+/// What `extractPackage` reads a package's archive as, told by its first bytes as Zig's fetch
+/// reads one: a tar, bare or in gzip, xz or zstd, or a zip.
+pub const PackageFormat = enum { tar, tar_gzip, tar_xz, tar_zstd, zip };
+
+/// The format of a package's archive, from its first 262 bytes (a bare tar's magic is at 257).
+pub fn packageFormatOf(head: []const u8) ?PackageFormat {
+    if (std.mem.startsWith(u8, head, "\x1f\x8b")) return .tar_gzip;
+    if (std.mem.startsWith(u8, head, "\xfd7zXZ\x00")) return .tar_xz;
+    if (std.mem.startsWith(u8, head, "\x28\xb5\x2f\xfd")) return .tar_zstd;
+    if (std.mem.startsWith(u8, head, "PK\x03\x04") or std.mem.startsWith(u8, head, "PK\x05\x06")) return .zip;
+    if (head.len >= 262 and std.mem.eql(u8, head[257..262], "ustar")) return .tar;
+    return null;
+}
+
+/// Extracts the package archive at `path` into `dir` as hold extracts Zig's own archives
+/// (`extractTar`, `extractZip`): what bay keeps in Zig's store is read so, never by `zig fetch`
+/// (zig_store.zig). error.UnknownFormat for bytes no format of `PackageFormat` begins with.
+pub fn extractPackage(io: Io, a: std.mem.Allocator, path: []const u8, dir: Io.Dir) !void {
+    const file = try Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    var head: [262]u8 = undefined;
+    const format = packageFormatOf(head[0..try intake.readPositional(file, io, &.{&head}, 0)]) orelse return error.UnknownFormat;
+    var buffer: [64 * 1024]u8 = undefined;
+    var reader = intake.reader(file, io, &buffer);
+    switch (format) {
+        .zip => try extractZip(io, a, dir, &reader, null),
+        .tar => try extractTar(io, a, dir, &reader.interface, null),
+        .tar_gzip => {
+            const options: warp.Inflate.Options = .{ .accept = .gzip };
+            var gzip = warp.Inflate.Reader.init(&reader.interface, try a.alloc(u8, options.windowLen() + 4096), options) catch |err| switch (err) {
+                error.InvalidOptions, error.BufferTooSmall => aegis.assert.never("gzip at the default window, in a buffer of its length and the reader's 4 KiB"),
+            };
+            try extractTar(io, a, dir, &gzip.interface, null);
+        },
+        .tar_xz => {
+            var xz_buffer: [16 * 1024]u8 = undefined;
+            var xz: warp.xz.Decompress.Reader = .init(a, &reader.interface, &xz_buffer, warp.xz.Decompress.windowLength(xz_dictionary_max), .{});
+            defer xz.deinit();
+            try extractTar(io, a, dir, &xz.interface, null);
+        },
+        .tar_zstd => {
+            const window = try windowOf(io, file);
+            var zstd: warp.zstd.Decompress.Reader = .init(&reader.interface, try a.alloc(u8, 4096 + window.size + window.block), .{});
+            try extractTar(io, a, dir, &zstd.interface, null);
+        },
+    }
+}
+
 /// The bytes of the one file the zip `bytes` holds, named `name`: what GitHub serves an
 /// Actions artifact of one file as. Read by hold's zip reader, its records checked against the
 /// archive's bounds and the file's CRC-32; another name, a second entry, an encrypted one or

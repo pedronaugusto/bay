@@ -18,6 +18,7 @@ const aegis = @import("aegis");
 const warp = @import("warp");
 const dirs = @import("dirs.zig");
 const scratchManifest = @import("root.zig").scratchManifest;
+const zig_store = @import("zig_store.zig");
 
 /// Where bay unpacks an archived package to read it, under the package.
 pub const unpacked_directory = ".zig-cache/bay/packages";
@@ -204,25 +205,19 @@ pub const Store = struct {
             error.ReadFailed => if (reader.err) |cause| return cause else try say.fail(io, "{s} did not unpack: {t}", .{ archive_path, decompress.err() orelse err }),
             else => try say.fail(io, "{s} did not unpack: {t}", .{ archive_path, err }),
         };
-        // An archive holding one directory holds the package in it.
-        const root = if (try onlyDirectory(io, store.a, partial)) |top| try std.Io.Dir.path.join(store.a, &.{ partial, top }) else partial;
+        // An archive holding one directory holds the package in it: `<hash>/`, as Zig keeps one.
+        const root = if (try zig_store.onlyDirectory(io, store.a, partial)) |top| try std.Io.Dir.path.join(store.a, &.{ partial, top }) else partial;
+        // Hashed again, as every build that reads it hashes it: an entry whose content is not
+        // its name (`zig fetch` of an archive under one top directory keeps one so) is named
+        // here, never left for each build to refuse.
+        const held = zig_store.hashTree(io, store.a, root) catch |err| try say.fail(io, "{s} holds no package Zig can hash ({t}): remove it, and bay fetches the pin again", .{ archive_path, err });
+        if (!std.mem.eql(u8, held.hash, hash)) try say.fail(io, "{s} holds a package whose content hashes to {s}, not {s}, its name: every build that reads it refuses the pin. Remove it, and bay fetches the pin again", .{ archive_path, held.hash, hash });
         try tree.markExecutables(io, store.a, root);
         try Io.Dir.cwd().rename(root, Io.Dir.cwd(), destination, io);
         if (root.len != partial.len) try Io.Dir.cwd().deleteTree(io, partial);
         return destination;
     }
 };
-
-/// The one directory `dir` holds, when it holds nothing else: an archive's top directory, which
-/// Zig takes away.
-fn onlyDirectory(io: Io, a: std.mem.Allocator, path: []const u8) !?[]const u8 {
-    var dir = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
-    defer dir.close(io);
-    var it = dir.iterate();
-    const first = try it.next(io) orelse return null;
-    if (first.kind != .directory or try it.next(io) != null) return null;
-    return try a.dupe(u8, first.name);
-}
 
 /// The revision whose files are in `directory`: its manifest read, its pins
 /// with path dependencies made absolute. A package without a manifest pins

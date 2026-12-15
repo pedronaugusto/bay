@@ -7,7 +7,6 @@
 //! the pin's.
 const std = @import("std");
 const strand = @import("strand");
-const aegis = @import("aegis");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const Sha512 = std.crypto.hash.sha2.Sha512;
@@ -16,6 +15,8 @@ const archive = @import("archive.zig");
 const download = @import("download.zig");
 const dirs = @import("dirs.zig");
 const say = @import("say.zig");
+const toolchain = @import("toolchain.zig");
+const zig_store = @import("zig_store.zig");
 const nuget_signature = @import("nuget_signature.zig");
 
 /// Whether `url` is a prebuilt's: bay's prefix before the publisher's URL.
@@ -49,30 +50,6 @@ pub fn treeSize(hash: []const u8) ?u64 {
     std.base64.url_safe_no_pad.Decoder.decode(&plus, hash[hash.len - 44 ..]) catch return null;
     return std.mem.readInt(u32, plus[4..8], .little);
 }
-
-/// The hash Zig gives a package, read as `zig fetch` prints it: `name-version-` and 44
-/// base64url characters, no longer than `Package.Hash.max_len`, the name an identifier's
-/// characters and the version semver's. Zig keeps the tree under it as one folder's name, as
-/// bay's store does, so it holds no separator and no `..`.
-pub const ZigHash = struct {
-    text: []const u8,
-
-    pub const Error = error{NotPackageHash};
-
-    pub fn parse(_: void, text: []const u8) Error!ZigHash {
-        const hash = std.mem.trim(u8, text, " \r\n");
-        if (hash.len < 44 or hash.len > 32 + 1 + 32 + 1 + 44) return error.NotPackageHash;
-        const head = hash[0 .. hash.len - 44];
-        const name_end = std.mem.findScalar(u8, head, '-') orelse return error.NotPackageHash;
-        if (name_end == 0 or name_end > 32 or name_end + 2 >= head.len or head[head.len - 1] != '-') return error.NotPackageHash;
-        for (head[0..name_end]) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return error.NotPackageHash;
-        const version = head[name_end + 1 .. head.len - 1];
-        if (version.len > 32 or std.mem.find(u8, version, "..") != null) return error.NotPackageHash;
-        for (version) |byte| if (!std.ascii.isAlphanumeric(byte) and std.mem.findScalar(u8, "-.+", byte) == null) return error.NotPackageHash;
-        if (treeSize(hash) == null) return error.NotPackageHash;
-        return .{ .text = hash };
-    }
-};
 
 /// What bringing a prebuilt needs of this machine.
 pub const Context = struct {
@@ -319,17 +296,13 @@ fn fileName(url: []const u8) []const u8 {
     return path[(std.mem.findScalarLast(u8, path, '/') orelse return path) + 1 ..];
 }
 
-/// Zig's hash of the tree at `tree`, as `zig fetch` prints it, the tree kept in Zig's cache.
+/// Zig's hash of the tree at `tree`, the tree kept in Zig's store as Zig's build keeps a
+/// package (zig_store.zig), never through `zig fetch`.
 fn zigFetch(c: Context, tree: []const u8) ![]const u8 {
-    const result = intake.run(c.a, c.io, .{ .argv = &.{ c.zig, "fetch", tree }, .stdout_limit = .limited(1024), .stderr_limit = .limited(1 << 20) }) catch |err|
-        try say.fail(c.io, "could not run {s} fetch: {t}", .{ c.zig, err });
-    if (result.term != .exited or result.term.exited != 0) {
-        try say.relay(c.io, result.stderr.readForParse());
-        try say.fail(c.io, "{s} fetch refused {s}", .{ c.zig, tree });
-    }
-    const hash = aegis.input.Untrusted([]const u8).init(result.stdout.readForParse()).parse({}, ZigHash.parse) catch
-        try say.fail(c.io, "{s} fetch printed no package hash for {s}: {s}", .{ c.zig, tree, result.stdout.readForParse() });
-    return hash.text;
+    const hashed = zig_store.hashTree(c.io, c.a, tree) catch |err|
+        try say.fail(c.io, "{s} is not a package Zig can hash: {t}", .{ tree, err });
+    try zig_store.place(c.io, c.a, try toolchain.globalCache(c.io, c.a, c.zig), tree, hashed.hash);
+    return hashed.hash;
 }
 
 /// The SHA-512 nuget.org's catalog holds for the package at `https`, which must be in the
@@ -457,16 +430,6 @@ test "the tree's size is what Zig's hash records" {
     var encoded: [44]u8 = undefined;
     _ = std.base64.url_safe_no_pad.Encoder.encode(&encoded, &plus);
     try testing.expectEqual(6218920, treeSize("N-V-" ++ encoded));
-}
-
-test "zig fetch's output is read as a package hash, one folder's name" {
-    const plus = "AAAAACj6XgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    try testing.expectEqualStrings("app-0.1.0-" ++ plus, (try ZigHash.parse({}, "app-0.1.0-" ++ plus ++ "\n")).text);
-    try testing.expectEqualStrings("zlib_ng-2.2.4+zig.1-rc-" ++ plus, (try ZigHash.parse({}, "zlib_ng-2.2.4+zig.1-rc-" ++ plus)).text);
-    for ([_][]const u8{ "", "app-0.1.0-short", "app-" ++ plus, "-0.1.0-" ++ plus, "app--" ++ plus, "../a-0.1.0-" ++ plus, "app-0.1/..-" ++ plus, "app-..-" ++ plus, "a\\b-0.1.0-" ++ plus, "app-0.1.0-" ++ plus[0..43] ++ "/", "app-0.1.0-" ++ plus[0..43] ++ "=" }) |text|
-        try testing.expectError(error.NotPackageHash, ZigHash.parse({}, text));
-    try testing.expectError(error.NotPackageHash, ZigHash.parse({}, &@as([33]u8, @splat('a')) ++ "-0.1.0-" ++ plus));
-    try testing.expectError(error.NotPackageHash, ZigHash.parse({}, "app-" ++ &@as([33]u8, @splat('1')) ++ "-" ++ plus));
 }
 
 test "a publisher's signature names the file at the URL's end" {

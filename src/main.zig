@@ -1424,6 +1424,7 @@ test {
     _ = @import("dirs.zig");
     _ = @import("download.zig");
     _ = @import("proxy.zig");
+    _ = @import("zig_store.zig");
     _ = @import("lock.zig");
     _ = @import("proof.zig");
     _ = each;

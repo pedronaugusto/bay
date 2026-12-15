@@ -15,6 +15,7 @@
 ### Fixed
 
 - The `changelog` module bay exports names its own import of aegis, which `src/changelog.zig` has read since its contracts moved onto `aegis.assert`: a consumer that adds none (preflight's compiled-API check builds each exported module so) compiled it with no module named `aegis`.
+- bay keeps every package it fetches in Zig's store itself, as Zig's own build keeps one: the tree hashed as Zig hashes it (the manifest's `paths` applied), and kept as `p/<hash>.tar.gz` with the tree under `<hash>/`. It never stores through `zig fetch`, whose entry for an archive under one top directory (Zig 0.17.1, outside a project) kept that directory in, so the entry was named by a hash its content did not have and every later build refused the pin ("hash mismatch"). `bay add` of an archive (`https:`, `file:` or a path; tar, gzip, xz, zstd or zip) brings, unpacks, hashes and places it; a git checkout and a prebuilt's tree are hashed and placed the same way. An entry bay reads is hashed again, and one whose content is not its name is named there, with the hash its content has.
 
 ## [0.3.1] - 2026-11-30
 

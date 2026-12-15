@@ -62,8 +62,20 @@ test "a package archived under one top directory, with a package nested by path,
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
-    // As a forge serves a commit: the package's files under one directory, here `t-1.0`,
-    // with a package of its own inside taken by a relative path, as ghostty takes its pkg/.
+    const hash = try underOneTop(&f);
+    const pin = try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" })), hash });
+    try f.application("app", pin, &.{"t"}, t_main);
+    const built = try f.bay("app", &.{ "build", "run" });
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "t 1.0.0") != null);
+}
+
+/// As a forge serves a commit: package t's files under one directory, `t-1.0`, in `t.tar`, with
+/// a package of its own inside taken by a relative path, as ghostty takes its pkg/. Its hash,
+/// the hash Zig gives the package: its files', the directory's as the archive's. Taken in the
+/// tests' cache, whose build runner is built already (a cache of its own builds it again, past
+/// the watchdog on a hosted runner); the package is then taken out of the cache.
+fn underOneTop(f: *Fixture) ![]const u8 {
     try f.package("t-1.0/sub", "sub", "0.1.0", "", &.{}, "pub const n = 1;");
     try f.package("t-1.0", "t", "1.0.0", ".sub = .{ .path = \"sub\" },", &.{"sub"}, "pub const version = \"1.0.0\"; pub const n = @import(\"sub\").n;");
     var archive_file = try f.tmp.dir.createFile(f.io, "t.tar", .{});
@@ -71,27 +83,74 @@ test "a package archived under one top directory, with a package nested by path,
     var file_writer = archive_file.writer(f.io, &buffer);
     var archive: std.tar.Writer = .{ .underlying_writer = &file_writer.interface };
     try archive.setRoot("t-1.0");
-    for ([_][]const u8{ "build.zig", "build.zig.zon", "src/root.zig", "sub/build.zig", "sub/build.zig.zon", "sub/src/root.zig" }) |name| {
+    for (t_files) |name| {
         try archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ "t-1.0", name }), f.a, .limited(1 << 16)), .{});
     }
     try archive.finishPedantically();
     try file_writer.interface.flush();
     archive_file.close(f.io);
-    // The hash Zig gives the package is its files', the directory's as the archive's.
-    // Taken in the tests' cache, whose build runner is built already (a cache of its
-    // own builds it again, past the watchdog on a hosted runner); the package is then
-    // taken out of the cache, so bay fetches it.
     const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "t-1.0" }) }, .environ_map = &f.env });
     try std.testing.expect(succeeded(hashed));
     const hash = std.mem.trim(u8, hashed.stdout, "\r\n");
     const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
     try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
     try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
-    const pin = try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" })), hash });
-    try f.application("app", pin, &.{"t"}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"t {s}\\n\", .{@import(\"t\").version}); }");
+    return hash;
+}
+
+const t_files = [_][]const u8{ "build.zig", "build.zig.zon", "src/root.zig", "sub/build.zig", "sub/build.zig.zon", "sub/src/root.zig" };
+
+const t_main = "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"t {s}\\n\", .{@import(\"t\").version}); }";
+
+test "bay add of an archive under one top directory keeps it in Zig's store as Zig's build reads it, by its name, with nothing left to fetch" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const hash = try underOneTop(&f);
+    const url = try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" }));
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    const added = try f.bay("app", &.{ "add", url });
+    try std.testing.expect(succeeded(added));
+    try std.testing.expect(std.mem.find(u8, try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 16)), hash) != null);
+    // The archive gone: the build reads the entry bay add kept, by its name, as it hashes it.
+    // bay wrote it (zig_store.zig); `zig fetch` of the archive outside a project keeps the files
+    // under `t-1.0/` in it, which every build refuses ("hash mismatch").
+    try f.tmp.dir.deleteFile(f.io, "t.tar");
+    try f.application("app", try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ url, hash }), &.{"t"}, t_main);
     const built = try f.bay("app", &.{ "build", "run" });
     try std.testing.expect(succeeded(built));
     try std.testing.expect(std.mem.find(u8, built.stderr, "t 1.0.0") != null);
+}
+
+test "an entry in Zig's store whose content is not its name is named where bay reads it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const hash = try underOneTop(&f);
+    // The entry `zig fetch` of t.tar keeps: the files under `<hash>/t-1.0/`, one directory
+    // deeper than the hash's.
+    const entry = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", try f.a.print("{s}.tar.gz", .{hash}) });
+    {
+        var file = try Io.Dir.cwd().createFile(f.io, entry, .{});
+        defer file.close(f.io);
+        var buffer: [4096]u8 = undefined;
+        var file_writer = file.writer(f.io, &buffer);
+        const window = try f.a.alloc(u8, std.compress.flate.max_window_len);
+        var compress: std.compress.flate.Compress = try .init(&file_writer.interface, window, .gzip, .default);
+        var archive: std.tar.Writer = .{ .underlying_writer = &compress.writer, .prefix = try f.a.print("{s}/t-1.0", .{hash}) };
+        for (t_files) |name| try archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ "t-1.0", name }), f.a, .limited(1 << 16)), .{});
+        try compress.finish();
+        try file_writer.interface.flush();
+    }
+    try f.tmp.dir.deleteFile(f.io, "t.tar");
+    const url = try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" }));
+    try f.application("app", try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ url, hash }), &.{"t"}, t_main);
+    const built = try f.bay("app", &.{ "build", "run" });
+    try std.testing.expect(!succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, try f.a.print("{s} holds a package whose content hashes to", .{entry})) != null);
+    try std.testing.expect(std.mem.find(u8, built.stderr, try f.a.print("not {s}, its name", .{hash})) != null);
 }
 
 test "a lazy pin with no manifest is not fetched to resolve, as it pins nothing to select" {

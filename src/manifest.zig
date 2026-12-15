@@ -95,6 +95,9 @@ pub const Manifest = struct {
     zig_version: ?[]const u8 = null,
     /// bay's: versions of this package no selection may pick, read from its newest manifest.
     retracted: []const []const u8 = &.{},
+    /// The files and directories the package holds, as Zig keeps and hashes them: every file
+    /// where empty, or where one names the root (`""` or `"."`).
+    paths: []const []const u8 = &.{},
 };
 
 pub const ParseError = error{ InvalidManifest, OutOfMemory };
@@ -132,6 +135,8 @@ pub fn parse(arena: std.mem.Allocator, source: [:0]const u8) ParseError!Manifest
             manifest.coexist = try names(arena, &zoir, value);
         } else if (std.mem.eql(u8, field, "retracted")) {
             manifest.retracted = try strings(arena, &zoir, value);
+        } else if (std.mem.eql(u8, field, "paths")) {
+            manifest.paths = try strings(arena, &zoir, value);
         } else if (std.mem.eql(u8, field, Kind.normal.field())) {
             manifest.normal = try dependencies(arena, &zoir, value);
         } else if (std.mem.eql(u8, field, Kind.dev.field())) {

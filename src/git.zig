@@ -14,6 +14,8 @@ const download = @import("download.zig");
 const proxy = @import("proxy.zig");
 const Io = std.Io;
 const say = @import("say.zig");
+const toolchain = @import("toolchain.zig");
+const zig_store = @import("zig_store.zig");
 const tree = @import("tree.zig");
 
 /// What git, and the ssh or curl it reaches a remote through, say where the remote was never
@@ -210,16 +212,15 @@ pub fn fetch(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map
     _ = try git(io, a, environ, null, &.{ "init", "--quiet", "--bare", repository });
     _ = try git(io, a, environ, repository, &.{ "fetch", "--quiet", "--depth", "1", p.repository, commit });
     try checkout(io, a, environ, repository, commit, files);
-    const hashed = intake.run(a, io, .{ .argv = &.{ zig, "fetch", files }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }) catch |err|
-        try say.fail(io, "could not run {s} fetch: {t}", .{ zig, err });
-    if (hashed.term != .exited or hashed.term.exited != 0) {
-        try say.relay(io, hashed.stderr.readForParse());
-        try say.fail(io, "{s} at {s} is not a package Zig can hash", .{ p.repository, commit });
-    }
+    // Hashed and kept in Zig's store by bay itself, as Zig's build keeps a package
+    // (zig_store.zig), where Zig looks for what it never fetches.
+    const hashed = zig_store.hashTree(io, a, files) catch |err|
+        try say.fail(io, "{s} at {s} is not a package Zig can hash: {t}", .{ p.repository, commit, err });
+    try zig_store.place(io, a, try toolchain.globalCache(io, a, zig), files, hashed.hash);
     try Io.Dir.cwd().deleteTree(io, scratch);
     return .{
         .url = if (ref) |name| try a.print("git+{s}?ref={s}#{s}", .{ p.repository, name, commit }) else try a.print("git+{s}#{s}", .{ p.repository, commit }),
-        .hash = try a.dupe(u8, std.mem.trim(u8, hashed.stdout.readForParse(), " \r\n")),
+        .hash = hashed.hash,
     };
 }
 
