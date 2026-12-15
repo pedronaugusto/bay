@@ -556,8 +556,8 @@ test "a train's member moves its pin of a batch member from the head that member
     const b_base = try w.head("b");
     // core's own: released already, its GitHub Release read as finished; b alone moves.
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
-    const core_release: FakeGitHub.Route = .{ .target = "/repos/o/core/releases/tags/v0.1.1", .replies = &.{.{ .status = .ok, .body = "{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"https://github.com/o/core/releases/tag/v0.1.1\"}" }} };
-    const second = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ &.{core_release}, try trainRoutes(a, "b", 31, green, b_main) }));
+    const core_release = try release_world.finished(a, "o/core", "v0.1.1", "https://github.com/o/core/releases/tag/v0.1.1", &.{ 11, 13 });
+    const second = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ core_release, try trainRoutes(a, "b", 31, green, b_main) }));
     if (!succeeded(second)) std.debug.print("the train refused:\n{s}\n", .{second.stderr});
     try std.testing.expect(succeeded(second));
     try std.testing.expectEqualStrings(b_base, try w.out("b", &.{ "rev-parse", "HEAD~2" }));

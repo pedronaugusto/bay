@@ -325,7 +325,7 @@ pub const FakeGitHub = struct {
         wake.close(io);
     }
 
-    /// `scripted`, or where null the reply of the route the request's target starts with.
+    /// `scripted`, or where null the reply of the first route that `reaches` the request's target.
     pub fn answer(f: *FakeGitHub, io: Io, a: std.mem.Allocator, stream: Io.net.Stream, scripted: ?Reply) !void {
         var in_buffer: [16 * 1024]u8 = @splat(0);
         var out_buffer: [16 * 1024]u8 = @splat(0);
@@ -344,7 +344,7 @@ pub const FakeGitHub = struct {
         const body = try (asked.readerExpectNone(&body_buffer)).allocRemaining(a, .limited(1 << 20));
         try f.seen.append(a, .{ .method = method, .target = target, .authorization = authorization, .body = body });
         const reply = scripted orelse for (f.routes, f.given) |route, *given| {
-            if (!std.mem.startsWith(u8, target, route.target)) continue;
+            if (!reaches(route.target, target)) continue;
             const next = route.replies[given.*];
             given.* = @min(given.* + 1, route.replies.len - 1);
             break next;
@@ -356,6 +356,20 @@ pub const FakeGitHub = struct {
         } else reply.body;
         const location = [_]std.http.Header{.{ .name = "location", .value = reply.location }};
         try asked.respond(sent, .{ .status = reply.status, .keep_alive = false, .extra_headers = if (reply.location.len == 0) &.{} else &location });
+    }
+
+    /// Whether a route at `route` answers a request for `target`: its own path, with or without a
+    /// query; or, for a route ending at an open name (`/`, `?`, `=` or `-`: a tag or a commit to
+    /// come), any name there on the path's last segment. Never a path below the route's, which
+    /// GitHub answers with something else: `/runs/11` is a run, `/runs/11/artifacts` its
+    /// artifacts, and `/runs/1` neither.
+    pub fn reaches(route: []const u8, target: []const u8) bool {
+        if (!std.mem.startsWith(u8, target, route)) return false;
+        const rest = target[route.len..];
+        if (rest.len == 0 or rest[0] == '?') return true;
+        if (route.len == 0 or std.mem.findScalar(u8, "/?=-", route[route.len - 1]) == null) return false;
+        const path = rest[0 .. std.mem.findScalar(u8, rest, '?') orelse rest.len];
+        return std.mem.findScalar(u8, path, '/') == null;
     }
 
     /// `bay release` in `dir` with this API and `token`, the replies answered in turn.
@@ -397,14 +411,32 @@ pub const FakeGitHub = struct {
 /// one still going, or none whose gate was green.
 pub const Ran = union(enum) { ended: []const u8, going, none };
 
+/// An artifact a run keeps, as its listing names it: `release-<file>` is one it offers its release.
+pub const Kept = struct { id: u64, name: []const u8, expired: bool = false };
+
+/// The route of run `id`'s artifacts in `repository`, each of `kept` listed.
+pub fn runArtifacts(a: std.mem.Allocator, repository: []const u8, id: u64, kept: []const Kept) !FakeGitHub.Route {
+    var body: std.ArrayList(u8) = .empty;
+    try body.print(a, "{{\"total_count\":{d},\"artifacts\":[", .{kept.len});
+    for (kept, 0..) |one, n| try body.print(a, "{s}{{\"id\":{d},\"name\":\"{s}\",\"expired\":{s}}}", .{ if (n == 0) "" else ",", one.id, one.name, if (one.expired) "true" else "false" });
+    try body.appendSlice(a, "]}");
+    return .{ .target = try a.print("/repos/{s}/actions/runs/{d}/artifacts", .{ repository, id }), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = body.items }}) };
+}
+
 /// The routes a release's read of its base's runs takes, in `repository`: each tier's proof
 /// artifact (`preflight-<tier>-<commit>`), made by run `first`, `first + 1` and `first + 2` in
-/// turn, at the commit `head` (a ref file of the remote) names, each run as `ran` says; then
-/// `rest`.
+/// turn, at the commit `head` (a ref file of the remote) names, each run as `ran` says, and
+/// keeping no other artifact; then `rest`.
 pub fn baseRuns(a: std.mem.Allocator, repository: []const u8, first: u64, ran: [3]Ran, head: []const u8, rest: []const FakeGitHub.Route) ![]const FakeGitHub.Route {
+    return baseRunsKeeping(a, repository, first, ran, .{ &.{}, &.{}, &.{} }, head, rest);
+}
+
+/// `baseRuns`, each run keeping its `kept` beside its proof: the files it offers its release.
+pub fn baseRunsKeeping(a: std.mem.Allocator, repository: []const u8, first: u64, ran: [3]Ran, kept: [3][]const Kept, head: []const u8, rest: []const FakeGitHub.Route) ![]const FakeGitHub.Route {
     var routes: std.ArrayList(FakeGitHub.Route) = .empty;
-    for ([_][]const u8{ "ci", "release", "nightly" }, ran, 0..) |tier, how, n| {
+    for ([_][]const u8{ "ci", "release", "nightly" }, ran, kept, 0..) |tier, how, keeps, n| {
         const id = first + n;
+        try routes.append(a, try runArtifacts(a, repository, id, keeps));
         const artifact: FakeGitHub.Reply = switch (how) {
             .none => .{ .status = .ok, .body = "{\"total_count\":0,\"artifacts\":[]}" },
             else => .{ .status = .ok, .head = head, .body = try a.print("{{\"total_count\":1,\"artifacts\":[{{\"name\":\"preflight-{s}-{{head}}\",\"expired\":false,\"workflow_run\":{{\"id\":{d},\"head_sha\":\"{{head}}\"}}}}]}}", .{ tier, id }) },
@@ -418,6 +450,16 @@ pub fn baseRuns(a: std.mem.Allocator, repository: []const u8, first: u64, ran: [
         try routes.append(a, .{ .target = try a.print("/repos/{s}/actions/runs/{d}", .{ repository, id }), .replies = try a.dupe(FakeGitHub.Reply, &.{run}) });
     }
     try routes.appendSlice(a, rest);
+    return routes.items;
+}
+
+/// The routes of a release of `repository` already published at `tag`, its GitHub Release at
+/// `page`, as a train finishing it reads them: the release, and the artifacts of each run its
+/// tag names (`proved`), which offer it none.
+pub fn finished(a: std.mem.Allocator, repository: []const u8, tag: []const u8, page: []const u8, proved: []const u64) ![]const FakeGitHub.Route {
+    var routes: std.ArrayList(FakeGitHub.Route) = .empty;
+    try routes.append(a, .{ .target = try a.print("/repos/{s}/releases/tags/{s}", .{ repository, tag }), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"{s}\"}}", .{page}) }}) });
+    for (proved) |id| try routes.append(a, try runArtifacts(a, repository, id, &.{}));
     return routes.items;
 }
 

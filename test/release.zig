@@ -705,6 +705,22 @@ test "a release on GitHub is proved by every job of its release tier green on th
     try std.testing.expectEqualStrings("", try w.out("h", &.{ "status", "--porcelain" }));
 }
 
+test "a fake GitHub's route answers its own path, its queries and an open name at its end, never a path below it nor a longer name" {
+    // The release tests' routes stand for GitHub's: one answering a path below its own handed a
+    // run to a read of the run's artifacts, which read it as none, so a test that lacked the
+    // artifacts' route passed.
+    const reaches = FakeGitHub.reaches;
+    try std.testing.expect(reaches("/repos/o/h/actions/runs/11", "/repos/o/h/actions/runs/11"));
+    try std.testing.expect(reaches("/repos/o/h/actions/runs/11", "/repos/o/h/actions/runs/11?per_page=100"));
+    try std.testing.expect(!reaches("/repos/o/h/actions/runs/11", "/repos/o/h/actions/runs/11/artifacts?per_page=100"));
+    try std.testing.expect(!reaches("/repos/o/h/actions/runs/1", "/repos/o/h/actions/runs/11"));
+    try std.testing.expect(!reaches("/repos/o/h/releases", "/repos/o/h/releases/7/assets"));
+    try std.testing.expect(reaches("/repos/o/h/releases/tags/", "/repos/o/h/releases/tags/v1.1.0"));
+    try std.testing.expect(!reaches("/repos/o/h/releases/tags/", "/repos/o/h/releases/tags/v1.1.0/assets"));
+    try std.testing.expect(reaches("/repos/o/h/actions/artifacts?name=preflight-ci-", "/repos/o/h/actions/artifacts?name=preflight-ci-0a1b&per_page=100"));
+    try std.testing.expect(reaches("/repos/o/h/actions/runs?", "/repos/o/h/actions/runs?branch=main"));
+}
+
 test "a release on GitHub carries each release-<file> its proving runs offer, as <file>, fetched from where GitHub sends it without the token; an expired one or another artifact is not offered" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -726,10 +742,13 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
     const linux = "linux's toolchain\x00\x01\xff";
     const macos = "macos's toolchain";
     const page = "https://github.com/o/h/releases/tag/v1.1.0";
-    const offers = "{\"total_count\":4,\"artifacts\":[{\"id\":501,\"name\":\"release-toolchain-linux.tar.gz\",\"expired\":false},{\"id\":502,\"name\":\"release-toolchain-macos.tar.gz\",\"expired\":false},{\"id\":503,\"name\":\"release-gone\",\"expired\":true},{\"id\":504,\"name\":\"preflight-nightly-x\",\"expired\":false}]}";
+    const offers: []const release_world.Kept = &.{
+        .{ .id = 501, .name = "release-toolchain-linux.tar.gz" },
+        .{ .id = 502, .name = "release-toolchain-macos.tar.gz" },
+        .{ .id = 503, .name = "release-gone", .expired = true },
+        .{ .id = 504, .name = "preflight-nightly-x" },
+    };
     const offered: []const FakeGitHub.Route = &.{
-        .{ .target = "/repos/o/h/actions/runs/11/artifacts", .replies = &.{.{ .status = .ok, .body = "{\"total_count\":0,\"artifacts\":[]}" }} },
-        .{ .target = "/repos/o/h/actions/runs/13/artifacts", .replies = &.{.{ .status = .ok, .body = offers }} },
         .{ .target = "/repos/o/h/actions/artifacts/501/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/501", .{api}) }} },
         .{ .target = "/repos/o/h/actions/artifacts/502/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/502", .{api}) }} },
         .{ .target = "/storage/501", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "toolchain-linux.tar.gz", linux) }} },
@@ -738,7 +757,7 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
         .{ .target = "/repos/o/h/releases", .replies = &.{.{ .status = .created, .body = try a.print("{{\"id\":7,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"{s}\"}}", .{ api, page }) }} },
         .{ .target = "/upload", .replies = &.{.{ .status = .created, .body = "{}" }} },
     };
-    const released = try fake.routed(&w, "h", &.{"release"}, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ offered, try release_world.baseRuns(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, main_ref, &.{}) }));
+    const released = try fake.routed(&w, "h", &.{"release"}, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ offered, try release_world.baseRunsKeeping(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, .{ &.{}, &.{}, offers }, main_ref, &.{}) }));
     try std.testing.expect(succeeded(released));
     try std.testing.expect(contains(released.stderr, try a.print("v1.1.0 on GitHub: {s}, with 2 files", .{page})));
     var uploads: usize = 0;
