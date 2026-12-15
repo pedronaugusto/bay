@@ -9,5 +9,13 @@
   "jobs": [
     {"name": "bay release end to end, first half", "step": "test-release-1", "os": ["macos-latest", "windows-latest", "ubuntu-latest"], "tiers": ["nightly"]},
     {"name": "bay release end to end, second half", "step": "test-release-2", "os": ["macos-latest", "windows-latest", "ubuntu-latest"], "tiers": ["nightly"]}
-  ]
+  ],
+  "git": {
+    "version": "2.56.1",
+    "sha256": "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f",
+    "windows": {
+      "x86_64": "9dd04a608ceb5f6ab32a73709e0ecb159d211da71b697c45ff81f6dd0c6b49c7",
+      "aarch64": "0dca0d9f760924a7e6752235d7dd6eb1a9b508ee714b6ed15d89252e5a58c5c9"
+    }
+  }
 }
