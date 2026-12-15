@@ -1,10 +1,12 @@
 //! `bay audit`: what is known to be wrong with the packages a build selects.
 //! Each package's published security advisories, read from its repository's
 //! forge, matched against the version selected; and a version the package's
-//! newest release retracts. Exits non-zero on any finding, so CI can gate on it.
+//! newest release retracts; and a pin of the package's own that names a tag its
+//! repository has not at the pinned commit. Exits non-zero on any finding, so CI can gate on it.
 const std = @import("std");
 const strand = @import("strand");
 const Io = std.Io;
+const manifest = @import("manifest.zig");
 const resolve = @import("resolve.zig");
 const remotes = @import("remote.zig");
 const published = @import("published.zig");
@@ -12,6 +14,21 @@ const download = @import("download.zig");
 const say = @import("say.zig");
 const store = @import("store.zig");
 const upstream = @import("upstream.zig");
+
+/// Whether every pin of the manifest that names a version tag beside its commit is at that tag
+/// (`remotes.untrueTag`), its development pins too; each that is not is a finding. Read from
+/// the pins' repositories before any is fetched.
+pub fn pinnedTags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, parsed: manifest.Manifest) !bool {
+    var held = true;
+    for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev, parsed.overrides }) |list| for (list) |dependency| switch (dependency.source) {
+        .path => {},
+        .remote => |at| if (try remotes.untrueTag(io, a, environ, dependency.name, at.url, at.hash)) |untrue| {
+            held = false;
+            try say.out(io, "{s}\n", .{untrue});
+        },
+    };
+    return held;
+}
 
 /// One advisory as GitHub publishes it for a repository; the fields bay reads.
 const Advisory = struct {

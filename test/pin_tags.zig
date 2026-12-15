@@ -1,0 +1,113 @@
+//! A pin that names a version tag beside its commit is held to it, a development pin too: the
+//! repository has that tag, at that commit. `bay release`, a train's plan and `bay audit` each
+//! refuse one that is not, and take the same commit pinned with no tag named.
+const std = @import("std");
+const fixture = @import("fixture.zig");
+const worlds = @import("release_world.zig");
+const World = worlds.World;
+const refused = fixture.refused;
+const succeeded = fixture.succeeded;
+
+/// `said` is in the command's output (a refusal's error, an audit's finding), which is shown
+/// where it is not.
+fn expectSaid(result: std.process.RunResult, said: []const u8) !void {
+    for ([_][]const u8{ result.stdout, result.stderr }) |text| if (std.mem.find(u8, text, said) != null) return;
+    std.debug.print("expected \"{s}\" in:\n{s}{s}", .{ said, result.stdout, result.stderr });
+    return error.TestExpectedSaid;
+}
+
+/// user develops with shakedown at an untagged commit, its hash true: the allowance of
+/// development pins at a commit takes it. Returns that commit.
+fn pinnedAtCommit(w: *World) ![]const u8 {
+    try w.package("shakedown", "0.6.0", "");
+    try w.change("shakedown", "### Added\n\n- A thing to come.\n");
+    try w.git("shakedown", &.{ "push", "--quiet", "origin", "main" });
+    try w.package("user", "0.1.0", "");
+    try worlds.familyPolicy(w, "user", "family");
+    try w.change("user", "### Fixed\n\n- A fix.\n");
+    const commit = try w.head("shakedown");
+    try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--dev", try w.f.a.print("{s}#{s}", .{ try w.pinUrl("shakedown"), commit }) })));
+    try landed(w, "Develop with shakedown at a commit");
+    return commit;
+}
+
+fn landed(w: *World, message: []const u8) !void {
+    try w.git("user", &.{ "add", "." });
+    try w.git("user", &.{ "commit", "--quiet", "-m", message });
+    try w.git("user", &.{ "push", "--quiet", "origin", "main" });
+}
+
+/// user's pin of `commit` names `tag` beside it, or none, in place of what it named.
+fn named(w: *World, commit: []const u8, tag: ?[]const u8) !void {
+    const text = try w.read("user", "build.zig.zon");
+    const url = try w.pinUrl("shakedown");
+    const from = std.mem.find(u8, text, url).? + url.len;
+    const to = std.mem.findPos(u8, text, from, commit).?;
+    const beside = if (tag) |t| try w.f.a.print("?ref={s}#", .{t}) else "#";
+    try w.f.write("user", "build.zig.zon", try std.mem.concat(w.f.a, u8, &.{ text[0..from], beside, text[to..] }));
+}
+
+test "a development pin that names a tag its repository has not, or has at another commit, is refused by a release, a train's plan and an audit" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    const commit = try pinnedAtCommit(&w);
+    try w.f.write(".", "bay.work", ".{ .members = .{\"user\"} }\n");
+    const commands = [_]struct { []const u8, []const []const u8 }{
+        .{ "user", &.{ "release", "--dry-run" } },
+        .{ ".", &.{ "--workspace", "release", "--dry-run" } },
+        .{ "user", &.{"audit"} },
+    };
+    // A tag the repository has not, and one it has at its release, before the pinned commit.
+    for ([_][]const u8{ "v0.20.0", "v0.6.0", "refs/tags/v0.20.0" }) |tag| {
+        try named(&w, commit, tag);
+        try landed(&w, try w.f.a.print("Name {s}", .{tag}));
+        for (commands) |command| {
+            const dir, const args = command;
+            const refusal = try w.f.bay(dir, args);
+            try std.testing.expect(refused(refusal));
+            const bare = if (std.mem.startsWith(u8, tag, "refs/tags/")) tag["refs/tags/".len..] else tag;
+            try expectSaid(refusal, try w.f.a.print("shakedown (a Zig package: {s} is no tag at {s} on its repository)", .{ bare, commit[0..12] }));
+        }
+    }
+    // The commit alone claims no release: each takes it.
+    try named(&w, commit, null);
+    try landed(&w, "Name no tag");
+    for (commands) |command| try std.testing.expect(succeeded(try w.f.bay(command[0], command[1])));
+    // The tag, once it is at the commit, is true.
+    try w.git("shakedown", &.{ "tag", "v0.6.1", commit });
+    try w.git("shakedown", &.{ "push", "--quiet", "origin", "v0.6.1" });
+    try named(&w, commit, "v0.6.1");
+    try landed(&w, "Name the tag at the commit");
+    for (commands) |command| try std.testing.expect(succeeded(try w.f.bay(command[0], command[1])));
+}
+
+test "a train's plan holds a member it pushes with no tag to the tags its pins name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    // user has nothing to release: the train moves its development pin of tool, and no pin of
+    // shakedown, which is no member.
+    const commit = try pinnedAtCommit(&w);
+    try w.f.write("user", "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n### Added\n\n- First.\n");
+    try w.package("tool", "0.1.0", "");
+    try worlds.familyPolicy(&w, "tool", "family");
+    try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--dev", try w.f.a.print("{s}?ref=v0.1.0", .{try w.pinUrl("tool")}) })));
+    try w.change("tool", "### Fixed\n\n- A fix.\n");
+    try w.git("tool", &.{ "push", "--quiet", "origin", "main" });
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"tool\", \"user\" } }\n");
+    const plan: []const []const u8 = &.{ "--workspace", "release", "--dry-run" };
+    try named(&w, commit, "v0.20.0");
+    try landed(&w, "Name a tag to come");
+    const refusal = try w.f.bay(".", plan);
+    try std.testing.expect(refused(refusal));
+    try expectSaid(refusal, "shakedown (a Zig package: v0.20.0 is no tag at ");
+    try expectSaid(refusal, "user: the train would stop at it, at its pins, before it releases");
+    try named(&w, commit, null);
+    try landed(&w, "Name no tag");
+    const taken = try w.f.bay(".", plan);
+    try std.testing.expect(succeeded(taken));
+    try expectSaid(taken, "user 0.1.0: nothing to release; develops with tool 0.1.1, checked here and pushed with no tag");
+}

@@ -458,6 +458,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
         const change = unreleased.change();
         if (change == .none or options.no_tag) {
             if (options.push_unreleased and (!remote_has_branch or !std.mem.eql(u8, head, try must(c, &.{ "rev-parse", up.tracking })))) {
+                try tagsAreTrue(c, parsed, batch);
                 return if (try pushUnreleased(c, up, head, options)) .pushed else .nothing;
             }
             // A release this clone pushed, or another's, at HEAD: its GitHub Release finished.
@@ -1201,6 +1202,19 @@ test "a build's listing names a step by the first word of its line, never inside
     try std.testing.expect(!hasStep("  check   Compile the dist programs\n", "dist"));
 }
 
+/// Every pin of the manifest that names a version tag beside its commit is at that tag
+/// (`advertised.untrueTag`), a development pin as well: the commit alone claims no release, and
+/// is what a pin of an unreleased head names. `before` names the members a train pins at their
+/// releases before this one, whose pins it moves.
+fn tagsAreTrue(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
+    var wrong: std.ArrayList([]const u8) = .empty;
+    for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev, parsed.overrides }) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
+        .path => {},
+        .remote => |at| if (try advertised.untrueTag(c.io, c.a, c.environ, dependency.name, at.url, at.hash)) |untrue| try wrong.append(c.a, untrue),
+    };
+    if (wrong.items.len != 0) try say.fail(c.io, "{s}: a tag beside a commit says the commit is that release; pin the release (bay update), or an unreleased commit with no tag beside it", .{try listed(c.a, wrong.items)});
+}
+
 /// Every remote pin of the manifest is fixed as a release must be (`pinRule`): a Zig package at
 /// a version tag on its repository, an archive that is no package at its exact commit. A
 /// release pinned on a branch or any ref that moves builds from code nothing fixes, and its
@@ -1209,6 +1223,7 @@ test "a build's listing names a step by the first word of its line, never inside
 /// pin never. `before` names the members a train pins at their releases before this one: a
 /// train's plan reads the manifest before they move, and the run checks them once moved.
 fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
+    try tagsAreTrue(c, parsed, before);
     var wrong: std.ArrayList([]const u8) = .empty;
     var at_commits: std.ArrayList([]const u8) = .empty;
     const unreleased = try unreleasedTools(c, parsed);
@@ -1222,15 +1237,9 @@ fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Releas
             const commit = devCommit(at.url).?;
             try at_commits.append(c.a, try c.a.print("{s} at {s}", .{ dependency.name, commit[0..12] }));
         } else switch (try pinRule(c.a, dependency.name, at.url, at.hash)) {
-            .fixed => {},
+            // `tagsAreTrue` read the tag from its repository.
+            .fixed, .git_tag => {},
             .refused => |reason| try wrong.append(c.a, reason),
-            .git_tag => |pin| {
-                const tagged = for (try advertised.tags(c.io, c.a, c.environ, at.url)) |tag| {
-                    if (std.mem.eql(u8, tag.name, pin.ref)) break tag.commit;
-                } else null;
-                if (tagged == null or !std.mem.eql(u8, tagged.?, pin.commit))
-                    try wrong.append(c.a, try c.a.print("{s} (a Zig package: {s} is no tag at {s} on its repository)", .{ dependency.name, pin.ref, pin.commit[0..@min(12, pin.commit.len)] }));
-            },
             .archive_tag => |archive| if (!isRelease(try advertised.tags(c.io, c.a, c.environ, try c.a.print("git+{s}", .{archive.repository})), archive.revision))
                 try wrong.append(c.a, try c.a.print("{s} ({s}, an archive of {s}, no version tag of its repository)", .{ dependency.name, if (archive.package) "a Zig package" else "no Zig package", archive.revision })),
         },
@@ -1439,14 +1448,15 @@ test "a development pin is at a commit where its fragment is one, never at a bra
 
 /// What a release asks of one remote pin. A Zig package (its archive holds a `build.zig.zon`,
 /// which Zig's hash records: an archive with none hashes as `N-V-…`) has versions, and is pinned
-/// at a version tag: its tag is read from its repository (`git_tag`, `archive_tag`). An archive
+/// at a version tag, read from its repository (`tagsAreTrue` for a `git_tag`, the caller for an
+/// `archive_tag`). An archive
 /// that is no package (a grammar, a body of queries) has no version to tag, and its exact
 /// commit with its hash fixes it as a tag would (`fixed`). A branch, or any ref that moves, is
 /// refused for both, the reason saying which case it is. `pinsHoldTheirHashes` then proves the
 /// hash, and so the case, is what the URL holds.
 const PinRule = union(enum) {
     fixed,
-    git_tag: struct { ref: []const u8, commit: []const u8 },
+    git_tag,
     archive_tag: struct { repository: []const u8, revision: []const u8, package: bool },
     refused: []const u8,
 };
@@ -1457,8 +1467,8 @@ fn pinRule(a: std.mem.Allocator, name: []const u8, url: []const u8, hash: []cons
         const p = git_source.parts(url);
         const at = p.ref orelse p.fragment orelse "its default branch";
         if (package) {
-            const pin = git_source.releasePin(url) orelse return .{ .refused = try a.print("{s} (a Zig package at {s}: a package is released at a version tag)", .{ name, at }) };
-            return .{ .git_tag = .{ .ref = pin.ref, .commit = pin.commit } };
+            if (git_source.releasePin(url) != null and git_source.taggedPin(url) != null) return .git_tag;
+            return .{ .refused = try a.print("{s} (a Zig package at {s}: a package is released at a version tag)", .{ name, at }) };
         }
         const exact = if (p.fragment) |fragment| git_source.isCommit(fragment) else false;
         if (exact and (p.ref == null or git_source.releasePin(url) != null)) return .fixed;
@@ -1498,12 +1508,12 @@ test "a Zig package is released at a version tag, an archive that is no package 
     const package = "aegis-0.2.4-rsxouoquDQApwYDuGdd2YyEeTeNp6CnJoOZKdVCfc3jt";
     const plain = "N-V-__8AAAQzGwBRCPcFD0BBMJFUJrNVB3b7gywG4pZsbsgl";
     // A Zig package: its version tag is read from its repository; a branch or a bare commit is refused, named a package.
-    const tagged = try pinRule(a, "aegis", "git+https://github.com/o/aegis?ref=v0.3.0#" ++ commit, package);
-    try std.testing.expectEqualStrings("v0.3.0", tagged.git_tag.ref);
+    try std.testing.expectEqual(.git_tag, std.meta.activeTag(try pinRule(a, "aegis", "git+https://github.com/o/aegis?ref=v0.3.0#" ++ commit, package)));
     try std.testing.expectEqual(.archive_tag, std.meta.activeTag(try pinRule(a, "aegis", "https://github.com/o/aegis/archive/v0.3.0.tar.gz", package)));
     for ([_][]const u8{
         "git+https://github.com/o/aegis?ref=main#" ++ commit,
         "git+https://github.com/o/aegis#" ++ commit,
+        "git+https://github.com/o/aegis?ref=v0.3.0#" ++ commit[0..12],
         "https://github.com/o/aegis/archive/main.tar.gz",
     }) |url| {
         const rule = try pinRule(a, "aegis", url, package);
@@ -2575,10 +2585,11 @@ fn trainPlan(c: Context, cars: []const each.Car, jobs: ?usize) !u8 {
         // The pins the run refuses, as it reads them: tidied, and every member before this one
         // at its release, the train's or the one there already, wherever a member's tree pins
         // it: the run reads those trees after their re-pins.
-        if (version.* != null) {
+        // A member pushed with no tag is held to the tags its pins name.
+        if (version.* != null or developed.items.len != 0) {
             const earlier_ones = try c.a.alloc(Released, number - 1);
             for (earlier_ones, cars[0 .. number - 1], versions[0 .. number - 1], currents[0 .. number - 1]) |*at, earlier, released, standing| at.* = .{ .name = earlier.name, .directory = earlier.directory, .version = released orelse standing };
-            pinsAreReleases(member, after, earlier_ones) catch |err| switch (err) {
+            (if (version.* != null) pinsAreReleases(member, after, earlier_ones) else tagsAreTrue(member, after, earlier_ones)) catch |err| switch (err) {
                 error.Reported => try say.fail(c.io, "{s}: the train would stop at it, at its pins, before it releases", .{car.name}),
                 else => return err,
             };

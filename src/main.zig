@@ -185,7 +185,7 @@ const Pin = struct {
 const Audit = struct {
     command: ?union(enum) { releases } = null,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Each package the builds select checked against its repository's published security advisories and its own retractions; fails on any finding. GITHUB_TOKEN, when set, is sent to GitHub",
+        .about = "Each package the builds select checked against its repository's published security advisories and its own retractions, and each pin that names a version tag beside its commit against its repository's tags; fails on any finding. GITHUB_TOKEN, when set, is sent to GitHub",
         .commands = .{
             .releases = .{ .help = "Each release tag of the package's repository on GitHub checked as bay release makes it: an annotated tag whose Proved-by lines name green runs of one commit that ran every job of its release tier between them, that commit the tagged one or in its history, and the GitHub Release that names those runs; fails on any tag that falls short. The tags before the first such release are named once, as history" },
         },
@@ -665,11 +665,15 @@ fn afterEdit(env: Env, tidy_after: bool, text_or_failed: ?[:0]const u8) !u8 {
     return 0;
 }
 
-/// `bay audit`: 1 when an advisory or a retraction holds a selected version.
+/// `bay audit`: 1 when an advisory or a retraction holds a selected version, or a pin names a
+/// tag that is not at its commit.
 fn auditCommand(env: Env) !u8 {
-    const resolution = try resolveHere(env, try manifest.parse(env.a, try env.readManifest()));
+    const parsed = try manifest.parse(env.a, try env.readManifest());
+    const tagged = try audit.pinnedTags(env.io, env.a, env.environ, parsed);
+    const resolution = try resolveHere(env, parsed);
     const token = if (env.environ.get("GITHUB_TOKEN")) |t| if (t.len != 0) t else null else null;
-    return if (try audit.audit(resolution, token)) 0 else 1;
+    const clear = try audit.audit(resolution, token);
+    return if (tagged and clear) 0 else 1;
 }
 
 /// `bay outdated`, over the resolved graph.

@@ -151,7 +151,11 @@ branch, or any ref that moves, is refused for both, and the refusal says which c
 Until preflight 0.19.0 and shakedown 0.7.0 are released (read from the repositories of
 the package's own pins on them), a development pin may also be at an exact commit, its
 hash proved as every pin's is; `bay release` names each such pin in its output. A runtime
-pin is held to a version tag throughout.
+pin is held to a version tag throughout. A version tag named beside a commit
+(`?ref=v1.2.3#<commit>`) says the commit is that release, so any pin that names one, a
+development pin too, is refused where its repository has no such tag or has it at another
+commit; a pin of an unreleased commit names the commit alone. `bay audit` checks the same
+without a release.
 
 Zig then gets a graph in which each package appears once. A dependency whose own pins
 name other revisions is built from a copy with only those pins rewritten, which
@@ -511,7 +515,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay tree [--why <name>] [--duplicates]` | The resolved graph; the paths to one package; the packages pinned at several revisions, and by whom |
 | `bay outdated` | Packages the builds use with a newer release on their remote, or at a version their newest release retracts |
 | `bay licenses [--dev]` | Each package a build contains, with the license its files state; `--dev` adds the development tools |
-| `bay audit` | Each package the builds select, checked against its repository's published security advisories (GitHub; `GITHUB_TOKEN` when set) and its own retractions; fails on any finding |
+| `bay audit` | Each package the builds select, checked against its repository's published security advisories (GitHub; `GITHUB_TOKEN` when set) and its own retractions, and each pin that names a version tag beside its commit, against its repository's tags; fails on any finding |
 | `bay audit releases` | Each release tag of the package's GitHub repository, checked as `bay release` makes it: annotated, its `Proved-by` lines naming green runs of one commit that ran every job of its release tier, that commit the tagged one or in its history, its GitHub Release naming them; fails on any tag that falls short |
 | `bay vendor` | Every package the graph reads and the builds take on this host, into `zig-pkg`; `--all-hosts`, every package any host's build may ask for |
 | `bay release [--dry-run] [--no-push]` | Release the package from its CHANGELOG's `[Unreleased]` section: proved by every job of its release tier green on GitHub, in any run, on the head it is cut from where its `ci.yml` dispatches that tier (else gated here and on the machines in `machines.zon`), the version commit configured and built here and landed, and its tag pushed on it over SSH |

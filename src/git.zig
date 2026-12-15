@@ -240,6 +240,32 @@ pub fn releasePin(url: []const u8) ?struct { ref: []const u8, commit: []const u8
     return .{ .ref = ref, .commit = commit, .version = version };
 }
 
+/// A git pin that names a version tag beside its commit (`?ref=v1.2.3#<commit>`, or the tag's
+/// whole ref): the two say the commit is that release. Null for a branch, a bare commit or a
+/// tag alone.
+pub fn taggedPin(url: []const u8) ?struct { tag: []const u8, commit: []const u8 } {
+    if (!std.mem.startsWith(u8, url, "git+")) return null;
+    const p = parts(url);
+    const ref = p.ref orelse return null;
+    const commit = p.fragment orelse return null;
+    if (!isCommit(commit)) return null;
+    if (std.mem.startsWith(u8, ref, "refs/tags/")) return .{ .tag = ref["refs/tags/".len..], .commit = commit };
+    _ = std.SemanticVersion.parse(if (std.mem.startsWith(u8, ref, "v")) ref[1..] else ref) catch return null;
+    return .{ .tag = ref, .commit = commit };
+}
+
+test "a pin names a tag beside its commit by a version or the tag's whole ref, never by a branch, a bare commit or a tag alone" {
+    const commit = "38334d1c00a26644e51bd57be38f9c5649c7e9f9";
+    const at = "git+https://github.com/o/preflight";
+    for ([_][]const u8{ at ++ "?ref=v0.20.0#" ++ commit, at ++ "?ref=refs/tags/v0.20.0#" ++ commit }) |url| {
+        const pin = taggedPin(url).?;
+        try std.testing.expectEqualStrings("v0.20.0", pin.tag);
+        try std.testing.expectEqualStrings(commit, pin.commit);
+    }
+    for ([_][]const u8{ at ++ "?ref=main#" ++ commit, at ++ "#" ++ commit, at ++ "?ref=v0.20.0", at ++ "#v0.20.0", "https://github.com/o/preflight/archive/v0.20.0.tar.gz" }) |url|
+        try std.testing.expect(taggedPin(url) == null);
+}
+
 /// The commit a pinned git URL holds and the repository it is fetched from: null for a URL that is
 /// no git URL or names no commit.
 pub fn commitOf(url: []const u8) ?struct { repository: []const u8, id: []const u8 } {

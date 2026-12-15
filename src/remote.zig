@@ -33,6 +33,16 @@ pub fn tags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
     };
 }
 
+/// What is untrue of a pin that names a version tag beside its commit (`git.taggedPin`), the
+/// package named: its repository has no such tag, or has it at another commit. Null where the
+/// tag is at the commit, and for a pin that names none.
+pub fn untrueTag(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, name: []const u8, url: []const u8, hash: []const u8) !?[]const u8 {
+    const pin = git.taggedPin(url) orelse return null;
+    for (try tags(io, a, environ, url)) |tag| if (std.mem.eql(u8, tag.name, pin.tag) and std.mem.eql(u8, tag.commit, pin.commit)) return null;
+    const package = !std.mem.startsWith(u8, hash, "N-V-");
+    return try a.print("{s} ({s}{s} is no tag at {s} on its repository)", .{ name, if (package) "a Zig package: " else "", pin.tag, pin.commit[0..12] });
+}
+
 /// The tags in a `git ls-remote --tags` listing: `<id>\t<ref>` per line, an
 /// annotated tag followed by `<id>\t<ref>^{}`, the commit it peels to.
 pub fn listed(a: std.mem.Allocator, listing: []const u8) ![]const Tag {
