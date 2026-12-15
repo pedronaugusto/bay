@@ -622,7 +622,10 @@ test "a git fetching what bay reads runs an ssh that asks nothing where the pers
     const history_dir = try std.Io.Dir.path.join(a, &.{ root, "history.git" });
     const sshOf = struct {
         fn of(arena_a: std.mem.Allocator, env: *const std.process.Environ.Map) ![]const u8 {
-            const ran = try run(arena_a, std.testing.io, env, null, &.{ "git", "-c", "alias.ssh-of=!printenv GIT_SSH_COMMAND || true", "ssh-of" });
+            // Read by the shell git runs an alias with, its own expansion and printf, a builtin of
+            // every sh: no program of the machine's. The FreeBSD machine has no printenv, and a
+            // `|| true` behind it read its "not found" as an ssh unset (nightly 49511750670).
+            const ran = try run(arena_a, std.testing.io, env, null, &.{ "git", "-c", "alias.ssh-of=!printf '%s\\n' \"$GIT_SSH_COMMAND\"", "ssh-of" });
             try std.testing.expect(ran.term == .exited and ran.term.exited == 0);
             return std.mem.trim(u8, ran.stdout.readForParse(), " \r\n");
         }
