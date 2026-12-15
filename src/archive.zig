@@ -753,7 +753,7 @@ fn zipOf(a: std.mem.Allocator, members: []const ZipMember) ![]u8 {
 
 /// A scratch directory with `bytes` written as `archive`, and the pin of those bytes.
 const Fixture = struct {
-    tmp: testing.TmpDir,
+    tmp: aegis.own.OwnedIo(testing.TmpDir, cleanTmp),
     path: []const u8,
     expected: Expected,
 
@@ -764,11 +764,15 @@ const Fixture = struct {
         var digest: [Sha256.digest_length]u8 = undefined;
         Sha256.hash(bytes, &digest, .{});
         const where = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
-        return .{ .tmp = tmp, .path = try std.Io.Dir.path.join(a, &.{ where, "archive" }), .expected = .{ .sha256 = digest, .size = bytes.len } };
+        return .{ .tmp = .init(tmp), .path = try std.Io.Dir.path.join(a, &.{ where, "archive" }), .expected = .{ .sha256 = digest, .size = bytes.len } };
     }
 
     fn deinit(f: *Fixture) void {
-        f.tmp.cleanup();
+        f.tmp.deinit(testing.io);
+    }
+
+    fn cleanTmp(tmp: *testing.TmpDir, _: Io) void {
+        tmp.cleanup();
     }
 
     /// The archive authenticated by its digest alone and unpacked into `tree`.

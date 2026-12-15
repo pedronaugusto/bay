@@ -26,7 +26,7 @@ fn dist(b: *std.Build) void {
     for (hosts) |triple| {
         const query = std.Target.Query.parse(.{ .arch_os_abi = triple }) catch |err| std.debug.panic("the release host {s} is no target triple: {t}", .{ triple, err });
         const target = b.resolveTargetQuery(query);
-        const module = program(b, b, target, .ReleaseSafe);
+        const module = program(b, b, target, .safe);
         // Safety checks stay; the debug information a person has no use for does not.
         module.strip = true;
         const exe = b.addExecutable(.{ .name = "bay", .root_module = module });
