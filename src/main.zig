@@ -1423,6 +1423,7 @@ test {
     _ = @import("commit_pins.zig");
     _ = @import("dirs.zig");
     _ = @import("download.zig");
+    _ = @import("proxy.zig");
     _ = @import("lock.zig");
     _ = @import("proof.zig");
     _ = each;

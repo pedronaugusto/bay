@@ -50,6 +50,7 @@ const dirs = @import("dirs.zig");
 const git_source = @import("git.zig");
 const advertised = @import("remote.zig");
 const github = @import("github.zig");
+const download = @import("download.zig");
 const proof = @import("proof.zig");
 const archives = @import("archive.zig");
 
@@ -662,7 +663,7 @@ fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const
     const token = try githubToken(c);
     if (token.len == 0) try say.fail(c.io, "{s} is released on the green runs of the head it is cut from, read on GitHub: log in with gh auth login, or set GITHUB_TOKEN", .{h.repository});
     const ci = try must(c, &.{ "show", try c.a.print("{s}:.github/workflows/{s}", .{ at, proof.workflow }) });
-    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
+    var client: download.Client = try .init(c.a, c.io, c.environ);
     defer client.deinit();
     const api_base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (api_base.len == 0) github.default_api else api_base, .token = token };
@@ -725,7 +726,7 @@ fn warmMoved(c: Context, cars: []const each.Car, done: []const Done) !void {
     const data = try dirs.data(c.io, c.a, c.environ);
     var queue = try lock.wait(c.io, c.a, c.environ, .release_queue, data, poll);
     defer queue.release(c.io);
-    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
+    var client: download.Client = try .init(c.a, c.io, c.environ);
     defer client.deinit();
     const base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token };
@@ -903,7 +904,7 @@ pub fn audit(c: Context) !bool {
         for (names, releases[0..start]) |*name, one| name.* = one.name;
         try say.out(c.io, "history: {s} came before the first release proved on GitHub, {s}\n", .{ try listed(c.a, names), releases[start].name });
     }
-    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
+    var client: download.Client = try .init(c.a, c.io, c.environ);
     defer client.deinit();
     const base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = try githubToken(c) };
@@ -1106,7 +1107,7 @@ fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.Semant
     const runs = try runsOf(c.a, message);
     var notes: []const u8 = section_notes;
     if (runs.len != 0) notes = try c.a.print("{s}\n\nProved by the runs on GitHub of the head it is cut from: {s}", .{ section_notes, try std.mem.join(c.a, ", ", runs) });
-    var client: std.http.Client = .{ .allocator = c.a, .io = c.io };
+    var client: download.Client = try .init(c.a, c.io, c.environ);
     defer client.deinit();
     const base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token };

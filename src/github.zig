@@ -62,7 +62,7 @@ test "SHA256SUMS lists each program's digest and name, sorted, as sha256sum writ
 }
 
 pub const Api = struct {
-    client: *std.http.Client,
+    client: *download.Client,
     a: std.mem.Allocator,
     /// The API's base, `https://api.github.com` or GITHUB_API_URL.
     base: []const u8,
@@ -192,8 +192,8 @@ fn request(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
     const deadline = api.deadline.saturatingAdd(download.Wait.literal("1s").saturatingMul(sends));
     // Given `deadline` for all of its answer: a connection gone silent is a look unanswered,
     // which the caller looks again after, where it would wait on it for good.
-    const result = download.within(api.client.io, deadline, std.http.Client.fetch, .{
-        api.client,
+    const result = download.within(api.client.proxied.io, deadline, std.http.Client.fetch, .{
+        api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url})),
         .{
             .location = .{ .url = url },
             .method = method,
@@ -411,7 +411,8 @@ fn artifactLocation(api: Api, repository: []const u8, id: u64, problem: *Problem
                 .{ .name = "accept", .value = "application/vnd.github+json" },
                 .{ .name = "x-github-api-version", .value = "2022-11-28" },
             };
-            var asked = try on.client.request(.GET, try std.Uri.parse(at), .{
+            const uri = try std.Uri.parse(at);
+            var asked = try on.client.route(uri).request(.GET, uri, .{
                 .headers = .{ .user_agent = .{ .override = "bay" }, .authorization = if (on.token.len == 0) .omit else .{ .override = try on.a.print("Bearer {s}", .{on.token}) } },
                 .extra_headers = &headers,
                 // Answered, not followed: the redirect's target takes no token.
@@ -424,7 +425,7 @@ fn artifactLocation(api: Api, repository: []const u8, id: u64, problem: *Problem
             return .{ .status = response.head.status, .location = if (response.head.location) |to| try on.a.dupe(u8, to) else null };
         }
     };
-    const answer = download.within(api.client.io, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
+    const answer = download.within(api.client.proxied.io, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Timeout => return fail(a, problem, "{s} did not answer within {f}", .{ url, api.deadline }),
         else => return fail(a, problem, "could not reach {s}: {t}", .{ url, err }),
@@ -513,7 +514,8 @@ test "a look at GitHub whose connection goes silent is unanswered at its deadlin
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var client: std.http.Client = .{ .allocator = a, .io = io };
+    var environ: std.process.Environ.Map = .init(a);
+    var client: download.Client = try .init(a, io, &environ);
     const api: Api = .{ .client = &client, .a = a, .base = try silent.url(a), .token = "t", .deadline = .literal("200ms") };
     var problem: Problem = .{};
     const looked = newestRun(api, "o/r", "release/v0.1.0", "1111111111111111111111111111111111111111", "2026-01-01T00:00:00Z", &problem);

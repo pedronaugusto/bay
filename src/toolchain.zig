@@ -79,16 +79,15 @@ pub fn path(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
     const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ toolchains, "install.lock" }), .{ .lock = .exclusive, .truncate = false });
     defer lock.close(io);
     if (try exists(io, zig)) return zig;
-    var client: std.http.Client = .{ .allocator = a, .io = io };
+    var client: download.Client = try .init(a, io, environ);
     defer client.deinit();
-    client.initDefaultProxies(a, environ) catch |err| try say.fail(io, "the proxy settings are not usable: {t}", .{err});
     try install(io, a, &client, version, home);
     return zig;
 }
 
 /// Downloads `version`'s build for this host, verifies it, and unpacks it to
 /// `home` in one rename: a bay that finds `home` finds the whole toolchain.
-fn install(io: Io, a: std.mem.Allocator, client: *std.http.Client, version: []const u8, home: []const u8) !void {
+fn install(io: Io, a: std.mem.Allocator, client: *download.Client, version: []const u8, home: []const u8) !void {
     const index = try download.getAlloc(client, a, index_url, .{ .limit = 16 << 20 });
     const build = lookup(a, index, version, host) catch |err| switch (err) {
         error.UnknownVersion => try say.fail(io, "ziglang.org has no Zig {s}; its index has {s}", .{ version, try known(a, index) }),
@@ -191,7 +190,7 @@ fn known(a: std.mem.Allocator, text: []const u8) ![]const u8 {
 }
 
 /// Downloads `build` to `archive`, no longer than the index says it is.
-fn fetch(io: Io, client: *std.http.Client, build: Build, archive: []const u8) !void {
+fn fetch(io: Io, client: *download.Client, build: Build, archive: []const u8) !void {
     const file = try Io.Dir.cwd().createFile(io, archive, .{});
     defer file.close(io);
     var buffer: [64 * 1024]u8 = undefined;

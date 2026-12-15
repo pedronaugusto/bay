@@ -5,6 +5,7 @@ const Io = std.Io;
 const aegis = @import("aegis");
 const say = @import("say.zig");
 const intake = @import("intake.zig");
+const proxy = @import("proxy.zig");
 pub const Wait = intake.Wait;
 
 /// What a request asks: at most `limit` bytes of body, with `headers` sent
@@ -99,14 +100,54 @@ pub fn retriedOn(io: Io, retry: Retry, ask: anytype, comptime again: fn (anyerro
     }
 }
 
+/// The HTTP client every request bay makes goes through: std's, twice. One reaches a host
+/// through the proxy the environment names (`http_proxy`, `https_proxy`, `all_proxy`), the
+/// other reaches it directly, and `route` picks between them for each request and each hop
+/// of a redirect, as curl does: directly to the loopback and to a host the environment's
+/// `no_proxy` names (`proxy.bypassed`). std's client reads no `no_proxy` at all, so with only
+/// it, a proxy set for the world took bay's requests to the loopback and the hosts named
+/// around it as well, and a dead one failed them.
+pub const Client = struct {
+    proxied: std.http.Client,
+    direct: std.http.Client,
+    no_proxy: []const u8,
+
+    /// A client as `environ` says, its proxy settings allocated in `a`, which outlives it.
+    /// Proxy settings it cannot read are said and refused.
+    pub fn init(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map) !Client {
+        var c: Client = .{ .proxied = .{ .allocator = a, .io = io }, .direct = .{ .allocator = a, .io = io }, .no_proxy = proxy.list(environ) };
+        c.proxied.initDefaultProxies(a, environ) catch |err| try say.fail(io, "the proxy settings are not usable: {t}", .{err});
+        return c;
+    }
+
+    pub fn deinit(c: *Client) void {
+        c.proxied.deinit();
+        c.direct.deinit();
+    }
+
+    /// The client a request to `uri` goes through: the direct one where the proxy is to be
+    /// gone around, else the one through it. A URI with no host goes to the proxied one,
+    /// whose request refuses it.
+    pub fn route(c: *Client, uri: std.Uri) *std.http.Client {
+        var buffer: [Io.net.HostName.max_len]u8 = undefined;
+        const host = Io.net.HostName.fromUri(uri, &buffer) catch return &c.proxied;
+        return if (proxy.bypassed(c.no_proxy, host.bytes)) &c.direct else &c.proxied;
+    }
+};
+
+/// How many redirects a request follows: std's own default.
+const redirects_followed = 3;
+
 /// Streams the body `url` answers into `sink` and returns its length. Any
 /// status but 200, and a body longer than `options.limit`, are refused by
-/// name. `error.WriteFailed` is the sink's: its own error says why.
-pub fn get(client: *std.http.Client, url: []const u8, sink: *Io.Writer, options: Get) !u64 {
-    const io = client.io;
+/// name. `error.WriteFailed` is the sink's: its own error says why. A redirect
+/// is followed up to `redirects_followed` times, each hop routed on its own
+/// (`Client.route`).
+pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u64 {
+    const io = client.proxied.io;
     const limit = options.limit;
     const headers = options.headers;
-    const uri = std.Uri.parse(url) catch try say.fail(io, "{s} is not a URL", .{url});
+    var uri = std.Uri.parse(url) catch try say.fail(io, "{s} is not a URL", .{url});
     // Reached, asked and answered as one try, given `deadline`, asked again while the network fails it.
     const Ask = struct {
         client: *std.http.Client,
@@ -126,7 +167,12 @@ pub fn get(client: *std.http.Client, url: []const u8, sink: *Io.Writer, options:
         fn unbounded(ask: *@This()) anyerror!void {
             ask.step = .reach;
             // The body is wanted as the server stores it: a signature or a digest covers those bytes.
-            ask.request = try ask.client.request(.GET, ask.uri, .{ .headers = .{ .accept_encoding = .{ .override = "identity" } }, .extra_headers = ask.headers });
+            ask.request = try ask.client.request(.GET, ask.uri, .{
+                .headers = .{ .accept_encoding = .{ .override = "identity" } },
+                .extra_headers = ask.headers,
+                // Each hop is asked on its own, routed again (`Client.route`).
+                .redirect_behavior = .unhandled,
+            });
             errdefer ask.request.deinit();
             ask.step = .ask;
             try ask.request.sendBodiless();
@@ -134,12 +180,32 @@ pub fn get(client: *std.http.Client, url: []const u8, sink: *Io.Writer, options:
             ask.response = try ask.request.receiveHead(&ask.redirect_buffer);
         }
     };
-    var ask: Ask = .{ .client = client, .uri = uri, .headers = headers, .deadline = options.answer };
-    retried(io, options.retry, &ask) catch |err| switch (ask.step) {
-        .reach => try say.fail(io, "could not reach {s}: {t}", .{ url, err }),
-        .ask => try say.fail(io, "could not ask {s}: {t}", .{ url, err }),
-        .answer => try say.fail(io, "{s} did not answer: {t}", .{ url, err }),
-    };
+    // Where each redirect's location is copied and resolved: the URI it gives points into it.
+    var locations: [redirects_followed][8 * 1024]u8 = undefined;
+    var ask: Ask = undefined;
+    var hops: usize = 0;
+    while (true) : (hops += 1) {
+        ask = .{ .client = client.route(uri), .uri = uri, .headers = headers, .deadline = options.answer };
+        retried(io, options.retry, &ask) catch |err| switch (ask.step) {
+            .reach => try say.fail(io, "could not reach {s}: {t}", .{ url, err }),
+            .ask => try say.fail(io, "could not ask {s}: {t}", .{ url, err }),
+            .answer => try say.fail(io, "{s} did not answer: {t}", .{ url, err }),
+        };
+        if (ask.response.head.status.class() != .redirect) break;
+        const location = ask.response.head.location orelse break;
+        if (hops == redirects_followed) {
+            ask.request.deinit();
+            try say.fail(io, "{s} redirected more than {d} times", .{ url, redirects_followed });
+        }
+        if (location.len > locations[hops].len) {
+            ask.request.deinit();
+            try say.fail(io, "{s} redirected to a location longer than {d} bytes", .{ url, locations[hops].len });
+        }
+        var buffer: []u8 = &locations[hops];
+        @memcpy(buffer[0..location.len], location);
+        ask.request.deinit();
+        uri = uri.resolveInPlace(location.len, &buffer) catch try say.fail(io, "{s} redirected to a location that is not a URL", .{url});
+    }
     defer ask.request.deinit();
     const response = &ask.response;
     const status = response.head.status;
@@ -170,7 +236,7 @@ pub fn get(client: *std.http.Client, url: []const u8, sink: *Io.Writer, options:
 }
 
 /// The body `url` answers, at most `options.limit` bytes, in memory.
-pub fn getAlloc(client: *std.http.Client, a: std.mem.Allocator, url: []const u8, options: Get) ![]u8 {
+pub fn getAlloc(client: *Client, a: std.mem.Allocator, url: []const u8, options: Get) ![]u8 {
     var body: Io.Writer.Allocating = .init(a);
     defer body.deinit();
     _ = get(client, url, &body.writer, options) catch |err| switch (err) {
@@ -208,7 +274,9 @@ test "a request sends the caller's headers beside bay's, and takes the body up t
     };
     var saw = false;
     const thread = try std.Thread.spawn(.{}, Serve.run, .{ &server, &saw });
-    var client: std.http.Client = .{ .allocator = std.testing.allocator, .io = io };
+    var environ: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ.deinit();
+    var client: Client = try .init(std.testing.allocator, io, &environ);
     defer client.deinit();
     const url = try std.testing.allocator.print("http://127.0.0.1:{d}/", .{server.socket.address.getPort()});
     defer std.testing.allocator.free(url);
@@ -217,6 +285,102 @@ test "a request sends the caller's headers beside bay's, and takes the body up t
     thread.join();
     try std.testing.expectEqualStrings("ok", body);
     try std.testing.expect(saw);
+}
+
+test "a request goes straight to the loopback around the environment's proxy, and each redirect's hop is routed again" {
+    // A server on the loopback for the routing test: it takes one connection, reads one request
+    // head (two through a tunnel it is asked to open) and answers as `role` says, keeping the
+    // head's first line. A test that ends before it is reached `poke`s it.
+    const Served = struct {
+        server: Io.net.Server,
+        role: enum { origin, proxy },
+        first: [256]u8 = undefined,
+        first_len: usize = 0,
+        reached: bool = false,
+
+        fn line(s: *const @This()) []const u8 {
+            return s.first[0..s.first_len];
+        }
+
+        fn url(s: *const @This(), a: std.mem.Allocator) ![]const u8 {
+            return a.print("http://127.0.0.1:{d}", .{s.server.socket.address.getPort()});
+        }
+
+        fn head(reader: *Io.Reader, buffer: []u8) ![]const u8 {
+            var len: usize = 0;
+            while (len < 4 or !std.mem.eql(u8, buffer[len - 4 .. len], "\r\n\r\n")) {
+                if (len == buffer.len) return error.StreamTooLong;
+                buffer[len] = try reader.takeByte();
+                len += 1;
+            }
+            return buffer[0..len];
+        }
+
+        fn run(s: *@This()) void {
+            const io = std.testing.io;
+            const stream = s.server.accept(io) catch return;
+            defer stream.close(io);
+            var in: [4096]u8 = undefined;
+            var reader = stream.reader(io, &in);
+            var out: [512]u8 = undefined;
+            var writer = stream.writer(io, &out);
+            var buffer: [4096]u8 = undefined;
+            const asked = head(&reader.interface, &buffer) catch return;
+            const first = asked[0 .. std.mem.findScalar(u8, asked, '\r') orelse asked.len];
+            s.first_len = @min(first.len, s.first.len);
+            @memcpy(s.first[0..s.first_len], first[0..s.first_len]);
+            s.reached = true;
+            const w = &writer.interface;
+            switch (s.role) {
+                .origin => w.writeAll("HTTP/1.1 302 Found\r\nlocation: http://far.test/x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n") catch return,
+                .proxy => if (std.mem.find(u8, first, "far.test") == null) {
+                    w.writeAll("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n") catch return;
+                } else {
+                    if (std.mem.startsWith(u8, first, "CONNECT ")) {
+                        w.writeAll("HTTP/1.1 200 Connection established\r\n\r\n") catch return;
+                        w.flush() catch return;
+                        _ = head(&reader.interface, &buffer) catch return;
+                    }
+                    w.writeAll("HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nfar") catch return;
+                },
+            }
+            w.flush() catch return;
+        }
+
+        // Reaches `s` where the test never did, so that its thread ends.
+        fn poke(s: *@This()) void {
+            if (s.reached) return;
+            const stream = s.server.socket.address.connect(std.testing.io, .{ .mode = .stream }) catch return;
+            stream.close(std.testing.io);
+        }
+    };
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var origin: Served = .{ .server = try loopback.listen(io, .{}), .role = .origin };
+    defer origin.server.deinit(io);
+    var proxy_served: Served = .{ .server = try loopback.listen(io, .{}), .role = .proxy };
+    defer proxy_served.server.deinit(io);
+    const origin_thread = try std.Thread.spawn(.{}, Served.run, .{&origin});
+    const proxy_thread = try std.Thread.spawn(.{}, Served.run, .{&proxy_served});
+    defer {
+        origin.poke();
+        proxy_served.poke();
+        origin_thread.join();
+        proxy_thread.join();
+    }
+    // The proxy for the world, as a gate's dead one is, and no no_proxy: the loopback goes
+    // around it all the same; the far host the origin redirects to goes through it.
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("http_proxy", try proxy_served.url(a));
+    var client: Client = try .init(a, io, &environ);
+    const origin_url = try a.print("{s}/", .{try origin.url(a)});
+    const body = try getAlloc(&client, a, origin_url, .{ .limit = 16, .answer = .literal("5s"), .retry = .{ .tries = 1 } });
+    try std.testing.expectEqualStrings("far", body);
+    try std.testing.expectEqualStrings("GET / HTTP/1.1", origin.line());
+    try std.testing.expect(std.mem.find(u8, proxy_served.line(), "far.test") != null);
 }
 
 test "a fetch the network fails twice is asked again and answers, and one the server refuses is asked once" {
@@ -272,7 +436,8 @@ test "a request whose connection goes silent is unanswered at its deadline, aske
     // A request given up leaves its connection to the arena, as bay's own allocator holds it.
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var client: std.http.Client = .{ .allocator = arena.allocator(), .io = io };
+    var environ: std.process.Environ.Map = .init(arena.allocator());
+    var client: Client = try .init(arena.allocator(), io, &environ);
     const url = try silent.url(arena.allocator());
     const started = Io.Clock.awake.now(io);
     const asked = getAlloc(&client, arena.allocator(), url, .{ .limit = 16, .answer = .literal("200ms"), .retry = .{ .tries = 2, .wait = .literal("1ms") } });

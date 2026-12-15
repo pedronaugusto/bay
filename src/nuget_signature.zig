@@ -63,7 +63,7 @@ const largest_root = 64 * 1024;
 /// author signature it carries and the root `root` names. Fails, saying why, otherwise. When
 /// `pinning`, the root is downloaded from its URL whatever bay keeps, so a pin never names a
 /// URL that does not serve its root.
-pub fn check(c: Context, client: *std.http.Client, package: []const u8, url: []const u8, root: manifest.NugetRoot, pinning: bool) !void {
+pub fn check(c: Context, client: *download.Client, package: []const u8, url: []const u8, root: manifest.NugetRoot, pinning: bool) !void {
     const io = c.io;
     const root_path = try rootFile(c, client, root, pinning);
     const tool = try toolPath(c);
@@ -80,7 +80,7 @@ pub fn check(c: Context, client: *std.http.Client, package: []const u8, url: []c
 
 /// The root certificate, kept by its SHA-256 in bay's data directory: fetched once (and always
 /// when `fresh`), held to its digest every time.
-fn rootFile(c: Context, client: *std.http.Client, root: manifest.NugetRoot, fresh: bool) ![]const u8 {
+fn rootFile(c: Context, client: *download.Client, root: manifest.NugetRoot, fresh: bool) ![]const u8 {
     const io = c.io;
     const a = c.a;
     const kept = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, c.environ), "prebuilt", "roots" });

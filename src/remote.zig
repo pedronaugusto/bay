@@ -24,7 +24,7 @@ pub fn tags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
     if (git.handles(url)) return listed(a, try git.tagListing(io, a, environ, url));
     const repo = repository(url) orelse try say.fail(io, "{s} is not a git+https URL", .{url});
     const refs_url = try a.print("{s}/info/refs?service=git-upload-pack", .{repo});
-    var client: std.http.Client = .{ .allocator = a, .io = io };
+    var client: download.Client = try .init(a, io, environ);
     defer client.deinit();
     const body = try download.getAlloc(&client, a, refs_url, .{ .limit = 64 << 20 });
     return parse(a, body) catch |err| switch (err) {

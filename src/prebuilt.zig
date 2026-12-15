@@ -211,9 +211,8 @@ const Fetched = struct { archive: archive.Authenticated, expected: archive.Expec
 fn fetchArchive(c: Context, https: []const u8, kept: []const u8, expected: ?archive.Expected, word: manifest.Publisher, publisher: manifest.Publisher) !Fetched {
     const io = c.io;
     const a = c.a;
-    var client: std.http.Client = .{ .allocator = a, .io = io };
+    var client: download.Client = try .init(a, io, c.environ);
     defer client.deinit();
-    client.initDefaultProxies(a, c.environ) catch |err| try say.fail(io, "the proxy settings are not usable: {t}", .{err});
     const partial = try std.Io.Dir.path.join(a, &.{ kept, "download.partial" });
     {
         const file = try Io.Dir.cwd().createFile(io, partial, .{});
@@ -336,7 +335,7 @@ fn zigFetch(c: Context, tree: []const u8) ![]const u8 {
 /// The SHA-512 nuget.org's catalog holds for the package at `https`, which must be in the
 /// package base its service index names, as `<id>/<version>/<id>.<version>.nupkg`: nuget.org's
 /// word over TLS, read apart from the package (docs/design.md, Prebuilt pins).
-fn nugetHash(c: Context, client: *std.http.Client, https: []const u8) ![Sha512.digest_length]u8 {
+fn nugetHash(c: Context, client: *download.Client, https: []const u8) ![Sha512.digest_length]u8 {
     const io = c.io;
     const a = c.a;
     const index = nuget_index;

@@ -11,6 +11,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
 const download = @import("download.zig");
+const proxy = @import("proxy.zig");
 const Io = std.Io;
 const say = @import("say.zig");
 const tree = @import("tree.zig");
@@ -49,6 +50,11 @@ pub fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map
     try plain.put("LC_ALL", "C");
     try plain.put("GIT_TERMINAL_PROMPT", "0");
     try plain.put("GCM_INTERACTIVE", "never");
+    // git reads no_proxy as curl does and proxies the loopback it does not name; bay never
+    // proxies the loopback (`proxy.bypassed`), so neither does the git it runs.
+    const no_proxy = try proxy.withLoopback(a, proxy.list(environ));
+    try plain.put("no_proxy", no_proxy);
+    try plain.put("NO_PROXY", no_proxy);
     return plain;
 }
 
@@ -546,6 +552,11 @@ test "a fetch from a remote that answers 401 fails with git's own error, never w
     try environ.put("HOME", root);
     try environ.put("XDG_CONFIG_HOME", root);
     for ([_][]const u8{ "GIT_ASKPASS", "SSH_ASKPASS", "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE" }) |name| _ = environ.swapRemove(name);
+    // Behind a proxy that is not there, and no no_proxy: the git bay runs goes around it to the
+    // loopback all the same, as bay does (`proxy.bypassed`).
+    for ([_][]const u8{ "no_proxy", "NO_PROXY" }) |name| _ = environ.swapRemove(name);
+    try environ.put("http_proxy", "http://127.0.0.1:9");
+    try environ.put("HTTPS_PROXY", "http://127.0.0.1:9");
 
     // A remote that asks every request for a credential.
     const loopback: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
