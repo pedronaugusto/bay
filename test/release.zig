@@ -761,6 +761,7 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
     try std.testing.expect(succeeded(released));
     try std.testing.expect(contains(released.stderr, try a.print("v1.1.0 on GitHub: {s}, with 2 files", .{page})));
     var uploads: usize = 0;
+    var fetched: usize = 0;
     for (fake.seen.items) |seen| {
         if (std.mem.startsWith(u8, seen.target, "/upload")) {
             uploads += 1;
@@ -774,9 +775,16 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
         // The token goes to the API alone, never to the storage GitHub sends a download to.
         if (std.mem.startsWith(u8, seen.target, "/storage/")) try std.testing.expectEqualStrings("", seen.authorization);
         if (std.mem.endsWith(u8, seen.target, "/zip")) try std.testing.expectEqualStrings("Bearer t", seen.authorization);
-        try std.testing.expect(std.mem.find(u8, seen.target, "503") == null and std.mem.find(u8, seen.target, "504") == null);
+        // Only the offered files are fetched: never the expired one (503) nor another artifact
+        // (504). A route is named whole: a query by an artifact's name holds a commit, whose hex
+        // may hold "503" as well.
+        if (std.mem.startsWith(u8, seen.target, "/repos/o/h/actions/artifacts/")) {
+            fetched += 1;
+            try std.testing.expect(std.mem.eql(u8, seen.target, "/repos/o/h/actions/artifacts/501/zip") or std.mem.eql(u8, seen.target, "/repos/o/h/actions/artifacts/502/zip"));
+        }
     }
     try std.testing.expectEqual(2, uploads);
+    try std.testing.expectEqual(2, fetched);
 }
 
 test "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once" {
