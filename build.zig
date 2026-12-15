@@ -184,10 +184,11 @@ pub fn dev(b: *std.Build, tools: type) void {
     const filters: []const []const u8 = if (test_filter) |filter| &.{filter} else &.{};
     tests(b, package, target, optimize, shakedown, filters, ci_tests, release_halves, check);
     // The release tier fuzzes the properties and runs the suite under ThreadSanitizer: a
-    // workspace runs its members on threads of its own.
-    // The fuzz and ThreadSanitizer runs take the whole `test`, which gives test-release's runs
-    // preflight's runner too.
-    tools.preflight.addCi(b, package, .{ .tests = ci_tests, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(600), .reason = "an end-to-end test builds its fixtures' packages with Zig from cold, a build runner each; a train builds every member's release commit before it moves and again as it lands, which a hosted Windows or macOS runner takes past four minutes" } }, .hardened = .{ .fuzz_step = "test", .tsan_step = "test" } });
+    // workspace runs its members on threads of its own. The fuzz runs take `test-unit`, the one
+    // binary that holds the properties: with the whole `test` each end-to-end binary was built for
+    // the fuzzer too, and the hosted job's time went before an input ran (nightly 49523416582). The
+    // ThreadSanitizer run takes `test`, which gives test-release's runs preflight's runner too.
+    tools.preflight.addCi(b, package, .{ .tests = ci_tests, .test_timeout = .{ .bound = .{ .limit = .fromSeconds(600), .reason = "an end-to-end test builds its fixtures' packages with Zig from cold, a build runner each; a train builds every member's release commit before it moves and again as it lands, which a hosted Windows or macOS runner takes past four minutes" } }, .hardened = .{ .fuzz_step = "test-unit", .tsan_step = "test" } });
 }
 
 /// bay's root module from `package`'s sources, built in `b`, with aegis, airlock, ensign, hold
@@ -261,7 +262,9 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     unit_module.addImport("shakedown", shakedown);
     unit_module.addImport("link", link);
     const unit = b.addTest(.{ .root_module = unit_module, .filters = filters });
-    step.dependOn(&b.addRunArtifact(unit).step);
+    const run_unit = b.addRunArtifact(unit);
+    step.dependOn(&run_unit.step);
+    b.step("test-unit", "Run the unit tests alone, the properties the fuzz steps fuzz among them").dependOn(&run_unit.step);
     check.dependOn(&unit.step);
     const exe = b.addExecutable(.{ .name = "bay", .root_module = program(b, package, target, optimize) });
     check.dependOn(&exe.step);
