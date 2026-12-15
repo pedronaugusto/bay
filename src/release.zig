@@ -1398,7 +1398,7 @@ fn among(names: []const []const u8, name: []const u8) bool {
 }
 
 /// The tools of `commit_pins.until` this manifest pins whose release tag their repository does
-/// not advertise yet, each named with its release (`preflight 0.19.0`). A tool the manifest does
+/// not advertise yet, each named with its release (`preflight 0.20.0`). A tool the manifest does
 /// not pin keeps nothing open for it: the allowance is for the pins these tools bring.
 fn unreleasedTools(c: Context, parsed: manifest.Manifest) ![]const []const u8 {
     var open: std.ArrayList([]const u8) = .empty;

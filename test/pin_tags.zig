@@ -111,3 +111,32 @@ test "a train's plan holds a member it pushes with no tag to the tags its pins n
     try std.testing.expect(succeeded(taken));
     try expectSaid(taken, "user 0.1.0: nothing to release; develops with tool 0.1.1, checked here and pushed with no tag");
 }
+
+test "the allowance of development pins at a commit ends by itself, once both tools are tagged at the releases that end it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    _ = try pinnedAtCommit(&w);
+    try w.package("preflight", "0.19.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--dev", try w.f.a.print("{s}#{s}", .{ try w.pinUrl("preflight"), try w.head("preflight") }) })));
+    try landed(&w, "Develop with both tools at a commit");
+    // Each release of a tool, and what the allowance then waits for: releases before the ones
+    // that end it end nothing.
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "shakedown", "v0.7.0", "allowed until preflight 0.20.0 and shakedown 0.8.0 are released" },
+        .{ "shakedown", "v0.8.0", "allowed until preflight 0.20.0 is released" },
+    }) |step| {
+        const tool, const tag, const waits = step;
+        try w.git(tool, &.{ "tag", tag });
+        try w.git(tool, &.{ "push", "--quiet", "origin", tag });
+        const taken = try w.f.bay("user", &.{ "release", "--dry-run" });
+        try std.testing.expect(succeeded(taken));
+        try expectSaid(taken, waits);
+    }
+    try w.git("preflight", &.{ "tag", "v0.20.0" });
+    try w.git("preflight", &.{ "push", "--quiet", "origin", "v0.20.0" });
+    const ended = try w.f.bay("user", &.{ "release", "--dry-run" });
+    try std.testing.expect(refused(ended));
+    for ([_][]const u8{ "shakedown (a Zig package at ", "preflight (a Zig package at ", "pinned at no release" }) |said| try expectSaid(ended, said);
+}

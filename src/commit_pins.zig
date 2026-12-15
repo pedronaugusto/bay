@@ -10,8 +10,8 @@ pub const Tool = struct { name: []const u8, release: std.SemanticVersion };
 
 /// The development tools whose releases end the allowance.
 pub const until = [_]Tool{
-    .{ .name = "preflight", .release = .{ .major = 0, .minor = 19, .patch = 0 } },
-    .{ .name = "shakedown", .release = .{ .major = 0, .minor = 7, .patch = 0 } },
+    .{ .name = "preflight", .release = .{ .major = 0, .minor = 20, .patch = 0 } },
+    .{ .name = "shakedown", .release = .{ .major = 0, .minor = 8, .patch = 0 } },
 };
 
 /// Whether the package `name` at `version` is a tool of `until` below the release that ends
@@ -26,9 +26,9 @@ pub fn pending(name: []const u8, version: []const u8) bool {
 }
 
 test "a tool is pending below the release that ends its allowance, and no other package is" {
-    try std.testing.expect(pending("shakedown", "0.6.0"));
-    try std.testing.expect(!pending("shakedown", "0.7.0"));
-    try std.testing.expect(!pending("preflight", "0.19.0"));
-    try std.testing.expect(pending("preflight", "0.18.6"));
+    try std.testing.expect(pending("shakedown", "0.7.0"));
+    try std.testing.expect(!pending("shakedown", "0.8.0"));
+    try std.testing.expect(!pending("preflight", "0.20.0"));
+    try std.testing.expect(pending("preflight", "0.19.0"));
     try std.testing.expect(!pending("airlock", "0.1.0"));
 }

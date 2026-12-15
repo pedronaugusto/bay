@@ -399,16 +399,16 @@ test "a development tool whose release ends the commit allowance goes after the 
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    // shakedown 0.6.0, before its v0.7.0 that ends the allowance, develops with airlock and
+    // shakedown 0.7.0, before its v0.8.0 that ends the allowance, develops with airlock and
     // preflight, which develop with it; listed last, its edges still win the ring.
     const texts = [_][:0]const u8{
         \\.{ .name = .airlock, .version = "0.7.0", .fingerprint = 0x1, .paths = .{""},
         \\  .dev_dependencies = .{ .shakedown = .{ .path = "../shakedown" } } }
         ,
-        \\.{ .name = .preflight, .version = "0.19.0", .fingerprint = 0x2, .paths = .{""},
+        \\.{ .name = .preflight, .version = "0.20.0", .fingerprint = 0x2, .paths = .{""},
         \\  .dev_dependencies = .{ .shakedown = .{ .path = "../shakedown" } } }
         ,
-        \\.{ .name = .shakedown, .version = "0.6.0", .fingerprint = 0x3, .paths = .{""},
+        \\.{ .name = .shakedown, .version = "0.7.0", .fingerprint = 0x3, .paths = .{""},
         \\  .dev_dependencies = .{ .airlock = .{ .path = "../airlock" }, .preflight = .{ .path = "../preflight" } } }
         ,
     };
