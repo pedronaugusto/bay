@@ -629,12 +629,16 @@ fn buildCommands(c: Context) ![]const []const []const u8 {
     const bay = c.environ.get("BAY").?; // safe: main sets BAY before any command
     try bayIn(c, &.{"fetch"});
     const step: []const []const u8 = if (hasStep(try bayOut(c, &.{ "build", "-l" }), "check"))
-        &.{ bay, "check" }
+        &.{"check"}
     else if (try listedQuietly(c, &.{ "dev", "-l" })) |listing|
-        try c.a.dupe([]const u8, &.{ bay, "dev", if (hasStep(listing, "check")) "check" else "install" })
+        (if (hasStep(listing, "check")) &.{ "dev", "check" } else &.{ "dev", "install" })
     else
-        &.{ bay, "build" };
-    return c.a.dupe([]const []const u8, &.{ &.{ bay, "fetch" }, step });
+        &.{"build"};
+    // Each command is the arena's: a list written here around `bay`, which is known as this
+    // runs, is this function's own and gone when it returns.
+    const commands = try c.a.alloc([]const []const u8, 2);
+    for (commands, [_][]const []const u8{ &.{"fetch"}, step }) |*command, words| command.* = try std.mem.concat(c.a, []const u8, &.{ &.{bay}, words });
+    return commands;
 }
 
 /// `commands`' step run (`buildCommands` ran the fetch): a train's plan with the member's share

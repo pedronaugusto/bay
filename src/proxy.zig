@@ -170,7 +170,8 @@ test "no_proxy is taken from no_proxy, else NO_PROXY, and an empty one is not se
     try environ.put("NO_PROXY", "upper.test");
     try std.testing.expectEqualStrings("upper.test", list(&environ));
     try environ.put("no_proxy", "");
-    try std.testing.expectEqualStrings("upper.test", list(&environ));
+    // Windows' environment has one variable for both names, so it is that one which is empty.
+    try std.testing.expectEqualStrings(if (@import("builtin").target.os.tag == .windows) "" else "upper.test", list(&environ));
     try environ.put("no_proxy", "lower.test");
     try std.testing.expectEqualStrings("lower.test", list(&environ));
 }

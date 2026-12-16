@@ -249,9 +249,10 @@ test "an SSH remote as git names it is recorded by its forge's public URL; a git
 
 /// The `:` of git's scp form, `[user@]host:path`, as git tells it from a path:
 /// no `://`, a host before the `:` with no `/` in it, and not one letter, which
-/// is a Windows drive (`C:\x`).
+/// is a Windows drive (`C:\x`). `file:` is no host: it names a file here, as
+/// `fetch.zig` reads it and Zig writes one on a drive (`file:C:/x.tar`).
 fn scpPath(where: []const u8) ?usize {
-    if (std.mem.find(u8, where, "://") != null) return null;
+    if (std.mem.find(u8, where, "://") != null or std.mem.startsWith(u8, where, "file:")) return null;
     const colon = std.mem.findScalar(u8, where, ':') orelse return null;
     const host = where[0..colon];
     if (std.mem.findAny(u8, host, "/\\") != null) return null;
@@ -269,8 +270,8 @@ test "an SSH remote as git names one is fetched as git+ssh, its path from the ro
     try std.testing.expectEqualStrings("git+ssh://host/srv/r.git", try repositoryUrl(a, "host:/srv/r.git"));
     try std.testing.expectEqualStrings("git+ssh://git@example.org:2222/o/r", try repositoryUrl(a, "ssh://git@example.org:2222/o/r"));
     try std.testing.expectEqualStrings("git+ssh://git@example.org/o/r", try repositoryUrl(a, "git+ssh://git@example.org/o/r"));
-    // A path, a drive's or one with a `:` after a `/`, is no remote.
-    for ([_][]const u8{ "C:\\pkgs\\r", "C:/pkgs/r", "./a:b", "dir/x:y", "git@host:", "name" }) |path| try std.testing.expectEqualStrings(path, try repositoryUrl(a, path));
+    // A path, a drive's or one with a `:` after a `/`, is no remote, nor is a file's URL.
+    for ([_][]const u8{ "C:\\pkgs\\r", "C:/pkgs/r", "file:C:/pkgs/t.tar", "file:t.tar", "./a:b", "dir/x:y", "git@host:", "name" }) |path| try std.testing.expectEqualStrings(path, try repositoryUrl(a, path));
 }
 
 test "a repository's page URL is fetched as its git repository, an archive as a file" {
