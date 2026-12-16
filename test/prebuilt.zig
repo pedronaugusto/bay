@@ -120,7 +120,7 @@ const Published = struct {
 /// A package `dir` whose build is `build` and whose program prints `@import("data").text`.
 fn consumer(f: *Fixture, dir: []const u8, dependencies: []const u8, build: []const u8) !void {
     try f.tmp.dir.createDirPath(f.io, try std.fs.path.join(f.a, &.{ dir, "src" }));
-    try f.write(dir, "build.zig.zon", try f.a.print(".{{ .name = .{s}, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }} }}\n", .{ dir, fixture.fingerprint(dir), dependencies }));
+    try f.write(dir, "build.zig.zon", try f.a.print(".{{ .name = .{s}, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }} }}\n", .{ dir, fixture.fingerprint(dir), dependencies }));
     try f.write(dir, "build.zig", build);
     try f.write(dir, "src/main.zig", "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"{s}\\n\", .{@import(\"data\").text}); }");
 }

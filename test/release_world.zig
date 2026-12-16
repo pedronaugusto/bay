@@ -126,7 +126,7 @@ pub const World = struct {
     pub fn made(w: *World, dir: []const u8, version: []const u8, dependencies: []const u8, history: enum { released, unreleased }) !void {
         const f = &w.f;
         try f.tmp.dir.createDirPath(f.io, dir);
-        try f.write(dir, "build.zig.zon", try f.a.print(".{{\n    .name = .{s},\n    .version = \"{s}\",\n    .fingerprint = 0x{x},\n    .minimum_zig_version = \"0.17.0\",\n    .paths = .{{\"\"}},\n    .dependencies = .{{{s}}},\n}}\n", .{ dir, version, fixture.fingerprint(dir), dependencies }));
+        try f.write(dir, "build.zig.zon", try f.a.print(".{{\n    .name = .{s},\n    .version = \"{s}\",\n    .fingerprint = 0x{x},\n    .minimum_zig_version = \"" ++ fixture.zig_version ++ "\",\n    .paths = .{{\"\"}},\n    .dependencies = .{{{s}}},\n}}\n", .{ dir, version, fixture.fingerprint(dir), dependencies }));
         try f.write(dir, "build.zig", gate_build);
         try f.write(dir, "gate.zig", gate_program);
         try f.write(dir, "check.zig", "comptime {}\n");

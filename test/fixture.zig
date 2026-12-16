@@ -9,6 +9,10 @@ const options = @import("options");
 /// host: `%APPDATA%\bay` on Windows, `$XDG_CONFIG_HOME/bay` elsewhere.
 pub const config_dir = if (@import("builtin").os.tag == .windows) "appdata/bay" else "config/bay";
 
+/// The Zig the tests run, and so the one their packages name: what a gate builds with is
+/// then the tests' Zig that `installZig` links in, never a download of another.
+pub const zig_version = @import("builtin").zig_version_string;
+
 /// The directories of Zig's global cache that hold what it compiled: its build tools, the
 /// `maker` above all, and the like. Its packages (`p`) stay the tests' own, and its scratch
 /// (`tmp`) with them, from which Zig renames into both.
@@ -121,7 +125,7 @@ pub const Fixture = struct {
     /// A package with one module, `name`, whose root is `source`, importing each dependency's module.
     pub fn package(f: *Fixture, dir: []const u8, name: []const u8, version: []const u8, dependencies: []const u8, imports: []const []const u8, source: []const u8) !void {
         try f.tmp.dir.createDirPath(f.io, try std.fs.path.join(f.a, &.{ dir, "src" }));
-        try f.write(dir, "build.zig.zon", try f.a.print(".{{ .name = .{s}, .version = \"{s}\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }} }}\n", .{ name, version, fingerprint(name), dependencies }));
+        try f.write(dir, "build.zig.zon", try f.a.print(".{{ .name = .{s}, .version = \"{s}\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }} }}\n", .{ name, version, fingerprint(name), dependencies }));
         var build: Io.Writer.Allocating = .init(f.a);
         try build.writer.print("const std = @import(\"std\");\npub fn build(b: *std.Build) void {{\n    const target = b.standardTargetOptions(.{{}});\n    const optimize = b.standardOptimizeOption(.{{}});\n    {s} = b.addModule(\"{s}\", .{{ .root_source_file = b.path(\"src/root.zig\"), .target = target, .optimize = optimize }});\n", .{ if (imports.len == 0) "_" else "const m", name });
         for (imports) |import| try build.writer.print("    m.addImport(\"{s}\", b.dependency(\"{s}\", .{{ .target = target, .optimize = optimize }}).module(\"{s}\"));\n", .{ import, import, import });

@@ -171,7 +171,7 @@ test "a development build runs what it builds in the package's directory, wherev
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
     try f.package("work", "w", "0.1.0", "", &.{}, "pub const x = 1;");
-    try f.write("work", "build.zig.zon", try f.a.print(".{{ .name = .w, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .paths = .{{\"\"}}, .dependencies = .{{}}, .dev_dependencies = .{{}} }}\n", .{fingerprint("w")}));
+    try f.write("work", "build.zig.zon", try f.a.print(".{{ .name = .w, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{}}, .dev_dependencies = .{{}} }}\n", .{fingerprint("w")}));
     try f.write("work", "marker.txt", "the package's own file\n");
     try f.write("work/src", "keep.txt", "");
     try f.write("work", "build.zig",
@@ -227,7 +227,7 @@ test "a development build that fetches lazy packages while it configures builds 
         \\
     );
     try f.package("work", "c", "0.2.0", "", &.{}, "pub const version = \"0.2.0 working\";");
-    try f.write("work", "build.zig.zon", try f.a.print(".{{ .name = .c, .version = \"0.2.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .paths = .{{\"\"}}, .dependencies = .{{}}, .dev_dependencies = .{{ {s} }} }}\n", .{ fingerprint("c"), try f.pin("tool", "tool") }));
+    try f.write("work", "build.zig.zon", try f.a.print(".{{ .name = .c, .version = \"0.2.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{}}, .dev_dependencies = .{{ {s} }} }}\n", .{ fingerprint("c"), try f.pin("tool", "tool") }));
     try f.write("work", "build.zig",
         \\const std = @import("std");
         \\pub fn build(b: *std.Build) void {

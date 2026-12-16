@@ -107,7 +107,7 @@ test "a member a build reaches by path is built from that path, with no fork Zig
     try f.package("c", "c", "0.1.0", "", &.{}, "pub const version = \"0.1.0\"; " ++ shared);
     // a is developed with c pinned by hash, so the workspace selects c at a pin...
     try f.package("a", "a", "0.1.0", "", &.{}, "");
-    try f.write("a", "build.zig.zon", try f.a.print(".{{ .name = .a, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .paths = .{{\"\"}}, .dependencies = .{{}}, .dev_dependencies = .{{ {s} }} }}\n", .{ fingerprint("a"), try f.pin("c", "c") }));
+    try f.write("a", "build.zig.zon", try f.a.print(".{{ .name = .a, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{}}, .dev_dependencies = .{{ {s} }} }}\n", .{ fingerprint("a"), try f.pin("c", "c") }));
     // ...while the app takes c by path, from the member's own directory.
     try f.application("app", ".c = .{ .path = \"../c\" },", &.{"c"}, "const std = @import(\"std\"); const c = @import(\"c\"); pub fn main() void { std.debug.print(\"c {s}\\n\", .{c.version}); }");
     try f.write(".", "bay.work", ".{ .members = .{ \"app\", \"a\", \"c\" } }\n");
@@ -158,14 +158,14 @@ test "a workspace's members may each name packages whose lines coexist, and a pa
     try f.package("a", "a", "0.1.0", try f.pin("c", "c1"), &.{"c"}, "pub const seen = @import(\"c\").version;");
     // lib moves to c 0.2.0 and says the old line may stay beside it.
     try f.package("lib", "lib", "0.1.0", "", &.{"c"}, "pub const seen = @import(\"c\").version;");
-    try f.write("lib", "build.zig.zon", try f.a.print(".{{ .name = .lib, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }}, .coexist = .{{ .c }} }}\n", .{ fingerprint("lib"), try f.pin("c", "c3") }));
+    try f.write("lib", "build.zig.zon", try f.a.print(".{{ .name = .lib, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }}, .coexist = .{{ .c }} }}\n", .{ fingerprint("lib"), try f.pin("c", "c3") }));
     try f.application("app", try f.pin("a", "a"), &.{"a"}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"a sees {s}\\n\", .{@import(\"a\").seen}); }");
     try f.write(".", "bay.work", ".{ .members = .{ \"app\", \"lib\" } }\n");
     const built = try f.bay("app", &.{ "build", "run" });
     try std.testing.expect(succeeded(built));
     try std.testing.expect(std.mem.find(u8, built.stderr, "a sees 0.1.0") != null);
     // A package has one line of itself.
-    try f.write("lib", "build.zig.zon", try f.a.print(".{{ .name = .lib, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"0.17.0\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }}, .coexist = .{{ .c, .lib }} }}\n", .{ fingerprint("lib"), try f.pin("c", "c3") }));
+    try f.write("lib", "build.zig.zon", try f.a.print(".{{ .name = .lib, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }}, .coexist = .{{ .c, .lib }} }}\n", .{ fingerprint("lib"), try f.pin("c", "c3") }));
     const refusal = try f.bay("lib", &.{"build"});
     try std.testing.expect(refused(refusal));
     try std.testing.expect(std.mem.find(u8, refusal.stderr, "lib names itself in .coexist") != null);
@@ -309,7 +309,7 @@ test "a package naming a Zig older than bay builds with is refused in a sentence
     defer f.deinit();
     try f.package("old", "old", "0.1.0", "", &.{}, "");
     const manifest = try f.tmp.dir.readFileAlloc(f.io, "old/build.zig.zon", f.a, .limited(1 << 16));
-    try f.write("old", "build.zig.zon", try std.mem.replaceOwned(u8, f.a, manifest, "\"0.17.0\"", "\"0.16.0\""));
+    try f.write("old", "build.zig.zon", try std.mem.replaceOwned(u8, f.a, manifest, "\"" ++ fixture.zig_version ++ "\"", "\"0.16.0\""));
     _ = f.env.swapRemove("ZIG");
     const refusal = try f.bay("old", &.{"build"});
     try std.testing.expect(refused(refusal));
