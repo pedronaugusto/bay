@@ -1,7 +1,7 @@
 .{
     .name = .bay,
     .version = "0.3.1",
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .fingerprint = 0xe12d5522677902bb,
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
@@ -25,11 +25,11 @@
             .hash = "hold-0.2.1-jtBieqAABgDwckWwj0zxycUASQ5fvf_Px5aNR82Pio1Z",
         },
 
-        // Pinned at the commit that fixes its lzma window's copy, which Zig 0.17.1's archive met;
-        // the train moves it onto warp's version commit.
+        // Pinned at a commit that holds the fix of its lzma window's copy, which Zig 0.17.1's
+        // archive met, and preflight's pin of it; the train moves it onto warp's version commit.
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp#82b38668840a7b3ff62655226922c337a03297a4",
-            .hash = "warp-0.5.1-JASxFY50MQAi2V2-4emlGeJwHif0vIKGeWGVHyxfzfmG",
+            .url = "git+https://github.com/pedronaugusto/warp#4fbe707af63ee63fd364ed265f5bc0d716088d87",
+            .hash = "warp-0.5.1-JASxFZF0MQDU4dqo24XmOAcV1aGP5MTCs_BXXv9Sqh2P",
         },
 
         // JSON and ZON read and written bounded: GitHub's answers, the toolchain and NuGet

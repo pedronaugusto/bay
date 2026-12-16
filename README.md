@@ -23,7 +23,7 @@ Requires Zig 0.17.
 
 ## Install
 
-From source, with Zig 0.17.0:
+From source, with Zig 0.17.1:
 
 ```sh
 zig build -Doptimize=ReleaseSafe

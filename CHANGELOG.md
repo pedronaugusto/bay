@@ -10,6 +10,7 @@
 
 ### Changed
 
+- bay builds with Zig 0.17.1, as the packages it develops with do (`.minimum_zig_version`); the packages it serves may still name Zig 0.17.0.
 - Every request bay makes routes as curl does: through the proxy the environment names (`http_proxy`, `https_proxy`, `all_proxy`), except to the loopback, which is never proxied, and to a host `no_proxy` (else `NO_PROXY`) names: a comma list of names, each naming the hosts under it (a leading dot ignored), `*` for all, addresses and CIDR ranges. Each hop of a redirect is routed on its own. std's HTTP client reads no `no_proxy`, so a proxy set for the world took bay's requests to its own loopback servers and to the hosts named around it, and only Zig's download and prebuilt archives followed the environment's proxy at all; the GitHub API, a remote's refs and the audit now do too. The git bay runs is given the loopback in its `no_proxy`, as git proxies it otherwise.
 - `bay add` of an SSH remote as git names it on GitHub, GitLab, Codeberg or Bitbucket (`git@github.com:o/r`, `ssh://git@github.com/o/r`) fetches it over SSH and pins its public URL, `git+https://github.com/o/r`, which every consumer and hosted job fetches without the keys that fetched it; the commit and hash are the same. It pinned `git+ssh://`, which no one without those keys could fetch. A `git+ssh://` URL is still pinned as given.
 
