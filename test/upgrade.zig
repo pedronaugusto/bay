@@ -38,8 +38,6 @@ test "an SSH remote as git names it, scp's host:path or ssh://, is fetched over 
     try tagRelease(&f, "lib", "lib", "0.1.0", "");
     try f.package("plain", "lib", "0.1.0", "", &.{}, "");
     const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
-    // Nothing goes over https: a request that tried would reach no proxy.
-    for ([_][]const u8{ "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" }) |name| try f.env.put(name, "http://127.0.0.1:9");
     // The tests' ssh reaches the repository by its path from the root: `/C:/x` on Windows.
     const path = try std.mem.replaceOwned(u8, f.a, try std.fs.path.join(f.a, &.{ f.root, "lib" }), "\\", "/");
     const rooted = if (path[0] == '/') path else try f.a.print("/{s}", .{path});
@@ -65,8 +63,6 @@ test "a GitHub repository added by its SSH remote as git names it is fetched ove
     const home = try std.fs.path.join(f.a, &.{ f.root, "ssh-home" });
     try std.testing.expect(succeeded(try f.run(".", &.{ "git", "clone", "--quiet", "--bare", try std.fs.path.join(f.a, &.{ f.root, "lib" }), try std.fs.path.join(f.a, &.{ home, "o", "lib" }) })));
     try f.env.put("SSH_HOME", home);
-    // Nothing goes over https: a request that tried would reach no proxy.
-    for ([_][]const u8{ "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" }) |name| try f.env.put(name, "http://127.0.0.1:9");
     // At a commit, in scp's form; at its newest release, by ssh://.
     for ([_][]const u8{ "scp", "ssh" }, [_][]const u8{ try f.a.print("git@github.com:o/lib#{s}", .{commit}), "ssh://git@github.com/o/lib" }, [_][]const u8{ try f.a.print("\"git+https://github.com/o/lib#{s}\"", .{commit}), try f.a.print("\"git+https://github.com/o/lib?ref=v0.1.0#{s}\"", .{commit}) }) |app, where, url| {
         try f.application(app, "", &.{"lib"}, "pub fn main() void {}");

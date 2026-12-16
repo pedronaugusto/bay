@@ -97,6 +97,12 @@ pub const Fixture = struct {
         // bay's configuration (the machines a release is gated on) is the fixture's: none unless a test writes one.
         try env.put("XDG_CONFIG_HOME", try std.fs.path.join(a, &.{ root, "config" }));
         try env.put("APPDATA", try std.fs.path.join(a, &.{ root, "appdata" }));
+        // Nothing a test runs reaches the network: each proxy is one that is not there, which bay
+        // goes around only to the loopback, where the tests serve what they serve. A download
+        // a test did not mean (a Zig its packages name that `installZig` did not link in) is
+        // refused at once and named, never fetched from the world for minutes.
+        for ([_][]const u8{ "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" }) |name| try env.put(name, "http://127.0.0.1:9");
+        for ([_][]const u8{ "NO_PROXY", "no_proxy" }) |name| _ = env.swapRemove(name);
         // An SSH remote is reached through the tests' stand-in for ssh, never the person's keys or agent.
         try env.put("GIT_SSH", try Io.Dir.cwd().realPathFileAlloc(std.testing.io, options.ssh, a));
         try env.put("GIT_SSH_VARIANT", "simple");
