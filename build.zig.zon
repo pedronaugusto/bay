@@ -25,9 +25,11 @@
             .hash = "hold-0.2.1-jtBieqAABgDwckWwj0zxycUASQ5fvf_Px5aNR82Pio1Z",
         },
 
+        // Pinned at the commit that fixes its lzma window's copy, which Zig 0.17.1's archive met;
+        // the train moves it onto warp's version commit.
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#f84a1b687d93fb6f45292427ad5fcbabbaa0784e",
-            .hash = "warp-0.5.1-JASxFcBdMQDX6fs8eydVVddfgsJRcWLjhSFtWy-nb4I1",
+            .url = "git+https://github.com/pedronaugusto/warp#82b38668840a7b3ff62655226922c337a03297a4",
+            .hash = "warp-0.5.1-JASxFY50MQAi2V2-4emlGeJwHif0vIKGeWGVHyxfzfmG",
         },
 
         // JSON and ZON read and written bounded: GitHub's answers, the toolchain and NuGet

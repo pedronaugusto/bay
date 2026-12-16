@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- bay installs Zig 0.17.1: unpacking its `.tar.xz` panicked (`@memcpy arguments alias`), where a match in the archive reaches back the whole window; warp, which reads the archive, is pinned at the commit that fixes it.
 - A train's plan keys a member's release commit on the commands that build it, whole: two of them were lists gone from memory when read, so a bay built with optimization crashed planning a train (`Segmentation fault`, on macOS, Linux and Windows), or could key the copy on whatever stood there.
 - `bay add` and `bay install` take a `file:` URL with no `//` (`file:C:/pkgs/t.tar`, `file:t.tar`) for the file it names, where they read it as an SSH remote on a host named `file` and asked git for its tags.
 - The allowance of development pins at a commit ends when preflight 0.20.0 and shakedown 0.8.0 are tagged, the releases the family's tools go to next, where it waited for a shakedown 0.7.0 that is never tagged and so never ended.
