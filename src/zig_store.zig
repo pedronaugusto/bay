@@ -11,19 +11,21 @@
 const std = @import("std");
 const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
+const Ast = std.zig.Ast;
+const aegis = @import("aegis");
 const airlock = @import("airlock");
 const intake = @import("intake.zig");
-const manifest = @import("manifest.zig");
 
 /// A package as Zig names it: `name-version-<id, size and digest>`, or `N-V-…` for one
 /// with no manifest, and the bytes of the files it holds.
 pub const Named = struct { hash: []const u8, size: u64 };
 
 pub const Error = error{
+    OutOfMemory,
     /// The tree holds something other than a file, a directory or a link.
     IllegalFileType,
-    /// Its `build.zig.zon` is not a manifest Zig reads: a name or a version past Zig's 32
-    /// bytes, a version that is not one, or no manifest at all.
+    /// Its `build.zig.zon` is not a manifest Zig reads: a name, a version or a fingerprint it
+    /// refuses or misses, `paths` that are no list of strings, or no manifest at all.
     InvalidManifest,
 };
 
@@ -149,21 +151,95 @@ const Identity = struct {
     const nameless: Identity = .{ .name = "N", .version = "V", .id = 0xffff, .paths = &.{} };
 };
 
+/// The longest manifest Zig reads, and the longest name and version in one (`Manifest.zig`).
+const manifest_limit: aegis.units.Bytes(u64) = .fromRaw(10 << 20);
+const name_limit = 32;
+const version_limit = 32;
+
 fn identityOf(io: Io, a: std.mem.Allocator, dir: Io.Dir) !Identity {
-    const read = intake.readFile(io, dir, "build.zig.zon", a, .fromRaw(1 << 20)) catch |err| switch (err) {
+    const read = intake.readFile(io, dir, "build.zig.zon", a, manifest_limit) catch |err| switch (err) {
         error.FileNotFound => return .nameless,
         else => |e| return e,
     };
-    const parsed = manifest.parse(a, try a.dupeSentinel(u8, read.readForParse(), 0)) catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        error.InvalidManifest => return error.InvalidManifest,
+    return identityIn(a, try a.dupeSentinel(u8, read.readForParse(), 0));
+}
+
+/// The identity a manifest's text gives its package, by the rules of Zig's own reader
+/// (lib/compiler/Maker/Package/Manifest.zig): the fields that name a package are held to
+/// them, and a field Zig ignores is ignored. `manifest.parse` reads what bay needs of a
+/// manifest and holds it to bay's rules, so it is no judge of what Zig hashes. The
+/// dependencies, which no hash depends on, are left to the build that fetches them.
+fn identityIn(a: std.mem.Allocator, source: [:0]const u8) Error!Identity {
+    const ast = try Ast.parse(a, source, .{ .mode = .zon });
+    if (ast.errors.len != 0) return error.InvalidManifest;
+    var buffer: [2]Ast.Node.Index = undefined;
+    const fields = ast.fullStructInit(&buffer, ast.nodeData(.root).node) orelse return error.InvalidManifest;
+    var package_name: ?[]const u8 = null;
+    var version: ?[]const u8 = null;
+    var fingerprint: ?u64 = null;
+    // A fetched package that says nothing of its paths holds every file.
+    var paths: std.ArrayList([]const u8) = .empty;
+    for (fields.ast.fields) |field| {
+        const written = ast.tokenSlice(ast.firstToken(field) - 2);
+        const key = if (written[0] == '@') try literal(a, written[1..]) else written;
+        if (std.mem.eql(u8, key, "name")) {
+            package_name = ast.tokenSlice(ast.nodeMainToken(field));
+            // A bare identifier: `.@"name"` is none.
+            if (ast.nodeTag(field) != .enum_literal or package_name.?[0] == '@') return error.InvalidManifest; // safe: set above
+        } else if (std.mem.eql(u8, key, "version")) {
+            version = try semantic(a, try string(a, &ast, field));
+        } else if (std.mem.eql(u8, key, "minimum_zig_version")) {
+            _ = try semantic(a, try string(a, &ast, field));
+        } else if (std.mem.eql(u8, key, "fingerprint")) {
+            if (ast.nodeTag(field) != .number_literal) return error.InvalidManifest;
+            fingerprint = switch (std.zig.parseNumberLiteral(ast.tokenSlice(ast.nodeMainToken(field)))) {
+                .int => |int| int,
+                .big_int, .float, .failure => return error.InvalidManifest,
+            };
+        } else if (std.mem.eql(u8, key, "paths")) {
+            var elements: [2]Ast.Node.Index = undefined;
+            // `.{}` is no list to Zig, which refuses it.
+            const list = ast.fullArrayInit(&elements, field) orelse return error.InvalidManifest;
+            for (list.ast.elements) |element| try paths.append(a, try included(a, try string(a, &ast, element)));
+        }
+    }
+    const identity: Identity = .{
+        .name = package_name orelse return error.InvalidManifest,
+        .version = version orelse return error.InvalidManifest,
+        // The fingerprint's id is its low half, as Zig's `Fingerprint` packs it.
+        .id = @truncate(fingerprint orelse return error.InvalidManifest),
+        .paths = paths.items,
     };
-    // Zig writes the version as it reads it: `{f}` of the semantic version it parses.
-    const version = std.SemanticVersion.parse(parsed.version) catch return error.InvalidManifest;
-    const written = try a.print("{f}", .{version});
-    if (parsed.name.len > 32 or written.len > 32) return error.InvalidManifest;
-    // The fingerprint's id is its low half, as Zig's `Fingerprint` packs it.
-    return .{ .name = parsed.name, .version = written, .id = @truncate(parsed.fingerprint), .paths = parsed.paths };
+    if (identity.name.len > name_limit) return error.InvalidManifest;
+    // Its high half is the name's checksum, and two ids name no package.
+    if (identity.id == 0 or identity.id == std.math.maxInt(u32)) return error.InvalidManifest;
+    if (std.hash.Crc32.hash(identity.name) != fingerprint.? >> 32) return error.InvalidManifest; // safe: refused above when absent
+    return identity;
+}
+
+/// The string literal at `node`; a multiline one is none to Zig.
+fn string(a: std.mem.Allocator, ast: *const Ast, node: Ast.Node.Index) Error![]const u8 {
+    if (ast.nodeTag(node) != .string_literal) return error.InvalidManifest;
+    return literal(a, ast.tokenSlice(ast.nodeMainToken(node)));
+}
+
+fn literal(a: std.mem.Allocator, quoted: []const u8) Error![]const u8 {
+    return std.zig.string_literal.parseAlloc(a, quoted) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        error.InvalidLiteral => return error.InvalidManifest,
+    };
+}
+
+/// A version as Zig writes it into a hash: `{f}` of the semantic version it reads.
+fn semantic(a: std.mem.Allocator, text: []const u8) Error![]const u8 {
+    if (text.len > version_limit) return error.InvalidManifest;
+    return a.print("{f}", .{std.SemanticVersion.parse(text) catch return error.InvalidManifest});
+}
+
+/// One of a manifest's `paths` as Zig compares it with a file's: resolved as this system
+/// resolves a path, so `src/`, `./src` and `src/../src` are each `src`, then `normalized`.
+fn included(a: std.mem.Allocator, path: []const u8) Error![]const u8 {
+    return normalized(a, try std.Io.Dir.path.resolveAlloc(a, &.{path}));
 }
 
 /// Zig's `Package.Hash.init`: the name, the version, then the id, the size (at most a u32's)
@@ -178,7 +254,7 @@ fn name(a: std.mem.Allocator, digest: [Sha256.digest_length]u8, identity: Identi
     return a.print("{s}-{s}-{s}", .{ identity.name, identity.version, &encoded });
 }
 
-/// Whether `paths`, a manifest's, holds the file at `path`: every file where empty or naming
+/// Whether `paths`, a manifest's (`included`), holds the file at `path`: every file where empty or naming
 /// the root, else one a path names or one under a directory a path names.
 fn includes(paths: []const []const u8, path: []const u8) bool {
     if (paths.len == 0) return true;
@@ -218,7 +294,7 @@ fn leaveOut(io: Io, a: std.mem.Allocator, dir: Io.Dir, left_out: []const []const
 }
 
 /// A path as Zig hashes it: `/` between its parts on every system.
-fn normalized(a: std.mem.Allocator, path: []const u8) ![]const u8 {
+fn normalized(a: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]const u8 {
     const copy = try a.dupe(u8, path);
     if (std.Io.Dir.path.sep != '/') std.mem.replaceScalar(u8, copy, std.Io.Dir.path.sep, '/');
     return copy;
@@ -336,4 +412,36 @@ test "a placed entry holds the tree under its hash, which hashes to its name aga
     const back = try std.Io.Dir.path.join(a, &.{ base, "back" });
     try std.testing.expectEqualStrings(named.hash, (try onlyDirectory(std.testing.io, a, back)).?);
     try std.testing.expect(try holds(std.testing.io, a, try std.Io.Dir.path.join(a, &.{ back, named.hash }), named.hash));
+}
+
+test "a manifest names its package and its paths by Zig's rules, and one Zig refuses names none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const start = ".{ .name = .demo, .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3\"";
+    const read = try identityIn(a, start ++ ", .paths = .{ \"src/\", \"./b//c\", \"d/../e\" } }");
+    try std.testing.expectEqualStrings("demo", read.name);
+    try std.testing.expectEqualStrings("1.2.3", read.version);
+    try std.testing.expectEqual(0x55dcd3e9, read.id);
+    for ([_][]const u8{ "src", "b/c", "e" }, read.paths) |expected, path| try std.testing.expectEqualStrings(expected, path);
+    // A dependency that says nothing of its paths holds every file (Zig's `allow_missing_paths_field`).
+    try std.testing.expect(includes((try identityIn(a, start ++ " }")).paths, "any/file"));
+    for ([_][:0]const u8{
+        "",
+        "\"demo\"",
+        start ++ ", .paths = .{} }",
+        start ++ ", .paths = \"src\" }",
+        start ++ ", .paths = .{.src} }",
+        start ++ ", .minimum_zig_version = \"new\" }",
+        ".{ .name = .demo, .version = \"1.2.3\" }",
+        ".{ .name = .demo, .fingerprint = 0xd642dfa055dcd3e9 }",
+        ".{ .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3\" }",
+        ".{ .name = \"demo\", .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3\" }",
+        ".{ .name = .@\"demo\", .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3\" }",
+        ".{ .name = .other, .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3\" }",
+        ".{ .name = .demo, .fingerprint = 0xd642dfa000000000, .version = \"1.2.3\" }",
+        ".{ .name = .demo, .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2\" }",
+        ".{ .name = .demo, .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3-a-prerelease-of-thirty-odd-bytes\" }",
+        ".{ .name = .a_name_that_runs_past_thirty_two_bytes, .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3\" }",
+    }) |refused| try std.testing.expectError(error.InvalidManifest, identityIn(a, refused));
 }

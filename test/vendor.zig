@@ -1,11 +1,13 @@
 //! bay end to end over where packages come from: a vendored project built with no cache
 //! and no network, every host's packages vendored, an archive under one top directory, lazy
 //! pins with no manifest never fetched to resolve, an upstream with no manifest known by its
-//! tags, and overrides by directory and by revision. Each test works in a directory of its
+//! tags, overrides by directory and by revision, and packages named as the real Zig names them.
+//! Each test works in a directory of its
 //! own, as resolution.zig's do.
 const std = @import("std");
 const Io = std.Io;
 const options = @import("options");
+const zig_store = @import("zig_store");
 const fixture = @import("fixture.zig");
 const Fixture = fixture.Fixture;
 const succeeded = fixture.succeeded;
@@ -62,7 +64,7 @@ test "a package archived under one top directory, with a package nested by path,
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
-    const hash = try underOneTop(&f);
+    const hash = try underOneTop(&f, "\"\"");
     const pin = try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" })), hash });
     try f.application("app", pin, &.{"t"}, t_main);
     const built = try f.bay("app", &.{ "build", "run" });
@@ -75,9 +77,11 @@ test "a package archived under one top directory, with a package nested by path,
 /// the hash Zig gives the package: its files', the directory's as the archive's. Taken in the
 /// tests' cache, whose build runner is built already (a cache of its own builds it again, past
 /// the watchdog on a hosted runner); the package is then taken out of the cache.
-fn underOneTop(f: *Fixture) ![]const u8 {
+/// `paths` is the package's manifest's, as it writes them.
+fn underOneTop(f: *Fixture, paths: []const u8) ![]const u8 {
     try f.package("t-1.0/sub", "sub", "0.1.0", "", &.{}, "pub const n = 1;");
     try f.package("t-1.0", "t", "1.0.0", ".sub = .{ .path = \"sub\" },", &.{"sub"}, "pub const version = \"1.0.0\"; pub const n = @import(\"sub\").n;");
+    try f.write("t-1.0", "build.zig.zon", try f.a.print(".{{ .name = .t, .version = \"1.0.0\", .fingerprint = 0x{x}, .paths = .{{ {s} }}, .dependencies = .{{ .sub = .{{ .path = \"sub\" }} }} }}\n", .{ fixture.fingerprint("t"), paths }));
     var archive_file = try f.tmp.dir.createFile(f.io, "t.tar", .{});
     var buffer: [4096]u8 = undefined;
     var file_writer = archive_file.writer(f.io, &buffer);
@@ -107,7 +111,7 @@ test "bay add of an archive under one top directory keeps it in Zig's store as Z
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
-    const hash = try underOneTop(&f);
+    const hash = try underOneTop(&f, "\"\"");
     const url = try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" }));
     try f.application("app", "", &.{}, "pub fn main() void {}");
     const added = try f.bay("app", &.{ "add", url });
@@ -128,7 +132,7 @@ test "an entry in Zig's store whose content is not its name is named where bay r
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
-    const hash = try underOneTop(&f);
+    const hash = try underOneTop(&f, "\"\"");
     // The entry `zig fetch` of t.tar keeps: the files under `<hash>/t-1.0/`, one directory
     // deeper than the hash's.
     const entry = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", try f.a.print("{s}.tar.gz", .{hash}) });
@@ -305,4 +309,90 @@ test "an override with a revision builds it, below what the graph pins, because 
     const older = try f.bay("app", &.{ "build", "run" });
     try std.testing.expect(succeeded(older));
     try std.testing.expect(std.mem.find(u8, older.stderr, "a sees 0.1.0, b sees 0.1.0") != null);
+}
+
+/// A manifest's fields after its name and fingerprint, each named by what it tries. Zig 0.17.1
+/// hashes each of these packages, whose tree is `hashed_tree`.
+const hashed_manifests = [_][2][]const u8{
+    .{ "plain names", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"src\" }" },
+    .{ "a directory with a trailing slash, as ghostty's zig_js has it", ".version = \"0.0.0\", .minimum_zig_version = \"0.15.1\", .paths = .{ \"src/\", \"build.zig.zon\", \"notes.md\" }, .dependencies = .{}" },
+    .{ "a file with a trailing slash", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"notes.md/\" }" },
+    .{ "a leading ./", ".version = \"1.2.3\", .paths = .{ \"./build.zig.zon\", \"./src/deep\" }" },
+    .{ "doubled and repeated slashes", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"src//deep///\" }" },
+    .{ "a . part", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"src/./deep/.\" }" },
+    .{ "a .. part", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"src/../docs\" }" },
+    .{ "a path out of the package", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"../src\" }" },
+    .{ "an absolute path", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"/src\" }" },
+    .{ "a name a directory only begins with", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"sr\", \"src/de\" }" },
+    .{ "the root as nothing", ".version = \"1.2.3\", .paths = .{\"\"}" },
+    .{ "the root as .", ".version = \"1.2.3\", .paths = .{\".\"}" },
+    .{ "the root as ./", ".version = \"1.2.3\", .paths = .{\"./\"}" },
+    .{ "the root through ..", ".version = \"1.2.3\", .paths = .{\"src/..\"}" },
+    .{ "one path twice", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"src\", \"src/\" }" },
+    .{ "an escape in a path", ".version = \"1.2.3\", .paths = .{ \"build.zig.zon\", \"s\\x72c/\" }" },
+    .{ "a quoted field name", ".version = \"1.2.3\", .@\"paths\" = .{ \"build.zig.zon\", \"src/\" }" },
+    .{ "a manifest its paths leave out", ".version = \"1.2.3\", .paths = .{\"src/\"}" },
+    .{ "a version with a prerelease and a build", ".version = \"1.2.3-dev.4+ab\", .paths = .{\"\"}" },
+    .{ "fields Zig does not know", ".version = \"1.2.3\", .paths = .{\"\"}, .zig_version = 17, .retracted = 'r', .dev_dependencies = 3" },
+    .{ "a dependency of a field Zig does not know, one lazy and one with no hash", ".version = \"1.2.3\", .paths = .{\"\"}, .dependencies = .{ .x = .{ .path = \"x\", .tag = 1.5, .lazy = true }, .y = .{ .url = \"https://example.org/y.tar.gz\" } }" },
+};
+
+const hashed_tree = [_][]const u8{ "notes.md", "src/root.zig", "src/deep/leaf.zig", "docs/guide.md" };
+
+test "a package is named as the real Zig names it, whatever form its manifest writes its paths in" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    for (hashed_manifests, 0..) |case, index| {
+        const dir = try f.a.print("hashed-{d}", .{index});
+        for (hashed_tree) |path| {
+            try f.tmp.dir.createDirPath(f.io, try std.fs.path.join(f.a, &.{ dir, std.fs.path.dirnamePosix(path) orelse "" }));
+            try f.write(dir, path, path);
+        }
+        try f.write(dir, "build.zig.zon", try f.a.print(".{{ .name = .demo, .fingerprint = 0x{x}, {s} }}\n", .{ fixture.fingerprint("demo"), case[1] }));
+        const root = try std.fs.path.join(f.a, &.{ f.root, dir });
+        const fetched = try f.run(".", &.{ options.zig, "fetch", root });
+        errdefer std.debug.print("{s}\n{s}", .{ case[0], fetched.stderr });
+        try std.testing.expect(succeeded(fetched));
+        const named = try zig_store.hashTree(f.io, f.a, root);
+        try std.testing.expectEqualStrings(std.mem.trim(u8, fetched.stdout, "\r\n"), named.hash);
+        // What is left of the tree is what Zig hashed: named again, its name is the same, but
+        // where its manifest is itself left out.
+        if (!std.mem.eql(u8, case[0], "a manifest its paths leave out")) try std.testing.expect(try zig_store.holds(f.io, f.a, root, named.hash));
+    }
+}
+
+test "bay add keeps every file a package's paths name with a trailing slash, under the hash Zig gives it, and a build takes it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const hash = try underOneTop(&f, "\"src/\", \"sub/\", \"./build.zig\", \"build.zig.zon\"");
+    const url = try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" }));
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    const added = try f.bay("app", &.{ "add", url });
+    errdefer std.debug.print("{s}", .{added.stderr});
+    try std.testing.expect(succeeded(added));
+    try std.testing.expect(std.mem.find(u8, try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 16)), hash) != null);
+    // The entry holds each file the archive held, read as Zig reads it, and is its name.
+    {
+        var entry = try Io.Dir.cwd().openFile(f.io, try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", try f.a.print("{s}.tar.gz", .{hash}) }), .{});
+        defer entry.close(f.io);
+        var buffer: [4096]u8 = undefined;
+        var reader = entry.reader(f.io, &buffer);
+        var gunzip: std.compress.flate.Decompress = .init(&reader.interface, .gzip, try f.a.alloc(u8, std.compress.flate.max_window_len));
+        var out = try f.tmp.dir.createDirPathOpen(f.io, "entry", .{});
+        defer out.close(f.io);
+        try std.tar.extract(f.io, out, &gunzip.reader, .{});
+        for (t_files) |name| try out.access(f.io, try std.fs.path.join(f.a, &.{ hash, name }), .{});
+        try std.testing.expect(try zig_store.holds(f.io, f.a, try std.fs.path.join(f.a, &.{ f.root, "entry", hash }), hash));
+    }
+    // The archive gone, bay and Zig's build read that entry.
+    try f.tmp.dir.deleteFile(f.io, "t.tar");
+    try f.application("app", try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ url, hash }), &.{"t"}, t_main);
+    const built = try f.bay("app", &.{ "build", "run" });
+    errdefer std.debug.print("{s}", .{built.stderr});
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "t 1.0.0") != null);
 }

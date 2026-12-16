@@ -300,12 +300,19 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
         runs.append(b.allocator, .{ .root = "test/release.zig", .into = step, .filters = &.{"a release cuts the section, gates that commit, and pushes the branch and its tag at once"} }) catch @panic("OOM");
     }
     for (runs.items) |run| {
-        const compiled = b.addTest(.{ .root_module = b.createModule(.{
-            .root_source_file = package.path(run.root),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{ .{ .name = "options", .module = options.createModule() }, .{ .name = "link", .module = link } },
-        }), .filters = run.filters });
+        const compiled = b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = package.path(run.root),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "options", .module = options.createModule() },
+                    .{ .name = "link", .module = link },
+                    .{ .name = "zig_store", .module = package.modules.get("zig_store").? }, // safe: `build` adds it
+                },
+            }),
+            .filters = run.filters,
+        });
         check.dependOn(&compiled.step);
         // End to end, bay runs the Zig that builds it, which runs on this host alone: a
         // build for another machine (the riscv64 kernel's leg) runs the unit tests there.
