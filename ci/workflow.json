@@ -1,4 +1,5 @@
 {
+  "release_legs": "pairs",
   "hardened": true,
   "shards": {
     "macos": 1,
