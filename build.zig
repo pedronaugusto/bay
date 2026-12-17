@@ -43,8 +43,9 @@ fn dist(b: *std.Build) void {
     }
 }
 
-/// The nightly tier's heavy leg in two fixed halves, which it runs as two jobs on each system
-/// (ci/workflow.json): bay release end to end, whose train tests build every member's tree at
+/// The nightly tier's heavy leg in two fixed halves, which it runs as two jobs on macOS and on
+/// Windows, where the whole leg is past a job's 20 minutes (ci/workflow.json); Linux runs it whole,
+/// in about 6 (each half 3 in nightly 49868920606), so the nightly tier fits its jobs: bay release end to end, whose train tests build every member's tree at
 /// each pin they move, and the workspaces, installs and prebuilts, which the hosted test jobs left no room
 /// for (bay main's push run 46189216143, macOS Debug's watchdog at 7m28s). The halves were
 /// balanced once from each test's time on a Mac (2026-11-28, every binary side by side on four
