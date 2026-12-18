@@ -36,6 +36,7 @@ pub fn forPackage(io: Io, a: std.mem.Allocator, environ: *const std.process.Envi
     const text = (try intake.readFile(io, Io.Dir.cwd(), manifest_path, a, .fromRaw(1 << 20))).readForParse();
     const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
         error.InvalidManifest => try say.fail(io, "{s} is not a manifest bay can read", .{manifest_path}),
+        error.AbsolutePath => try say.fail(io, "{s}: " ++ manifest.absolute_path, .{manifest_path}),
         error.OutOfMemory => |e| return e,
     };
     const version = parsed.zig_version orelse parsed.minimum_zig_version orelse return unpinned(io, a, environ);

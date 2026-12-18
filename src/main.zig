@@ -303,6 +303,11 @@ pub fn main(init: std.process.Init) !void {
     // A reported failure has said what went wrong; it ends the run without a trace.
     const code = dispatch(io, a, init.environ_map, cli) catch |err| switch (err) {
         error.Reported => 1,
+        // A manifest read where no caller names it: the package's own, most often.
+        error.AbsolutePath => absolute: {
+            try say.note(io, "build.zig.zon: " ++ manifest.absolute_path, .{});
+            break :absolute 1;
+        },
         else => return err,
     };
     std.process.exit(code);

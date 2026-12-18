@@ -88,7 +88,7 @@ fn nested(input: Input, own: manifest.Manifest) ![]const Nested {
         const text = try a.dupeSentinel(u8, (try intake.readFile(input.io, dir, path, a, .fromRaw(1 << 20))).readForParse(), 0);
         // A manifest bay cannot read is a fixture's business, as preflight's lint names it.
         const theirs = manifest.parse(a, text) catch |err| switch (err) {
-            error.InvalidManifest => continue,
+            error.InvalidManifest, error.AbsolutePath => continue,
             error.OutOfMemory => |e| return e,
         };
         var out = text;

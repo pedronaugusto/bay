@@ -362,6 +362,7 @@ fn releasable(c: Context) !struct { Upstream, bool } {
         const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
+            error.AbsolutePath => try say.fail(c.io, "build.zig.zon: " ++ manifest.absolute_path, .{}),
         };
         const version = changelog.parseVersion(parsed.version) orelse try say.fail(c.io, "build.zig.zon's .version \"{s}\" is not major.minor.patch", .{parsed.version});
         const line = try maintenanceBranch(c.a, version);
@@ -425,6 +426,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
     const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
+        error.AbsolutePath => try say.fail(c.io, "build.zig.zon: " ++ manifest.absolute_path, .{}),
     };
     const current = changelog.parseVersion(parsed.version) orelse try say.fail(c.io, "build.zig.zon's .version \"{s}\" is not major.minor.patch", .{parsed.version});
     const log = try read(c, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md: a release is written from its `## [Unreleased]` section", .{});
@@ -2219,6 +2221,7 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
     const parsed = manifest.parse(c.a, before_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
+        error.AbsolutePath => try say.fail(c.io, "build.zig.zon: " ++ manifest.absolute_path, .{}),
     };
     const dependency = found: for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev }) |list| {
         for (list) |one| if (std.mem.eql(u8, one.name, name)) break :found one;

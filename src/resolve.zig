@@ -232,6 +232,7 @@ fn coexisting(input: Input) ![]const []const u8 {
         const text = (try intake.readFile(input.io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))).readForParse();
         const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
             error.InvalidManifest => try say.fail(input.io, "{s} is not a manifest bay can read", .{path}),
+            error.AbsolutePath => try say.fail(input.io, "{s}: " ++ manifest.absolute_path, .{path}),
             error.OutOfMemory => |e| return e,
         };
         if (contains(parsed.coexist, parsed.name)) try say.fail(input.io, "{s} names itself in .coexist; a package builds one line of itself", .{parsed.name});

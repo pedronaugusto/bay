@@ -61,8 +61,9 @@ fn entry(w: *std.Io.Writer, dependency: manifest.Dependency) !void {
     const lazy = if (dependency.lazy) ", .lazy = true" else "";
     switch (dependency.source) {
         .remote => |remote| try w.print("        .{f} = .{{ .url = \"{f}\", .hash = \"{f}\"{s} }},\n", .{ std.zig.fmtId(dependency.name), std.zig.fmtString(remote.url), std.zig.fmtString(remote.hash), lazy }),
-        // A relative path is relative to the package; the root sits two directories below it.
-        .path => |path| try w.print("        .{f} = .{{ .path = \"{s}{f}\"{s} }},\n", .{ std.zig.fmtId(dependency.name), if (std.Io.Dir.path.isAbsolute(path)) "" else "../../", manifest.portable(path), lazy }),
+        // A path is relative to the package (`manifest.parse` refuses an absolute one, as Zig
+        // does); the root sits two directories below it.
+        .path => |path| try w.print("        .{f} = .{{ .path = \"../../{f}\"{s} }},\n", .{ std.zig.fmtId(dependency.name), manifest.portable(path), lazy }),
     }
 }
 

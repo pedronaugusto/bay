@@ -2,6 +2,7 @@
 //! `.dev_dependencies` sits beside `.dependencies` with the same entries; Zig
 //! ignores the field, so a package that depends on this one never sees it.
 const std = @import("std");
+const builtin = @import("builtin");
 const Ast = std.zig.Ast;
 const Zoir = std.zig.Zoir;
 
@@ -97,7 +98,10 @@ pub const Manifest = struct {
     retracted: []const []const u8 = &.{},
 };
 
-pub const ParseError = error{ InvalidManifest, OutOfMemory };
+pub const ParseError = error{ InvalidManifest, AbsolutePath, OutOfMemory };
+
+/// Why a manifest with `error.AbsolutePath` is refused, after the path to it.
+pub const absolute_path = "a dependency's .path is absolute; Zig takes only a path relative to the package";
 
 /// Reads the fields bay needs. Strings are owned by `arena`.
 pub fn parse(arena: std.mem.Allocator, source: [:0]const u8) ParseError!Manifest {
@@ -257,6 +261,9 @@ fn dependencies(arena: std.mem.Allocator, zoir: *const Zoir, node: Zoir.Node) Pa
                 else => return error.InvalidManifest,
             }
         }
+        // Zig refuses an absolute path ("expected path relative to build root"), and bay
+        // writes each path again below the root it builds, so it refuses one here, where read.
+        if (path) |p| if (std.Io.Dir.path.isAbsolute(p)) return error.AbsolutePath;
         const source: Source = if (path) |p| .{ .path = p } else .{ .remote = .{ .url = url orelse return error.InvalidManifest, .hash = hash orelse return error.InvalidManifest } };
         // A `bay+` URL is a prebuilt and has every one of its fields; no other pin has any.
         const prebuilt: ?Prebuilt = if (source == .remote and std.mem.startsWith(u8, source.remote.url, prebuilt_prefix)) .{
@@ -626,6 +633,19 @@ test "a dependency missing its hash is refused" {
     try std.testing.expectError(error.InvalidManifest, parse(arena.allocator(), ".{ .name = .demo, .dev_dependencies = .{ .tool = .{ .url = \"x\" } } }"));
 }
 
+test "a path dependency is relative to the package, as Zig takes it: an absolute one is refused in every list" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const absolute = if (builtin.target.os.tag == .windows) "C:\\\\work\\\\tool" else "/work/tool";
+    inline for (.{ "dependencies", "dev_dependencies", "overrides" }) |list| {
+        try std.testing.expectError(error.AbsolutePath, parse(a, ".{ .name = .demo, ." ++ list ++ " = .{ .tool = .{ .path = \"" ++ absolute ++ "\" } } }"));
+        const relative = try parse(a, ".{ .name = .demo, ." ++ list ++ " = .{ .tool = .{ .path = \"../tool\" } } }");
+        const read = if (comptime std.mem.eql(u8, list, "dependencies")) relative.normal else if (comptime std.mem.eql(u8, list, "dev_dependencies")) relative.dev else relative.overrides;
+        try std.testing.expectEqualStrings("../tool", read[0].source.path);
+    }
+}
+
 test "a prebuilt pin's fields are read, and put writes them back as they were" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -806,7 +826,7 @@ fn parseAny(bytes: []const u8) anyerror!void {
     const a = arena.allocator();
     const source = try a.dupeSentinel(u8, bytes, 0);
     _ = parse(a, source) catch |err| switch (err) {
-        error.InvalidManifest => return,
+        error.InvalidManifest, error.AbsolutePath => return,
         error.OutOfMemory => return err,
     };
     const added: Dependency = .{ .name = "fuzzed", .source = .{ .path = "../fuzzed" } };
