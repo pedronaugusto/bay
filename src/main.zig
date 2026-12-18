@@ -918,7 +918,7 @@ fn sourcesDigest(env: Env) ![std.crypto.hash.sha2.Sha256.digest_length]u8 {
         },
         else => {},
     };
-    std.mem.sort(File, files.items, {}, struct {
+    std.mem.sortUnstable(File, files.items, {}, struct {
         fn before(_: void, x: File, y: File) bool {
             return std.mem.order(u8, x.path, y.path) == .lt;
         }

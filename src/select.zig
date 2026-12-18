@@ -654,7 +654,7 @@ test "commits that diverge are refused, each named, and none picked" {
     try std.testing.expectEqualStrings("c", diverged.name);
     try std.testing.expectEqual(2, diverged.heads.len);
     var names: [2][]const u8 = .{ diverged.heads[0].place.key(), diverged.heads[1].place.key() };
-    std.mem.sort([]const u8, &names, {}, struct {
+    std.mem.sortUnstable([]const u8, &names, {}, struct {
         fn less(_: void, l: []const u8, r: []const u8) bool {
             return std.mem.order(u8, l, r) == .lt;
         }
@@ -768,7 +768,7 @@ test "a batch's unmade version commit diverges from a dev tool's pin on a commit
     try std.testing.expectEqualStrings("glint", diverged.name);
     try std.testing.expectEqual(2, diverged.heads.len);
     var keys: [2][]const u8 = .{ diverged.heads[0].place.key(), diverged.heads[1].place.key() };
-    std.mem.sort([]const u8, &keys, {}, struct {
+    std.mem.sortUnstable([]const u8, &keys, {}, struct {
         fn less(_: void, l: []const u8, r: []const u8) bool {
             return std.mem.order(u8, l, r) == .lt;
         }

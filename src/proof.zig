@@ -560,7 +560,7 @@ pub fn cover(a: std.mem.Allocator, required: []const Job, tiers: []const Tier) e
             if (runs(tiers[chosen], job)) open.* = false;
         }
     }
-    std.mem.sort(usize, chosen_tiers.items, {}, std.sort.asc(usize));
+    std.mem.sortUnstable(usize, chosen_tiers.items, {}, std.sort.asc(usize));
     var missing: std.ArrayList([]const u8) = .empty;
     for (required, left) |job, open| {
         if (open) try missing.append(a, job.name);

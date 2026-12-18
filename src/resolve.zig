@@ -449,7 +449,7 @@ pub fn treeDigest(io: Io, a: std.mem.Allocator, root: []const u8) !u64 {
         }
         try entries.append(a, .{ .path = try a.dupe(u8, entry.path), .digest = one.final() });
     }
-    std.mem.sort(Entry, entries.items, {}, struct {
+    std.mem.sortUnstable(Entry, entries.items, {}, struct {
         fn less(_: void, x: Entry, y: Entry) bool {
             return std.mem.lessThan(u8, x.path, y.path);
         }

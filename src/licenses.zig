@@ -37,11 +37,18 @@ pub fn list(r: resolve.Resolution, dev: bool) !void {
     }
     const Order = struct {
         listed: []const Listed,
+        keys: []const []const u8,
+        /// By the name listed, then by the package's own name: two
+        /// packages may be listed under one name.
         pub fn lessThan(order: @This(), x: usize, y: usize) bool {
-            return std.mem.order(u8, order.listed[x].name, order.listed[y].name) == .lt;
+            return switch (std.mem.order(u8, order.listed[x].name, order.listed[y].name)) {
+                .lt => true,
+                .gt => false,
+                .eq => std.mem.order(u8, order.keys[x], order.keys[y]) == .lt,
+            };
         }
     };
-    seen.sort(Order{ .listed = seen.values() });
+    seen.sortUnstable(Order{ .listed = seen.values(), .keys = seen.keys() });
     var unknown: usize = 0;
     for (seen.values()) |listed| {
         const directory = switch (listed.revision.place) {
@@ -94,7 +101,7 @@ fn licenseOf(io: Io, a: std.mem.Allocator, directory: []const u8) !?[]const u8 {
         } else unread += 1;
     }
     if (found.items.len == 0) return null;
-    std.mem.sort([]const u8, found.items, {}, struct {
+    std.mem.sortUnstable([]const u8, found.items, {}, struct {
         fn lessThan(_: void, x: []const u8, y: []const u8) bool {
             return std.mem.order(u8, x, y) == .lt;
         }

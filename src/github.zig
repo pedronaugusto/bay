@@ -37,7 +37,8 @@ pub const Asset = struct { name: []const u8, bytes: []const u8 };
 pub fn sums(a: std.mem.Allocator, assets: []const Asset) ![]const u8 {
     const sorted = try a.dupe(Asset, assets);
     defer a.free(sorted);
-    std.mem.sort(Asset, sorted, {}, struct {
+    // A release's assets have distinct names.
+    std.mem.sortUnstable(Asset, sorted, {}, struct {
         fn less(_: void, x: Asset, y: Asset) bool {
             return std.mem.order(u8, x.name, y.name) == .lt;
         }

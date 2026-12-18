@@ -953,8 +953,14 @@ const ReleaseTag = struct {
     /// The pages its `Proved-by:` lines name.
     runs: []const []const u8 = &.{},
 
+    /// By version, then by name: `v1.0.0` and `v1.0.0+build` are one
+    /// version.
     fn before(_: void, x: ReleaseTag, y: ReleaseTag) bool {
-        return x.version.order(y.version) == .lt;
+        return switch (x.version.order(y.version)) {
+            .lt => true,
+            .gt => false,
+            .eq => std.mem.order(u8, x.name, y.name) == .lt,
+        };
     }
 };
 
@@ -985,7 +991,7 @@ fn releaseTags(c: Context, remote: []const u8) ![]ReleaseTag {
         try at.put(c.a, name, tags.items.len);
         try tags.append(c.a, .{ .name = name, .version = version, .object = sha, .commit = sha, .annotated = peeled });
     }
-    std.mem.sort(ReleaseTag, tags.items, {}, ReleaseTag.before);
+    std.mem.sortUnstable(ReleaseTag, tags.items, {}, ReleaseTag.before);
     return tags.items;
 }
 
@@ -2416,7 +2422,7 @@ const Proven = struct {
         }
         // The variables the build reads (`keyed_variables`), in name order.
         const names = try c.a.dupe([]const u8, c.environ.keys());
-        std.mem.sort([]const u8, names, {}, struct {
+        std.mem.sortUnstable([]const u8, names, {}, struct {
             fn less(_: void, x: []const u8, y: []const u8) bool {
                 return std.mem.order(u8, x, y) == .lt;
             }
