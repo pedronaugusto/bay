@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- A package bay fetches for a build is named as its fetch starts (`bay: fetching <url>, pinned as <hash>`), and one Zig fetches for it is stopped at the deadline a git fetch has (15 minutes), named: Zig's fetch has no read timeout, and a fetch inside `bay dev` once held a hosted job for 305 s with no line saying what it waited on (relic's ci 50379205725).
 - A dependency's `.path` that is absolute is refused where bay reads the manifest, naming it and why (Zig takes only a path relative to the package), for every command: bay wrote it into the root it builds as it was, and Zig refused that root with `expected path relative to build root; found absolute path`, naming no manifest of the package's. `bay add --path` writes a relative path, as it did.
 - A package whose manifest writes its `paths` in another form than Zig's own (`"src/"`, `"./src"`, as ghostty's zig_js does) is named as Zig names it: Zig resolves each path before comparing it with the files, and bay compared it as written, so it refused a good entry of Zig's store as corrupt, and `bay add` of such a package deleted the files those paths hold from what it kept and pinned the hash of the rest.
 - bay installs Zig 0.17.1: unpacking its `.tar.xz` panicked (`@memcpy arguments alias`), where a match in the archive reaches back the whole window; warp, which reads the archive, is pinned at the commit that fixes it.
