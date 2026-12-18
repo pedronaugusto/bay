@@ -348,7 +348,7 @@ fn matrix(a: std.mem.Allocator, ci: []const u8, key: []const u8) error{ OutOfMem
     const json = try matrixText(ci, key) orelse return .{};
     const Entry = struct { os: []const u8 = "" };
     const Listing = struct { include: []const Entry = &.{} };
-    const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+    const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Unreadable,
     };
@@ -415,7 +415,7 @@ pub fn jobsOf(a: std.mem.Allocator, ci: []const u8, tier: []const u8) error{ Out
     for (matrices) |kind| {
         const json = try matrixText(ci, try a.print("{s}-{s}", .{ tier, kind })) orelse continue;
         const Listing = struct { include: []const strand.json.Value = &.{} };
-        const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }, .{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Unreadable,
         };

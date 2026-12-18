@@ -37,8 +37,8 @@
         // records. Pinned at its land/strand-train commit, which the train moves onto strand's
         // version commit.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand#4506032b5c09468bc1eb89214eece1a59beb57dc",
-            .hash = "strand-0.15.0-8LNWVrAzJwCSdpPei9wqF9sYlcFq-AL6_nmCrFS43143",
+            .url = "git+https://github.com/pedronaugusto/strand#05257ee04f565d8a9aa0b3ad69355119beff3262",
+            .hash = "strand-0.15.0-8LNWVt1vJwCcNk5-YFCroD3J5dEUEBhywc9yXDZwAsvA",
         },
 
         // The UTC dates and times bay writes: a release's date, when a lock was taken, and the

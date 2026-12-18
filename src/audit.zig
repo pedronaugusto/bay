@@ -94,7 +94,7 @@ pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
         try headers.append(a, .{ .name = "accept", .value = "application/vnd.github+json" });
         if (token) |t| try headers.append(a, .{ .name = "authorization", .value = try a.print("Bearer {s}", .{t}) });
         _ = try download.get(&client, api, &body.writer, .{ .limit = 8 << 20, .headers = headers.items });
-        const advisories = strand.json.parseLeaky([]const Advisory, a, body.written(), .{ .ignore_unknown_fields = true }) catch
+        const advisories = strand.json.parseLeaky([]const Advisory, a, body.written(), .{ .ignore_unknown_fields = true }, .{}) catch
             try say.fail(io, "{s} answered advisories bay cannot read", .{api});
         for (advisories) |advisory| {
             if (!std.mem.eql(u8, advisory.state, "published")) continue;
@@ -176,7 +176,7 @@ test "GitHub's advisory listing is read, unknown fields left" {
         \\  "html_url":"https://github.com/o/r/security/advisories/GHSA-xxxx-yyyy-zzzz","cwe_ids":["CWE-787"],
         \\  "vulnerabilities":[{"package":{"ecosystem":"other","name":"r"},"vulnerable_version_range":"< 0.4.1","patched_versions":"0.4.1"}]}]
     ;
-    const advisories = try strand.json.parseLeaky([]const Advisory, arena.allocator(), body, .{ .ignore_unknown_fields = true });
+    const advisories = try strand.json.parseLeaky([]const Advisory, arena.allocator(), body, .{ .ignore_unknown_fields = true }, .{});
     try std.testing.expectEqual(1, advisories.len);
     try std.testing.expect(try affected(advisories[0].vulnerabilities[0].vulnerable_version_range, try std.SemanticVersion.parse("0.4.0")));
     try std.testing.expect(!try affected(advisories[0].vulnerabilities[0].vulnerable_version_range, try std.SemanticVersion.parse("0.4.1")));

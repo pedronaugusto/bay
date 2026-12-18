@@ -85,7 +85,7 @@ pub const Release = struct {
 
 /// A release as GitHub answers it.
 pub fn readRelease(a: std.mem.Allocator, body: []const u8) !Release {
-    return strand.json.parseLeaky(Release, a, body, .{ .ignore_unknown_fields = true });
+    return strand.json.parseLeaky(Release, a, body, .{ .ignore_unknown_fields = true }, .{});
 }
 
 pub const Error = error{ OutOfMemory, GitHub };
@@ -258,33 +258,33 @@ pub const Job = struct {
 
 /// A run as GitHub's `GET /repos/{owner}/{repo}/actions/runs/{id}` answers it.
 pub fn readRun(a: std.mem.Allocator, body: []const u8) !Run {
-    return strand.json.parseLeaky(Run, a, body, .{ .ignore_unknown_fields = true });
+    return strand.json.parseLeaky(Run, a, body, .{ .ignore_unknown_fields = true }, .{});
 }
 
 /// The jobs as `GET /repos/{owner}/{repo}/actions/runs/{id}/jobs` answers them.
 pub fn readJobs(a: std.mem.Allocator, body: []const u8) ![]const Job {
     const Listing = struct { jobs: []const Job = &.{} };
-    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true })).jobs;
+    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true }, .{})).jobs;
 }
 
 /// The runs as `GET /repos/{owner}/{repo}/actions/runs` answers them.
 pub fn readRuns(a: std.mem.Allocator, body: []const u8) ![]const Run {
     const Listing = struct { workflow_runs: []const Run = &.{} };
-    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true })).workflow_runs;
+    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true }, .{})).workflow_runs;
 }
 
 /// How many runs `GET /repos/{owner}/{repo}/actions/runs` holds in all (`total_count`), where
 /// its page shows only the first.
 pub fn readRunCount(a: std.mem.Allocator, body: []const u8) !u64 {
     const Listing = struct { total_count: u64 = 0 };
-    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true })).total_count;
+    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true }, .{})).total_count;
 }
 
 /// The repositories as `GET /user/repos` and `GET /users/{owner}/repos` answer them, `owner/name`
 /// each.
 pub fn readRepositories(a: std.mem.Allocator, body: []const u8) ![]const []const u8 {
     const Listed = struct { full_name: []const u8 };
-    const listed = try strand.json.parseLeaky([]const Listed, a, body, .{ .ignore_unknown_fields = true });
+    const listed = try strand.json.parseLeaky([]const Listed, a, body, .{ .ignore_unknown_fields = true }, .{});
     const names = try a.alloc([]const u8, listed.len);
     for (listed, names) |one, *name| name.* = one.full_name;
     return names;
@@ -438,7 +438,7 @@ fn artifactLocation(api: Api, repository: []const u8, id: u64, problem: *Problem
 /// `GET /repos/{owner}/{repo}/actions/runs/{id}/artifacts` answer them.
 pub fn readArtifacts(a: std.mem.Allocator, body: []const u8) ![]const Artifact {
     const Listing = struct { artifacts: []const Artifact = &.{} };
-    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true })).artifacts;
+    return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true }, .{})).artifacts;
 }
 
 /// The artifacts of `repository` named `name` that GitHub still keeps, up to a hundred: the
@@ -499,7 +499,7 @@ pub fn releaseNotes(api: Api, repository: []const u8, tag: []const u8, problem: 
     if (answer.status == .not_found) return null;
     if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
     const Held = struct { body: ?[]const u8 = null };
-    const held = strand.json.parseLeaky(Held, a, answer.body, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+    const held = strand.json.parseLeaky(Held, a, answer.body, .{ .ignore_unknown_fields = true }, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return fail(a, problem, "{s} answered a release bay cannot read", .{url}),
     };
