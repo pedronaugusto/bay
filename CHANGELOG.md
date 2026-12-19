@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `bay release` at a detached HEAD that the remote's tag of the manifest's version names finishes that release's GitHub Release from the tag alone, wherever the remote's branches stand, and makes it the repository's latest only where no tag names a later version: it was finished only from a branch whose remote head was the tag, so a release on a line beside the default branch (glint's v0.9.0 and v0.9.1), or one the default branch had moved past, could not be finished by bay.
+
 ## [0.3.1] - 2026-12-18
 
 ### Added

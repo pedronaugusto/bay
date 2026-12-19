@@ -338,7 +338,46 @@ const Plan = struct {
 /// holds: refused. A train's members are gated in their workspace, as it is made for.
 pub fn run(c: Context, options: Options) !Outcome {
     try alone(c);
+    if (try atTag(c, options)) |outcome| return outcome;
     return releaseOne(c, options);
+}
+
+/// HEAD detached at the commit its version's tag names on the remote: that release's GitHub
+/// Release finished from the tag alone, wherever the remote's branches stand (a line's patch
+/// beside the default branch, or the default branch moved on past the tag), as `publishRelease`
+/// finishes one at a branch's head. It is the repository's latest where no tag on the remote
+/// names a later version. Null where HEAD is on a branch, or detached at any other commit.
+fn atTag(c: Context, options: Options) !?Outcome {
+    if ((try git(c, &.{ "symbolic-ref", "-q", "HEAD" })).ok) return null;
+    const manifest_text = try read(c, "build.zig.zon") orelse return null;
+    const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidManifest, error.AbsolutePath => return null,
+    };
+    const version = changelog.parseVersion(parsed.version) orelse return null;
+    const tag = try tagName(c, version);
+    const remote = (try git(c, &.{ "config", "--get", "remote.pushDefault" })).out;
+    const remotes = try must(c, &.{"remote"});
+    const named = if (remote.len != 0) remote else if (remotes.len != 0 and std.mem.findScalar(u8, remotes, '\n') == null) remotes else return null;
+    const tags = try remoteTags(c, named);
+    const at = tags.get(tag) orelse return null;
+    const head = try must(c, &.{ "rev-parse", "HEAD" });
+    if (!std.mem.eql(u8, at, head)) return null;
+    if ((try must(c, &.{ "status", "--porcelain" })).len != 0) try say.fail(c.io, "the tree has changes: {s}'s GitHub Release is built from the tag as it is, so put them away first", .{tag});
+    if (options.dry_run) {
+        try say.note(c.io, "{s} at HEAD: bay release here finishes its GitHub Release", .{tag});
+        return .nothing;
+    }
+    // The tag as the remote holds it, annotated with its runs.
+    _ = try must(c, &.{ "fetch", "--quiet", "--no-tags", named, try c.a.print("refs/tags/{s}:refs/tags/{s}", .{ tag, tag }) });
+    var latest = true;
+    var names = tags.keyIterator();
+    while (names.next()) |name| {
+        const other = changelog.parseVersion(std.mem.cutPrefix(u8, name.*, "v") orelse continue) orelse continue;
+        if (other.order(version) == .gt) latest = false;
+    }
+    try publishRelease(c, try must(c, &.{ "remote", "get-url", "--push", named }), tag, version, latest, .resumed);
+    return .nothing;
 }
 
 fn alone(c: Context) !void {
@@ -464,7 +503,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
                 return if (try pushUnreleased(c, up, head, options)) .pushed else .nothing;
             }
             // A release this clone pushed, or another's, at HEAD: its GitHub Release finished.
-            if (newest != null and current_there != null and std.mem.eql(u8, current_there.?, head) and !options.dry_run) try publishRelease(c, up, current_tag, current, .resumed);
+            if (newest != null and current_there != null and std.mem.eql(u8, current_there.?, head) and !options.dry_run) try publishRelease(c, up.url, current_tag, current, !up.maintenance, .resumed);
             if (change == .none) {
                 try say.note(c.io, "nothing to release: CHANGELOG.md's [Unreleased] lists nothing", .{});
             } else try say.note(c.io, "nothing pushed: {s} holds every commit here, and [Unreleased] waits for the next release", .{up.onto});
@@ -786,7 +825,7 @@ fn tagLanded(landed: Landed) !void {
     // The tag is out, and never moves: a GitHub Release that cannot be finished now (its dist
     // build, GitHub's answer) is said and left for `bay release` at the tag, and the release
     // stands, so a train goes on to the members that pin it.
-    publishRelease(c, landed.up, landed.tag, landed.version, .just_pushed) catch |err| switch (err) {
+    publishRelease(c, landed.up.url, landed.tag, landed.version, !landed.up.maintenance, .just_pushed) catch |err| switch (err) {
         error.Reported => try say.note(c.io, "{s} is released; its GitHub Release waits for bay release at {s}", .{ landed.tag, landed.tag }),
         else => return err,
     };
@@ -1104,11 +1143,12 @@ fn abbreviated(sha: []const u8) []const u8 {
 
 /// The GitHub Release of a version's tag: the section the CHANGELOG released it with as its
 /// notes, and, where the build has a `dist` step, the programs it makes from the release
-/// commit and their SHA256SUMS, and the files its proving runs offer (`provedFiles`). A remote off github.com has none. GitHub makes the release
-/// once and keeps it, so a run that stopped part way is finished by the next `bay release`
-/// at the tag.
-fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.SemanticVersion, when: enum { just_pushed, resumed }) !void {
-    const repository = github.slug(up.url) orelse return;
+/// commit and their SHA256SUMS, and the files its proving runs offer (`provedFiles`). A remote
+/// (`url`) off github.com has none. GitHub makes the release once and keeps it, so a run that
+/// stopped part way is finished by the next `bay release` at the tag (`atTag`); one not
+/// `latest` leaves the repository's latest release as it is.
+fn publishRelease(c: Context, url: []const u8, tag: []const u8, version: std.SemanticVersion, latest: bool, when: enum { just_pushed, resumed }) !void {
+    const repository = github.slug(url) orelse return;
     const token = try githubToken(c);
     if (token.len == 0) {
         if (when == .just_pushed) try say.note(c.io, "{s} has no GitHub Release: GITHUB_TOKEN is not set and gh has no login, and bay release at {s} with either publishes one", .{ tag, tag });
@@ -1126,7 +1166,7 @@ fn publishRelease(c: Context, up: Upstream, tag: []const u8, version: std.Semant
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token };
     var problem: github.Problem = .{};
     const assets = try std.mem.concat(c.a, github.Asset, &.{ try programs(c, tag), try provedFiles(c, api, repository, runs, &problem) });
-    const page = github.publish(api, repository, tag, notes, !up.maintenance, assets, &problem) catch |err| switch (err) {
+    const page = github.publish(api, repository, tag, notes, latest, assets, &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try say.fail(c.io, "{s} is tagged and pushed, and its GitHub Release is not finished: {s}; bay release at {s} finishes it", .{ tag, problem.what, tag }),
     };

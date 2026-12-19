@@ -66,6 +66,7 @@ const release_halves_list = [2][]const Share{
             "a machine gates the release beside this one, and its red stops it",
             "the version is the section's largest change, and a dry run changes nothing",
             "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
+            "a release's GitHub Release is finished at its tag wherever the default branch stands, the latest only where no later version is tagged",
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a workspace's train releases its members in order, each pinned at the release before it",

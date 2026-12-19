@@ -618,6 +618,70 @@ test "a release on GitHub is published with its section as notes and the dist st
     try std.testing.expectEqualStrings(try a.print("{s}  p-program\n", .{&std.fmt.bytesToHex(digest, .lower)}), fake.seen.items[1].body);
 }
 
+test "a release's GitHub Release is finished at its tag wherever the default branch stands, the latest only where no later version is tagged" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    try w.package("p", "1.0.0", "");
+    try w.f.write("p", "build.zig", dist_build);
+    try w.git("p", &.{ "commit", "--quiet", "-am", "A dist step" });
+    const home = try w.path("ssh-home");
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "p.git" }) });
+    try w.f.env.put("SSH_HOME", home);
+    try w.git("p", &.{ "remote", "set-url", "origin", "git@github.com:o/p.git" });
+    try w.git("p", &.{ "push", "--quiet", "--set-upstream", "origin", "main", "--tags" });
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+
+    // Released with no token: tagged and pushed, its GitHub Release left for later.
+    try w.change("p", "### Added\n\n- A step.\n");
+    const program = try w.read("p", "lib.zig");
+    const tokenless = try fake.release(&w, "p", "", &.{});
+    try std.testing.expect(succeeded(tokenless));
+    const tagged = try w.remoteAt("p", "refs/tags/v1.1.0");
+    // The default branch moves on past the tag (glint's v0.9.0, a line beside main): a change
+    // landed and not released, so no branch's head is the tag.
+    try w.change("p", "### Fixed\n\n- A bug.\n");
+    try w.git("p", &.{ "push", "--quiet", "origin", "main" });
+
+    // At the tag, detached, the release is finished from the tag alone: its section as notes, the
+    // dist step's program built from the tag and its SHA256SUMS, and the repository's latest.
+    try w.git("p", &.{ "checkout", "--quiet", "--detach", "v1.1.0" });
+    const made = try a.print("{{\"id\":7,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"https://github.com/o/p/releases/tag/v1.1.0\"}}", .{try fake.url(a)});
+    const absent: FakeGitHub.Reply = .{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" };
+    const finished = try fake.release(&w, "p", "t", &.{ absent, .{ .status = .created, .body = made }, .{ .status = .created, .body = "{}" }, .{ .status = .created, .body = "{}" } });
+    if (!succeeded(finished)) std.debug.print("{s}\n", .{finished.stderr});
+    try std.testing.expect(succeeded(finished));
+    try expectContains(finished.stderr, "v1.1.0 on GitHub: https://github.com/o/p/releases/tag/v1.1.0, with 2 files");
+    try std.testing.expectEqual(4, fake.seen.items.len);
+    try std.testing.expectEqualStrings("/repos/o/p/releases/tags/v1.1.0", fake.seen.items[0].target);
+    try std.testing.expectEqualStrings("{\"tag_name\":\"v1.1.0\",\"name\":\"v1.1.0\",\"body\":\"### Added\\n\\n- A step.\",\"make_latest\":\"true\"}", fake.seen.items[1].body);
+    try std.testing.expectEqualStrings("/upload?name=p-program", fake.seen.items[2].target);
+    try std.testing.expectEqualStrings(program, fake.seen.items[2].body);
+    // Nothing is pushed or moved: the tag and the default branch stand where they were.
+    try std.testing.expectEqualStrings(tagged, try w.head("p"));
+    try std.testing.expectEqualStrings(tagged, try w.remoteAt("p", "refs/tags/v1.1.0"));
+    try std.testing.expect(!std.mem.eql(u8, tagged, try w.remoteAt("p", "refs/heads/main")));
+
+    // A later version tagged on the remote: the older tag's release is not made the latest.
+    try w.git("p", &.{ "push", "--quiet", "origin", "main:refs/tags/v1.2.0" });
+    // The fake answers on a new port each run: the release it makes names that run's.
+    const remade = try a.print("{{\"id\":7,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"https://github.com/o/p/releases/tag/v1.1.0\"}}", .{try fake.url(a)});
+    const older = try fake.release(&w, "p", "t", &.{ absent, .{ .status = .created, .body = remade }, .{ .status = .created, .body = "{}" }, .{ .status = .created, .body = "{}" } });
+    if (!succeeded(older)) std.debug.print("{s}\n", .{older.stderr});
+    try std.testing.expect(succeeded(older));
+    try std.testing.expectEqualStrings("{\"tag_name\":\"v1.1.0\",\"name\":\"v1.1.0\",\"body\":\"### Added\\n\\n- A step.\",\"make_latest\":\"false\"}", fake.seen.items[1].body);
+
+    // Detached at any other commit, refused as before, nothing asked of GitHub.
+    try w.git("p", &.{ "checkout", "--quiet", "--detach", "v1.1.0~1" });
+    const elsewhere = try fake.release(&w, "p", "t", &.{});
+    try std.testing.expect(refused(elsewhere));
+    try expectContains(elsewhere.stderr, "HEAD is detached: check out the branch to release");
+    try std.testing.expectEqual(0, fake.seen.items.len);
+}
+
 test "a release on GitHub is proved by every job of its release tier green on the head it is cut from, in any run, refused before anything is made naming each job no green run holds, and refused unlanded where it is not that head cut" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
