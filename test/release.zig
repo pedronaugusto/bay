@@ -715,7 +715,7 @@ test "a release on GitHub is proved by every job of its release tier green on th
     try std.testing.expectEqualStrings(base, try w.head("h"));
     try std.testing.expectEqualStrings("", try w.out("h", &.{ "status", "--porcelain" }));
     // Each tier's proof looked up at the base, by the name preflight's proof job uploads it with.
-    try std.testing.expectEqualStrings(try a.print("/repos/o/h/actions/artifacts?name=preflight-ci-{s}&per_page=100", .{base}), fake.seen.items[0].target);
+    try std.testing.expectEqualStrings(try a.print("/repos/o/h/actions/artifacts?name=preflight-ci-{s}&per_page=100&page=1", .{base}), fake.seen.items[0].target);
     try std.testing.expectEqualStrings("Bearer t", fake.seen.items[0].authorization);
 
     // A run still going is not green either.
@@ -853,6 +853,55 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
     }
     try std.testing.expectEqual(2, uploads);
     try std.testing.expectEqual(2, fetched);
+}
+
+test "a release on GitHub carries a release-<file> its proving run lists past the first page of its artifacts" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    try w.package("h", "1.0.0", "");
+    const bare = try onGitHub(&w, "h");
+    const main_ref = try std.fs.path.join(a, &.{ bare, "refs", "heads", "main" });
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    try w.change("h", "### Added\n\n- A step.\n");
+    try w.git("h", &.{ "push", "--quiet", "origin", "main" });
+
+    // The nightly (13) keeps 150 artifacts, GitHub's first page a hundred of them; the file it
+    // offers is the 131st, on the second page.
+    const api = try fake.url(a);
+    const linux = "linux's toolchain";
+    const page = "https://github.com/o/h/releases/tag/v1.1.0";
+    var offers: std.ArrayList(release_world.Kept) = .empty;
+    for (0..150) |n| try offers.append(a, if (n == 130)
+        .{ .id = 501, .name = "release-toolchain-linux.tar.gz" }
+    else
+        .{ .id = 1000 + n, .name = try a.print("preflight-part-{d}", .{n}) });
+    const offered: []const FakeGitHub.Route = &.{
+        .{ .target = "/repos/o/h/actions/artifacts/501/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/501", .{api}) }} },
+        .{ .target = "/storage/501", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "toolchain-linux.tar.gz", linux) }} },
+        .{ .target = "/repos/o/h/releases/tags/", .replies = &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }} },
+        .{ .target = "/repos/o/h/releases", .replies = &.{.{ .status = .created, .body = try a.print("{{\"id\":7,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"{s}\"}}", .{ api, page }) }} },
+        .{ .target = "/upload", .replies = &.{.{ .status = .created, .body = "{}" }} },
+    };
+    const released = try fake.routed(&w, "h", &.{"release"}, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ offered, try release_world.baseRunsKeeping(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, .{ &.{}, &.{}, offers.items }, main_ref, &.{}) }));
+    try std.testing.expect(succeeded(released));
+    try expectContains(released.stderr, try a.print("v1.1.0 on GitHub: {s}, with 1 file", .{page}));
+    var uploaded = false;
+    var second_page = false;
+    for (fake.seen.items) |seen| {
+        if (std.mem.eql(u8, seen.target, "/upload?name=toolchain-linux.tar.gz")) {
+            try std.testing.expectEqualStrings(linux, seen.body);
+            uploaded = true;
+        }
+        if (std.mem.eql(u8, seen.target, "/repos/o/h/actions/runs/13/artifacts?per_page=100&page=2")) second_page = true;
+        // A page that holds fewer than a hundred is the last: no third is asked.
+        try std.testing.expect(!std.mem.eql(u8, seen.target, "/repos/o/h/actions/runs/13/artifacts?per_page=100&page=3"));
+    }
+    try std.testing.expect(uploaded);
+    try std.testing.expect(second_page);
 }
 
 test "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once" {

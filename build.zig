@@ -67,6 +67,7 @@ const release_halves_list = [2][]const Share{
             "the version is the section's largest change, and a dry run changes nothing",
             "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
             "a release's GitHub Release is finished at its tag wherever the default branch stands, the latest only where no later version is tagged",
+            "a release on GitHub carries a release-<file> its proving run lists past the first page of its artifacts",
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a workspace's train releases its members in order, each pinned at the release before it",

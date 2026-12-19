@@ -1170,7 +1170,7 @@ fn publishRelease(c: Context, url: []const u8, tag: []const u8, version: std.Sem
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try say.fail(c.io, "{s} is tagged and pushed, and its GitHub Release is not finished: {s}; bay release at {s} finishes it", .{ tag, problem.what, tag }),
     };
-    try say.note(c.io, "{s} on GitHub: {s}{s}", .{ tag, page, if (assets.len == 0) "" else try c.a.print(", with {d} files", .{assets.len}) });
+    try say.note(c.io, "{s} on GitHub: {s}{s}", .{ tag, page, if (assets.len == 0) "" else try c.a.print(", with {d} file{s}", .{ assets.len, if (assets.len == 1) "" else "s" }) });
 }
 
 /// The prefix of an artifact a proving run offers its release: `release-<file>` is attached

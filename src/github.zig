@@ -298,26 +298,41 @@ pub fn repositories(api: Api, owner: []const u8, problem: *Problem) Error![]cons
     const a = api.a;
     var held: std.ArrayList([]const u8) = .empty;
     const prefix = try a.print("{s}/", .{owner});
-    if (api.token.len != 0) try pages(api, "{s}/user/repos?affiliation=owner&per_page=100&page={d}", .{api.base}, prefix, &held, problem);
-    if (held.items.len == 0) try pages(api, "{s}/users/{s}/repos?type=owner&per_page=100&page={d}", .{ api.base, owner }, prefix, &held, problem);
+    if (api.token.len != 0) {
+        for (try listing(api, []const u8, readRepositories, "repositories", "{s}/user/repos?affiliation=owner", .{api.base}, problem)) |name| {
+            if (std.mem.startsWith(u8, name, prefix)) try held.append(a, name);
+        }
+    }
+    if (held.items.len == 0) {
+        for (try listing(api, []const u8, readRepositories, "repositories", "{s}/users/{s}/repos?type=owner", .{ api.base, owner }, problem)) |name| {
+            if (std.mem.startsWith(u8, name, prefix)) try held.append(a, name);
+        }
+    }
     return held.items;
 }
 
-/// Each page of a repository listing, `page` the last of `url_args`' place, until one holds fewer
-/// than a hundred: the names under `prefix` added to `held`.
-fn pages(api: Api, comptime url_format: []const u8, url_args: anytype, prefix: []const u8, held: *std.ArrayList([]const u8), problem: *Problem) Error!void {
+/// The most a page of a listing holds, which bay asks each for.
+const page_size = 100;
+
+/// Every entry of a GitHub listing at `url_format` read by `read`, page by page until one holds
+/// fewer than a page's most. GitHub answers a listing a page at a time, and a listing read as
+/// its first page alone loses what comes after it: a run's artifacts past the hundredth, which
+/// `bay release` attaches (preflight's release run keeps 43).
+fn listing(api: Api, comptime T: type, comptime read: anytype, comptime what: []const u8, comptime url_format: []const u8, url_args: anytype, problem: *Problem) Error![]const T {
     const a = api.a;
+    var held: std.ArrayList(T) = .empty;
     var page: u32 = 1;
     while (true) : (page += 1) {
-        const url = try a.print(url_format, url_args ++ .{page});
+        const join = if (comptime std.mem.findScalar(u8, url_format, '?') == null) "?" else "&";
+        const url = try a.print(url_format ++ join ++ "per_page={d}&page={d}", url_args ++ .{ page_size, page });
         const answer = try request(api, .GET, url, null, "application/json", problem);
         if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
-        const names = readRepositories(a, answer.body) catch |err| switch (err) {
+        const entries = read(a, answer.body) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return fail(a, problem, "{s} answered repositories bay cannot read ({t})", .{ url, err }),
+            else => return fail(a, problem, "{s} answered " ++ what ++ " bay cannot read ({t})", .{ url, err }),
         };
-        for (names) |name| if (std.mem.startsWith(u8, name, prefix)) try held.append(a, name);
-        if (names.len < 100) return;
+        try held.appendSlice(a, entries);
+        if (entries.len < page_size) return held.items;
     }
 }
 
@@ -333,18 +348,12 @@ pub fn hasRuns(api: Api, repository: []const u8, problem: *Problem) Error!bool {
     }) != 0;
 }
 
-/// The runs of `repository` going now, queued or in progress, up to a hundred of each.
+/// The runs of `repository` going now, queued or in progress.
 pub fn runsGoing(api: Api, repository: []const u8, problem: *Problem) Error![]const Run {
     const a = api.a;
     var going: std.ArrayList(Run) = .empty;
     for ([_][]const u8{ "in_progress", "queued" }) |status| {
-        const url = try a.print("{s}/repos/{s}/actions/runs?status={s}&per_page=100", .{ api.base, repository, status });
-        const answer = try request(api, .GET, url, null, "application/json", problem);
-        if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
-        try going.appendSlice(a, readRuns(a, answer.body) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return fail(a, problem, "{s} answered runs bay cannot read ({t})", .{ url, err }),
-        });
+        try going.appendSlice(a, try listing(api, Run, readRuns, "runs", "{s}/repos/{s}/actions/runs?status={s}", .{ api.base, repository, status }, problem));
     }
     return going.items;
 }
@@ -442,30 +451,22 @@ pub fn readArtifacts(a: std.mem.Allocator, body: []const u8) ![]const Artifact {
     return (try strand.json.parseLeaky(Listing, a, body, .{ .ignore_unknown_fields = true }, .{})).artifacts;
 }
 
-/// The artifacts of `repository` named `name` that GitHub still keeps, up to a hundred: the
-/// runs that uploaded each are what a release proof reads.
+/// The artifacts of `repository` named `name` that GitHub still keeps: the runs that uploaded
+/// each are what a release proof reads.
 pub fn artifactsNamed(api: Api, repository: []const u8, name: []const u8, problem: *Problem) Error![]const Artifact {
-    const url = try api.a.print("{s}/repos/{s}/actions/artifacts?name={s}&per_page=100", .{ api.base, repository, name });
-    return artifactsAt(api, url, problem);
+    return kept(api.a, try listing(api, Artifact, readArtifacts, "artifacts", "{s}/repos/{s}/actions/artifacts?name={s}", .{ api.base, repository, name }, problem));
 }
 
-/// The artifacts run `id` uploaded that GitHub still keeps, up to a hundred.
+/// The artifacts run `id` uploaded that GitHub still keeps.
 pub fn runArtifacts(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const Artifact {
-    const url = try api.a.print("{s}/repos/{s}/actions/runs/{d}/artifacts?per_page=100", .{ api.base, repository, id });
-    return artifactsAt(api, url, problem);
+    return kept(api.a, try listing(api, Artifact, readArtifacts, "artifacts", "{s}/repos/{s}/actions/runs/{d}/artifacts", .{ api.base, repository, id }, problem));
 }
 
-fn artifactsAt(api: Api, url: []const u8, problem: *Problem) Error![]const Artifact {
-    const a = api.a;
-    const answer = try request(api, .GET, url, null, "application/json", problem);
-    if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
-    const listed = readArtifacts(a, answer.body) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return fail(a, problem, "{s} answered artifacts bay cannot read ({t})", .{ url, err }),
-    };
-    var kept: std.ArrayList(Artifact) = .empty;
-    for (listed) |one| if (!one.expired) try kept.append(a, one);
-    return kept.items;
+/// The artifacts of `listed` GitHub has not let expire.
+fn kept(a: std.mem.Allocator, listed: []const Artifact) error{OutOfMemory}![]const Artifact {
+    var held: std.ArrayList(Artifact) = .empty;
+    for (listed) |one| if (!one.expired) try held.append(a, one);
+    return held.items;
 }
 
 /// The run `id` as it stands.
@@ -480,16 +481,9 @@ pub fn run(api: Api, repository: []const u8, id: u64, problem: *Problem) Error!R
     };
 }
 
-/// The jobs of run `id`, up to the first hundred: a release tier has a few dozen.
+/// The jobs of run `id`.
 pub fn jobs(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const Job {
-    const a = api.a;
-    const url = try a.print("{s}/repos/{s}/actions/runs/{d}/jobs?per_page=100", .{ api.base, repository, id });
-    const answer = try request(api, .GET, url, null, "application/json", problem);
-    if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
-    return readJobs(a, answer.body) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return fail(a, problem, "{s} answered jobs bay cannot read ({t})", .{ url, err }),
-    };
+    return listing(api, Job, readJobs, "jobs", "{s}/repos/{s}/actions/runs/{d}/jobs", .{ api.base, repository, id }, problem);
 }
 
 /// The notes of the GitHub Release published at `tag`, or null where there is none.

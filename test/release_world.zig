@@ -429,13 +429,31 @@ pub const Ran = union(enum) { ended: []const u8, going, none };
 /// An artifact a run keeps, as its listing names it: `release-<file>` is one it offers its release.
 pub const Kept = struct { id: u64, name: []const u8, expired: bool = false };
 
-/// The route of run `id`'s artifacts in `repository`, each of `kept` listed.
-pub fn runArtifacts(a: std.mem.Allocator, repository: []const u8, id: u64, kept: []const Kept) !FakeGitHub.Route {
-    var body: std.ArrayList(u8) = .empty;
-    try body.print(a, "{{\"total_count\":{d},\"artifacts\":[", .{kept.len});
-    for (kept, 0..) |one, n| try body.print(a, "{s}{{\"id\":{d},\"name\":\"{s}\",\"expired\":{s}}}", .{ if (n == 0) "" else ",", one.id, one.name, if (one.expired) "true" else "false" });
-    try body.appendSlice(a, "]}");
-    return .{ .target = try a.print("/repos/{s}/actions/runs/{d}/artifacts", .{ repository, id }), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = body.items }}) };
+/// The most a page of a listing holds, as bay asks GitHub for its listings.
+pub const page_size = 100;
+
+/// The routes of run `id`'s artifacts in `repository`, each of `kept` listed a page at a time as
+/// GitHub lists them: each page past the first by its own query, then the first by the path
+/// alone, which answers a listing read with any other query, or none, as its first page.
+pub fn runArtifacts(a: std.mem.Allocator, repository: []const u8, id: u64, kept: []const Kept) ![]const FakeGitHub.Route {
+    const path = try a.print("/repos/{s}/actions/runs/{d}/artifacts", .{ repository, id });
+    var routes: std.ArrayList(FakeGitHub.Route) = .empty;
+    var page: usize = 1;
+    while (true) : (page += 1) {
+        const from = @min((page - 1) * page_size, kept.len);
+        const on = kept[from..@min(from + page_size, kept.len)];
+        var body: std.ArrayList(u8) = .empty;
+        try body.print(a, "{{\"total_count\":{d},\"artifacts\":[", .{kept.len});
+        for (on, 0..) |one, n| try body.print(a, "{s}{{\"id\":{d},\"name\":\"{s}\",\"expired\":{s}}}", .{ if (n == 0) "" else ",", one.id, one.name, if (one.expired) "true" else "false" });
+        try body.appendSlice(a, "]}");
+        const reply = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = body.items }});
+        if (page == 1) {
+            try routes.append(a, .{ .target = path, .replies = reply });
+        } else {
+            try routes.insert(a, routes.items.len - 1, .{ .target = try a.print("{s}?per_page={d}&page={d}", .{ path, page_size, page }), .replies = reply });
+        }
+        if (on.len < page_size) return routes.items;
+    }
 }
 
 /// The routes a release's read of its base's runs takes, in `repository`: each tier's proof
@@ -451,7 +469,7 @@ pub fn baseRunsKeeping(a: std.mem.Allocator, repository: []const u8, first: u64,
     var routes: std.ArrayList(FakeGitHub.Route) = .empty;
     for ([_][]const u8{ "ci", "release", "nightly" }, ran, kept, 0..) |tier, how, keeps, n| {
         const id = first + n;
-        try routes.append(a, try runArtifacts(a, repository, id, keeps));
+        try routes.appendSlice(a, try runArtifacts(a, repository, id, keeps));
         const artifact: FakeGitHub.Reply = switch (how) {
             .none => .{ .status = .ok, .body = "{\"total_count\":0,\"artifacts\":[]}" },
             else => .{ .status = .ok, .head = head, .body = try a.print("{{\"total_count\":1,\"artifacts\":[{{\"name\":\"preflight-{s}-{{head}}\",\"expired\":false,\"workflow_run\":{{\"id\":{d},\"head_sha\":\"{{head}}\"}}}}]}}", .{ tier, id }) },
@@ -474,7 +492,7 @@ pub fn baseRunsKeeping(a: std.mem.Allocator, repository: []const u8, first: u64,
 pub fn finished(a: std.mem.Allocator, repository: []const u8, tag: []const u8, page: []const u8, proved: []const u64) ![]const FakeGitHub.Route {
     var routes: std.ArrayList(FakeGitHub.Route) = .empty;
     try routes.append(a, .{ .target = try a.print("/repos/{s}/releases/tags/{s}", .{ repository, tag }), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"id\":7,\"upload_url\":\"x\",\"html_url\":\"{s}\"}}", .{page}) }}) });
-    for (proved) |id| try routes.append(a, try runArtifacts(a, repository, id, &.{}));
+    for (proved) |id| try routes.appendSlice(a, try runArtifacts(a, repository, id, &.{}));
     return routes.items;
 }
 

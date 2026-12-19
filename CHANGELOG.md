@@ -5,6 +5,7 @@
 ### Fixed
 
 - `bay release` at a detached HEAD that the remote's tag of the manifest's version names finishes that release's GitHub Release from the tag alone, wherever the remote's branches stand, and makes it the repository's latest only where no tag names a later version: it was finished only from a branch whose remote head was the tag, so a release on a line beside the default branch (glint's v0.9.0 and v0.9.1), or one the default branch had moved past, could not be finished by bay.
+- Every GitHub listing bay reads follows its pages: a run's artifacts, the artifacts of a name, a run's jobs and the runs going. Each was read as its first page of a hundred, so `bay release` attached no file a proving run listed past its hundredth artifact, and a release proof could miss a job or a run. `bay release` says "with 1 file", not "with 1 files".
 
 ## [0.3.1] - 2026-12-18
 
