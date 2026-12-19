@@ -6,6 +6,7 @@
 
 - `bay release` at a detached HEAD that the remote's tag of the manifest's version names finishes that release's GitHub Release from the tag alone, wherever the remote's branches stand, and makes it the repository's latest only where no tag names a later version: it was finished only from a branch whose remote head was the tag, so a release on a line beside the default branch (glint's v0.9.0 and v0.9.1), or one the default branch had moved past, could not be finished by bay.
 - Every GitHub listing bay reads follows its pages: a run's artifacts, the artifacts of a name, a run's jobs and the runs going. Each was read as its first page of a hundred, so `bay release` attached no file a proving run listed past its hundredth artifact, and a release proof could miss a job or a run. `bay release` says "with 1 file", not "with 1 files".
+- `bay audit` reads every security advisory a repository publishes: it read the first hundred, so a package with more was matched against part of them. Every listing bay reads follows the next page its `Link` header names, as GitHub pages a listing whether it counts its pages or passes a cursor, as advisories do; a next page off the API is refused, so the token goes nowhere else. `bay audit` reads GitHub's API at GITHUB_API_URL where it is set, as `bay release` does.
 
 ## [0.3.1] - 2026-12-18
 

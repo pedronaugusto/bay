@@ -311,29 +311,109 @@ pub fn repositories(api: Api, owner: []const u8, problem: *Problem) Error![]cons
     return held.items;
 }
 
-/// The most a page of a listing holds, which bay asks each for.
+/// The most entries a page of a listing holds, which bay asks each for.
 const page_size = 100;
 
-/// Every entry of a GitHub listing at `url_format` read by `read`, page by page until one holds
-/// fewer than a page's most. GitHub answers a listing a page at a time, and a listing read as
-/// its first page alone loses what comes after it: a run's artifacts past the hundredth, which
-/// `bay release` attaches (preflight's release run keeps 43).
+/// The most bytes a page's body holds: a hundred advisories, each with its description, run to a
+/// few hundred KiB.
+const page_bytes = 8 << 20;
+
+/// Every entry of a GitHub listing at `url_format` read by `read`, page after page as each
+/// page's `Link` header names the next (`rel="next"`), GitHub's paging whether a listing counts
+/// its pages or passes a cursor (a repository's advisories). A listing read as its first page
+/// alone loses what comes after it: a run's artifacts past the hundredth, which `bay release`
+/// attaches (preflight's release run keeps 43). A next page is asked only of the API: the token
+/// goes nowhere else.
 fn listing(api: Api, comptime T: type, comptime read: anytype, comptime what: []const u8, comptime url_format: []const u8, url_args: anytype, problem: *Problem) Error![]const T {
     const a = api.a;
     var held: std.ArrayList(T) = .empty;
-    var page: u32 = 1;
-    while (true) : (page += 1) {
-        const join = if (comptime std.mem.findScalar(u8, url_format, '?') == null) "?" else "&";
-        const url = try a.print(url_format ++ join ++ "per_page={d}&page={d}", url_args ++ .{ page_size, page });
-        const answer = try request(api, .GET, url, null, "application/json", problem);
+    const join = if (comptime std.mem.findScalar(u8, url_format, '?') == null) "?" else "&";
+    var url: []const u8 = try a.print(url_format ++ join ++ "per_page={d}", url_args ++ .{page_size});
+    while (true) {
+        const answer = try getPage(api, url, problem);
         if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
-        const entries = read(a, answer.body) catch |err| switch (err) {
+        try held.appendSlice(a, read(a, answer.body) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return fail(a, problem, "{s} answered " ++ what ++ " bay cannot read ({t})", .{ url, err }),
-        };
-        try held.appendSlice(a, entries);
-        if (entries.len < page_size) return held.items;
+        });
+        const next = answer.next orelse return held.items;
+        if (!std.mem.startsWith(u8, next, api.base) or (next.len > api.base.len and next[api.base.len] != '/')) {
+            return fail(a, problem, "{s} names its next page off the API, at {s}", .{ url, next });
+        }
+        url = next;
     }
+}
+
+/// A page of a listing as GitHub answers it: its status, its body, and the next page its
+/// `Link` header names, if any.
+const Page = struct { status: std.http.Status, body: []const u8, next: ?[]const u8 };
+
+/// `url` asked with the token and GitHub's media type, its body kept whole up to `page_bytes`,
+/// and the next page its `Link` header names.
+fn getPage(api: Api, url: []const u8, problem: *Problem) Error!Page {
+    const a = api.a;
+    const Ask = struct {
+        fn once(on: Api, at: []const u8) anyerror!Page {
+            const headers = [_]std.http.Header{
+                .{ .name = "accept", .value = "application/vnd.github+json" },
+                .{ .name = "x-github-api-version", .value = "2022-11-28" },
+            };
+            const uri = try std.Uri.parse(at);
+            var asked = try on.client.route(uri).request(.GET, uri, .{
+                .headers = .{
+                    .user_agent = .{ .override = "bay" },
+                    .accept_encoding = .{ .override = "identity" },
+                    // With no token, GitHub answers what it shows anyone.
+                    .authorization = if (on.token.len == 0) .omit else .{ .override = try on.a.print("Bearer {s}", .{on.token}) },
+                },
+                .extra_headers = &headers,
+                // A redirect is answered, not followed: the token goes only to the host asked.
+                .redirect_behavior = .unhandled,
+            });
+            defer asked.deinit();
+            try asked.sendBodiless();
+            var head_buffer: [16 * 1024]u8 = undefined;
+            var response = try asked.receiveHead(&head_buffer);
+            // Read before the body, which reuses what the head is held in.
+            const status = response.head.status;
+            var next: ?[]const u8 = null;
+            var fields = response.head.iterateHeaders();
+            while (fields.next()) |field| if (std.ascii.eqlIgnoreCase(field.name, "link")) {
+                if (nextLink(field.value)) |to| next = try on.a.dupe(u8, to);
+            };
+            var transfer_buffer: [64]u8 = undefined;
+            const body = try response.reader(&transfer_buffer).allocRemaining(on.a, .limited(page_bytes));
+            return .{ .status = status, .body = body, .next = next };
+        }
+    };
+    return download.within(api.client.proxied.io, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.StreamTooLong => fail(a, problem, "{s} answered more than {d} bytes", .{ url, page_bytes }),
+        error.Timeout => fail(a, problem, "{s} did not answer within {f}", .{ url, api.deadline }),
+        else => fail(a, problem, "could not reach {s}: {t}", .{ url, err }),
+    };
+}
+
+/// The URL a `Link` header names as the next page (`<url>; rel="next"`), or null.
+fn nextLink(value: []const u8) ?[]const u8 {
+    var links = std.mem.splitScalar(u8, value, ',');
+    while (links.next()) |raw| {
+        const link = std.mem.trim(u8, raw, " ");
+        if (link.len == 0 or link[0] != '<') continue;
+        const end = std.mem.findScalar(u8, link, '>') orelse continue;
+        var params = std.mem.splitScalar(u8, link[end + 1 ..], ';');
+        while (params.next()) |param| {
+            if (std.mem.eql(u8, std.mem.trim(u8, param, " "), "rel=\"next\"")) return link[1..end];
+        }
+    }
+    return null;
+}
+
+test "a Link header's next page is the one it names rel=\"next\", whatever order it gives them in" {
+    try std.testing.expectEqualStrings("https://api.github.com/repos/o/r/security-advisories?per_page=100&after=Y3Vyc29y", nextLink("<https://api.github.com/repos/o/r/security-advisories?per_page=100&after=Y3Vyc29y>; rel=\"next\"").?);
+    try std.testing.expectEqualStrings("https://api.github.com/x?page=3", nextLink("<https://api.github.com/x?page=1>; rel=\"prev\", <https://api.github.com/x?page=3>; rel=\"next\", <https://api.github.com/x?page=9>; rel=\"last\"").?);
+    try std.testing.expectEqual(null, nextLink("<https://api.github.com/x?page=1>; rel=\"first\", <https://api.github.com/x?page=2>; rel=\"prev\""));
+    try std.testing.expectEqual(null, nextLink(""));
 }
 
 /// Whether `repository` has ever run a workflow: one that has not runs nothing now either.
@@ -469,6 +549,31 @@ fn kept(a: std.mem.Allocator, listed: []const Artifact) error{OutOfMemory}![]con
     return held.items;
 }
 
+/// One advisory as GitHub publishes it for a repository; the fields bay reads.
+pub const Advisory = struct {
+    ghsa_id: []const u8,
+    summary: []const u8 = "",
+    severity: ?[]const u8 = null,
+    state: []const u8 = "published",
+    html_url: []const u8 = "",
+    vulnerabilities: []const Vulnerability = &.{},
+
+    pub const Vulnerability = struct {
+        vulnerable_version_range: ?[]const u8 = null,
+        patched_versions: ?[]const u8 = null,
+    };
+};
+
+/// The advisories as `GET /repos/{owner}/{repo}/security-advisories` answers them.
+pub fn readAdvisories(a: std.mem.Allocator, body: []const u8) ![]const Advisory {
+    return strand.json.parseLeaky([]const Advisory, a, body, .{ .ignore_unknown_fields = true }, .{});
+}
+
+/// Every security advisory `repository` publishes, GitHub's cursor followed page after page.
+pub fn advisories(api: Api, repository: []const u8, problem: *Problem) Error![]const Advisory {
+    return listing(api, Advisory, readAdvisories, "advisories", "{s}/repos/{s}/security-advisories", .{ api.base, repository }, problem);
+}
+
 /// The run `id` as it stands.
 pub fn run(api: Api, repository: []const u8, id: u64, problem: *Problem) Error!Run {
     const a = api.a;
@@ -516,4 +621,122 @@ test "a look at GitHub whose connection goes silent is unanswered at its deadlin
     const looked = newestRun(api, "o/r", "release/v0.1.0", "1111111111111111111111111111111111111111", "2026-01-01T00:00:00Z", &problem);
     try std.testing.expectError(error.GitHub, looked);
     try std.testing.expect(std.mem.find(u8, problem.what, "did not answer within 200ms") != null);
+}
+
+test "a repository's advisories are read past the first hundred, each page the cursor its Link names, and a next page off the API is refused unasked" {
+    // A server on the loopback answering a listing's pages in turn, one connection each: each
+    // page's body and its Link header, `{api}` in it the server's URL. Keeps each request's line.
+    const ListingServer = struct {
+        server: Io.net.Server,
+        pages: []const struct { body: []const u8, link: []const u8 = "" },
+        asked: [4][256]u8 = undefined,
+        asked_len: [4]usize = @splat(0),
+        authorized: [4]bool = @splat(false),
+        /// What stopped `serve`, for the test to fail on.
+        failed: ?anyerror = null,
+        /// Set by `stop`: the connection `serve` takes next ends it, unanswered.
+        stopping: std.atomic.Value(bool) = .init(false),
+
+        fn url(l: *@This(), a: std.mem.Allocator) ![]const u8 {
+            return a.print("http://127.0.0.1:{d}", .{l.server.socket.address.getPort()});
+        }
+
+        /// Ends `serve` where it waits for a page bay did not ask for; where every page was
+        /// answered, the connection waits in the listen queue until the server is closed.
+        fn stop(l: *@This()) !void {
+            l.stopping.store(true, .release);
+            const wake = try l.server.socket.address.connect(std.testing.io, .{ .mode = .stream });
+            wake.close(std.testing.io);
+        }
+
+        fn serve(l: *@This()) void {
+            l.answer() catch |err| {
+                l.failed = err;
+            };
+        }
+
+        fn answer(l: *@This()) !void {
+            const io = std.testing.io;
+            var base_buffer: [64]u8 = undefined;
+            const base = try std.mem.print(&base_buffer, "http://127.0.0.1:{d}", .{l.server.socket.address.getPort()});
+            for (l.pages, 0..) |one, n| {
+                const stream = try l.server.accept(io);
+                defer stream.close(io);
+                if (l.stopping.load(.acquire)) return;
+                var in: [16 * 1024]u8 = undefined;
+                var reader = stream.reader(io, &in);
+                var head: [8 * 1024]u8 = undefined;
+                var len: usize = 0;
+                while (len < head.len and !std.mem.endsWith(u8, head[0..len], "\r\n\r\n")) : (len += 1) {
+                    head[len] = try reader.interface.takeByte();
+                }
+                const line = head[0 .. std.mem.find(u8, head[0..len], "\r\n") orelse len];
+                @memcpy(l.asked[n][0..line.len], line);
+                l.asked_len[n] = line.len;
+                l.authorized[n] = std.ascii.findIgnoreCase(head[0..len], "authorization: Bearer t") != null;
+                var link_buffer: [512]u8 = undefined;
+                var link: []const u8 = "";
+                if (one.link.len != 0) link = if (std.mem.find(u8, one.link, "{api}")) |at|
+                    try std.mem.print(&link_buffer, "link: {s}{s}{s}\r\n", .{ one.link[0..at], base, one.link[at + 5 ..] })
+                else
+                    try std.mem.print(&link_buffer, "link: {s}\r\n", .{one.link});
+                var out: [4096]u8 = undefined;
+                var writer = stream.writer(io, &out);
+                try writer.interface.print("HTTP/1.1 200 OK\r\ncontent-length: {d}\r\n{s}connection: close\r\n\r\n{s}", .{ one.body.len, link, one.body });
+                try writer.interface.flush();
+            }
+        }
+    };
+
+    // `count` advisories as GitHub lists them, GHSA ids numbered from `first`.
+    const listedAdvisories = struct {
+        fn of(a: std.mem.Allocator, first: usize, count: usize) ![]const u8 {
+            var body: std.ArrayList(u8) = .empty;
+            try body.append(a, '[');
+            for (first..first + count) |n| try body.print(a, "{s}{{\"ghsa_id\":\"GHSA-{d:0>4}\",\"summary\":\"s\",\"vulnerabilities\":[{{\"vulnerable_version_range\":\"< 1.0.0\"}}]}}", .{ if (n == first) "" else ",", n });
+            try body.append(a, ']');
+            return body.items;
+        }
+    }.of;
+
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    var client: download.Client = try .init(a, io, &environ);
+    defer client.deinit();
+    const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+
+    // 150 advisories: GitHub's first page of a hundred, its cursor naming the other fifty.
+    var listed: ListingServer = .{ .server = try loopback.listen(io, .{}), .pages = &.{
+        .{ .body = try listedAdvisories(a, 0, 100), .link = "<{api}/repos/o/r/security-advisories?per_page=100&after=Y3Vyc29y>; rel=\"next\"" },
+        .{ .body = try listedAdvisories(a, 100, 50) },
+    } };
+    defer listed.server.deinit(io);
+    const thread = try std.Thread.spawn(.{}, ListingServer.serve, .{&listed});
+    var problem: Problem = .{};
+    const read = advisories(.{ .client = &client, .a = a, .base = try listed.url(a), .token = "t" }, "o/r", &problem);
+    try listed.stop();
+    thread.join();
+    try std.testing.expectEqual(null, listed.failed);
+    const all = try read;
+    try std.testing.expectEqual(150, all.len);
+    try std.testing.expectEqualStrings("GHSA-0149", all[149].ghsa_id);
+    try std.testing.expectEqualStrings("GET /repos/o/r/security-advisories?per_page=100 HTTP/1.1", listed.asked[0][0..listed.asked_len[0]]);
+    try std.testing.expectEqualStrings("GET /repos/o/r/security-advisories?per_page=100&after=Y3Vyc29y HTTP/1.1", listed.asked[1][0..listed.asked_len[1]]);
+    try std.testing.expect(listed.authorized[0] and listed.authorized[1]);
+
+    // A next page on another host is never asked, the token never sent there.
+    var elsewhere: ListingServer = .{ .server = try loopback.listen(io, .{}), .pages = &.{
+        .{ .body = try listedAdvisories(a, 0, 100), .link = "<https://elsewhere.invalid/repos/o/r/security-advisories?after=x>; rel=\"next\"" },
+    } };
+    defer elsewhere.server.deinit(io);
+    const second = try std.Thread.spawn(.{}, ListingServer.serve, .{&elsewhere});
+    const refused = advisories(.{ .client = &client, .a = a, .base = try elsewhere.url(a), .token = "t" }, "o/r", &problem);
+    try elsewhere.stop();
+    second.join();
+    try std.testing.expectEqual(null, elsewhere.failed);
+    try std.testing.expectError(error.GitHub, refused);
+    try std.testing.expect(std.mem.find(u8, problem.what, "names its next page off the API, at https://elsewhere.invalid/") != null);
 }

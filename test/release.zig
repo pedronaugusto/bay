@@ -715,7 +715,7 @@ test "a release on GitHub is proved by every job of its release tier green on th
     try std.testing.expectEqualStrings(base, try w.head("h"));
     try std.testing.expectEqualStrings("", try w.out("h", &.{ "status", "--porcelain" }));
     // Each tier's proof looked up at the base, by the name preflight's proof job uploads it with.
-    try std.testing.expectEqualStrings(try a.print("/repos/o/h/actions/artifacts?name=preflight-ci-{s}&per_page=100&page=1", .{base}), fake.seen.items[0].target);
+    try std.testing.expectEqualStrings(try a.print("/repos/o/h/actions/artifacts?name=preflight-ci-{s}&per_page=100", .{base}), fake.seen.items[0].target);
     try std.testing.expectEqualStrings("Bearer t", fake.seen.items[0].authorization);
 
     // A run still going is not green either.
@@ -897,7 +897,7 @@ test "a release on GitHub carries a release-<file> its proving run lists past th
             uploaded = true;
         }
         if (std.mem.eql(u8, seen.target, "/repos/o/h/actions/runs/13/artifacts?per_page=100&page=2")) second_page = true;
-        // A page that holds fewer than a hundred is the last: no third is asked.
+        // A page whose Link names no next is the last: no third is asked.
         try std.testing.expect(!std.mem.eql(u8, seen.target, "/repos/o/h/actions/runs/13/artifacts?per_page=100&page=3"));
     }
     try std.testing.expect(uploaded);

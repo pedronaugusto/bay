@@ -302,8 +302,10 @@ pub const FakeGitHub = struct {
     head_from: []const u8 = "",
 
     /// `head`, where set, is the ref file read for `{head}` in this reply in place of `head_from`;
-    /// `location`, where set, is the reply's Location, as a redirect names where to go.
-    pub const Reply = struct { status: std.http.Status, body: []const u8, head: []const u8 = "", location: []const u8 = "" };
+    /// `location`, where set, is the reply's Location, as a redirect names where to go; `link`,
+    /// where set, is its Link header, as a listing names its next page, `{api}` in it this
+    /// server's URL.
+    pub const Reply = struct { status: std.http.Status, body: []const u8, head: []const u8 = "", location: []const u8 = "", link: []const u8 = "" };
     pub const Route = struct { target: []const u8, replies: []const Reply };
     const Seen = struct { method: std.http.Method, target: []const u8, authorization: []const u8, body: []const u8 };
 
@@ -369,8 +371,10 @@ pub const FakeGitHub = struct {
             const commit = std.mem.trim(u8, try Io.Dir.cwd().readFileAlloc(io, head_from, a, .limited(256)), " \r\n");
             break :sent try std.mem.replaceOwned(u8, a, reply.body, "{head}", commit);
         } else reply.body;
-        const location = [_]std.http.Header{.{ .name = "location", .value = reply.location }};
-        try asked.respond(sent, .{ .status = reply.status, .keep_alive = false, .extra_headers = if (reply.location.len == 0) &.{} else &location });
+        var extra: std.ArrayList(std.http.Header) = .empty;
+        if (reply.location.len != 0) try extra.append(a, .{ .name = "location", .value = reply.location });
+        if (reply.link.len != 0) try extra.append(a, .{ .name = "link", .value = try std.mem.replaceOwned(u8, a, reply.link, "{api}", try f.url(a)) });
+        try asked.respond(sent, .{ .status = reply.status, .keep_alive = false, .extra_headers = extra.items });
     }
 
     /// Whether a route at `route` answers a request for `target`: its own path, with or without a
@@ -433,8 +437,9 @@ pub const Kept = struct { id: u64, name: []const u8, expired: bool = false };
 pub const page_size = 100;
 
 /// The routes of run `id`'s artifacts in `repository`, each of `kept` listed a page at a time as
-/// GitHub lists them: each page past the first by its own query, then the first by the path
-/// alone, which answers a listing read with any other query, or none, as its first page.
+/// GitHub lists them, each page's Link header naming the next: each page past the first by its
+/// own query, then the first by the path alone, which answers the listing asked with any other
+/// query, or none, as its first page.
 pub fn runArtifacts(a: std.mem.Allocator, repository: []const u8, id: u64, kept: []const Kept) ![]const FakeGitHub.Route {
     const path = try a.print("/repos/{s}/actions/runs/{d}/artifacts", .{ repository, id });
     var routes: std.ArrayList(FakeGitHub.Route) = .empty;
@@ -446,13 +451,15 @@ pub fn runArtifacts(a: std.mem.Allocator, repository: []const u8, id: u64, kept:
         try body.print(a, "{{\"total_count\":{d},\"artifacts\":[", .{kept.len});
         for (on, 0..) |one, n| try body.print(a, "{s}{{\"id\":{d},\"name\":\"{s}\",\"expired\":{s}}}", .{ if (n == 0) "" else ",", one.id, one.name, if (one.expired) "true" else "false" });
         try body.appendSlice(a, "]}");
-        const reply = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = body.items }});
+        const last = from + on.len == kept.len;
+        const link = if (last) "" else try a.print("<{{api}}{s}?per_page={d}&page={d}>; rel=\"next\"", .{ path, page_size, page + 1 });
+        const reply = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = body.items, .link = link }});
         if (page == 1) {
             try routes.append(a, .{ .target = path, .replies = reply });
         } else {
             try routes.insert(a, routes.items.len - 1, .{ .target = try a.print("{s}?per_page={d}&page={d}", .{ path, page_size, page }), .replies = reply });
         }
-        if (on.len < page_size) return routes.items;
+        if (last) return routes.items;
     }
 }
 
