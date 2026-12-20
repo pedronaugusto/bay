@@ -21,8 +21,8 @@
         },
 
         .hold = .{
-            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.1#7dea5ece04656913aae99db3636be119d0fd68f2",
-            .hash = "hold-0.2.1-jtBieu7_BQBbePRjYbzvsSr2DEB-lyjW6RbaotQSFLFl",
+            .url = "git+https://github.com/pedronaugusto/hold#07b9d963c60ee1c21306b94c656e9d21dc76e118",
+            .hash = "hold-0.2.2-jtBieqAoBgDp6RCaa6p3vd9n32HkrJ350oeEpfUC7ial",
         },
 
         // Pinned at a commit that holds the fix of its lzma window's copy, which Zig 0.17.1's

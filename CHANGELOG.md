@@ -2,11 +2,19 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Pins hold 0.2.2.
+
 ### Fixed
 
 - `bay release` at a detached HEAD that the remote's tag of the manifest's version names finishes that release's GitHub Release from the tag alone, wherever the remote's branches stand, and makes it the repository's latest only where no tag names a later version: it was finished only from a branch whose remote head was the tag, so a release on a line beside the default branch (glint's v0.9.0 and v0.9.1), or one the default branch had moved past, could not be finished by bay.
 - Every GitHub listing bay reads follows its pages: a run's artifacts, the artifacts of a name, a run's jobs and the runs going. Each was read as its first page of a hundred, so `bay release` attached no file a proving run listed past its hundredth artifact, and a release proof could miss a job or a run. `bay release` says "with 1 file", not "with 1 files".
 - `bay audit` reads every security advisory a repository publishes: it read the first hundred, so a package with more was matched against part of them. Every listing bay reads follows the next page its `Link` header names, as GitHub pages a listing whether it counts its pages or passes a cursor, as advisories do; a next page off the API is refused, so the token goes nowhere else. `bay audit` reads GitHub's API at GITHUB_API_URL where it is set, as `bay release` does.
+
+### Security
+
+- A package bay unpacks (`bay fetch`, and a package Zig keeps that bay unpacks into its store) no longer leaves a symbolic link leading out of its tree. hold 0.2.1's extraction made a hard link to a symbolic link a tar had made over a written file, and checked that link's target only where the archive put it. From the hard link's shallower name, the target led anywhere outside the tree, for whatever then read or built the package. hold 0.2.2 makes a hard link only to a file the extraction wrote. A prebuilt pin's archive refuses every hard link and was never exposed. Zig's toolchains are verified by their minisign signature before they are unpacked.
 
 ## [0.3.1] - 2026-12-18
 
