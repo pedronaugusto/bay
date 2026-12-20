@@ -47,6 +47,44 @@ pub fn within(io: Io, deadline: Wait, comptime function: anytype, args: std.meta
     };
 }
 
+/// `function(args)` on `client`, given until `deadline` (`within`), asked once more on a fresh
+/// connection where it failed on a connection kept alive from an earlier request before any
+/// byte of an answer came (`error.HttpConnectionClosing`): a server closes an idle kept-alive
+/// connection when it likes (GitHub's API does, between a release's requests), and a request
+/// already on its way over it is answered by nothing. Only an idempotent `method`'s, which
+/// HTTP lets a client ask again when its connection closed before the answer (RFC 9110
+/// §9.2.2): asking it twice changes nothing asking it once did not. Once, and only where
+/// `client` held an idle connection the request could take; where it held none the connection
+/// was fresh, and one fresh connection closed unanswered is the server's answer, reported.
+/// The second asking takes a new connection: every idle one is closed first, as each may be
+/// as stale.
+pub fn keptAlive(client: *std.http.Client, method: std.http.Method, deadline: Wait, comptime function: anytype, args: std.meta.ArgsTuple(@TypeOf(function))) Within(function) {
+    const io = client.io;
+    const reused = method.idempotent() and try idle(client);
+    return within(io, deadline, function, args) catch |err| {
+        if (!reused or @as(anyerror, err) != error.HttpConnectionClosing) return err;
+        try closeIdle(client);
+        return within(io, deadline, function, args);
+    };
+}
+
+/// Whether `client` holds a connection kept alive and idle, which its next request may take.
+fn idle(client: *std.http.Client) Io.Cancelable!bool {
+    const pool = &client.connection_pool;
+    try pool.mutex.lock(client.io);
+    defer pool.mutex.unlock(client.io);
+    return pool.free_len != 0;
+}
+
+/// Closes every idle connection `client` keeps alive, so its next request opens a new one;
+/// the pool keeps its size.
+fn closeIdle(client: *std.http.Client) Io.Cancelable!void {
+    const pool = &client.connection_pool;
+    const size = pool.free_size;
+    try pool.resize(client.io, 0);
+    try pool.resize(client.io, size);
+}
+
 /// How a request the network failed before any answer (`transient`) is asked
 /// again: up to `tries` times in all, `wait` before the second and twice as
 /// long before each after it.

@@ -12,6 +12,16 @@
   is in a release's `site.json`.
 - Development on preflight 0.21.1, the workflow generated for it. ci/workflow.json gives the Linux release legs' measured seconds (`legs_seconds`, from the latest nightly) in place of `release_legs`, which preflight 0.21 refuses; each tier folds the legs into the fewest jobs they fit.
 
+### Fixed
+
+- A request to GitHub's API (`bay release`'s reads of a run, its jobs and artifacts, its
+  release) that goes out over a connection kept alive from the one before, which GitHub has
+  closed meanwhile, is asked once more on a new connection: it failed with `could not reach
+  …: HttpConnectionClosing` (relic v0.30.0's release, twice in a row). Only an idempotent
+  request (a GET) is asked again, once, and only where its connection was one kept alive and
+  closed before any byte of an answer, as HTTP allows (RFC 9110 §9.2.2); a new connection
+  closed unanswered is reported as before.
+
 ## [0.3.2] - 2026-12-20
 
 ### Changed

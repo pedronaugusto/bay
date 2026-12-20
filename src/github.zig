@@ -193,8 +193,9 @@ fn request(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
     const deadline = api.deadline.saturatingAdd(download.Wait.literal("1s").saturatingMul(sends));
     // Given `deadline` for all of its answer: a connection gone silent is a look unanswered,
     // which the caller looks again after, where it would wait on it for good.
-    const result = download.within(api.client.proxied.io, deadline, std.http.Client.fetch, .{
-        api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url})),
+    const routed = api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url}));
+    const result = download.keptAlive(routed, method, deadline, std.http.Client.fetch, .{
+        routed,
         .{
             .location = .{ .url = url },
             .method = method,
@@ -386,7 +387,8 @@ fn getPage(api: Api, url: []const u8, problem: *Problem) Error!Page {
             return .{ .status = status, .body = body, .next = next };
         }
     };
-    return download.within(api.client.proxied.io, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
+    const routed = api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url}));
+    return download.keptAlive(routed, .GET, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.StreamTooLong => fail(a, problem, "{s} answered more than {d} bytes", .{ url, page_bytes }),
         error.Timeout => fail(a, problem, "{s} did not answer within {f}", .{ url, api.deadline }),
@@ -515,7 +517,8 @@ fn artifactLocation(api: Api, repository: []const u8, id: u64, problem: *Problem
             return .{ .status = response.head.status, .location = if (response.head.location) |to| try on.a.dupe(u8, to) else null };
         }
     };
-    const answer = download.within(api.client.proxied.io, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
+    const routed = api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url}));
+    const answer = download.keptAlive(routed, .GET, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Timeout => return fail(a, problem, "{s} did not answer within {f}", .{ url, api.deadline }),
         else => return fail(a, problem, "could not reach {s}: {t}", .{ url, err }),
@@ -739,4 +742,109 @@ test "a repository's advisories are read past the first hundred, each page the c
     try std.testing.expectEqual(null, elsewhere.failed);
     try std.testing.expectError(error.GitHub, refused);
     try std.testing.expect(std.mem.find(u8, problem.what, "names its next page off the API, at https://elsewhere.invalid/") != null);
+}
+
+test "a GET whose kept-alive connection GitHub closed unanswered is asked once more on a fresh one; a fresh connection closed unanswered is reported, not asked again" {
+    // A server on the loopback that takes a connection for each entry of `keeps` in turn and reads
+    // a request on it. Where the entry is true it answers it, keeps the connection alive, and
+    // reads the client's next request on it, then closes it unanswered, as GitHub's API closes
+    // an idle kept-alive connection; where false it closes after the request, unanswered.
+    const ClosingServer = struct {
+        server: Io.net.Server,
+        keeps: []const bool,
+        /// The bodies answered, one for each answer, in turn.
+        bodies: []const []const u8,
+        accepted: usize = 0,
+        requests: usize = 0,
+        answered: usize = 0,
+        /// What stopped `serve`, for the test to fail on.
+        failed: ?anyerror = null,
+
+        fn serve(s: *@This()) void {
+            s.answer() catch |err| {
+                s.failed = err;
+            };
+        }
+
+        fn answer(s: *@This()) !void {
+            const io = std.testing.io;
+            for (s.keeps) |keeps| {
+                const stream = try s.server.accept(io);
+                defer stream.close(io);
+                s.accepted += 1;
+                var in: [16 * 1024]u8 = undefined;
+                var reader = stream.reader(io, &in);
+                try head(&reader.interface);
+                s.requests += 1;
+                if (!keeps) continue;
+                const body = s.bodies[s.answered];
+                s.answered += 1;
+                var out: [4096]u8 = undefined;
+                var writer = stream.writer(io, &out);
+                try writer.interface.print("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {d}\r\n\r\n{s}", .{ body.len, body });
+                try writer.interface.flush();
+                // The client's next request over the kept-alive connection, never answered; or
+                // the client closing it, idle, at the end.
+                head(&reader.interface) catch |err| switch (err) {
+                    error.EndOfStream => continue,
+                    else => return err,
+                };
+                s.requests += 1;
+            }
+        }
+
+        /// Reads a request's head, through its blank line.
+        fn head(reader: *Io.Reader) !void {
+            var last: [4]u8 = @splat(0);
+            while (!std.mem.eql(u8, &last, "\r\n\r\n")) {
+                @memmove(last[0..3], last[1..4]);
+                last[3] = try reader.takeByte();
+            }
+        }
+    };
+
+    const io = std.testing.io;
+    // A request given up leaves its connection to the arena, as bay's own allocator holds it.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    const run_body = "{\"id\":7,\"head_sha\":\"1111111111111111111111111111111111111111\",\"status\":\"completed\",\"conclusion\":\"success\"}";
+
+    // Three requests: a run, the run again, its jobs (a listing's page). The second and the third
+    // each go out over the connection the one before kept alive, which the server closes
+    // unanswered, and each is asked again on a fresh connection: three connections, five requests.
+    var closing: ClosingServer = .{ .server = try loopback.listen(io, .{}), .keeps = &.{ true, true, true }, .bodies = &.{ run_body, run_body, "{\"jobs\":[]}" } };
+    defer closing.server.deinit(io);
+    var client: download.Client = try .init(a, io, &environ);
+    const thread = try std.Thread.spawn(.{}, ClosingServer.serve, .{&closing});
+    const api: Api = .{ .client = &client, .a = a, .base = try a.print("http://127.0.0.1:{d}", .{closing.server.socket.address.getPort()}), .token = "t" };
+    var problem: Problem = .{};
+    const first = run(api, "o/r", 7, &problem);
+    const again = run(api, "o/r", 7, &problem);
+    const listed = jobs(api, "o/r", 7, &problem);
+    // Closes the last connection, idle, which ends the server.
+    client.deinit();
+    thread.join();
+    try std.testing.expectEqual(null, closing.failed);
+    if (first) |_| {} else |_| std.debug.print("{s}\n", .{problem.what});
+    try std.testing.expectEqual(7, (try first).id);
+    try std.testing.expectEqual(7, (try again).id);
+    try std.testing.expectEqual(0, (try listed).len);
+    try std.testing.expectEqual(3, closing.accepted);
+    try std.testing.expectEqual(5, closing.requests);
+
+    // A fresh connection closed unanswered is the server's answer: reported, and asked no more.
+    var fresh: ClosingServer = .{ .server = try loopback.listen(io, .{}), .keeps = &.{false}, .bodies = &.{} };
+    defer fresh.server.deinit(io);
+    var second_client: download.Client = try .init(a, io, &environ);
+    defer second_client.deinit();
+    const second = try std.Thread.spawn(.{}, ClosingServer.serve, .{&fresh});
+    const unanswered = run(.{ .client = &second_client, .a = a, .base = try a.print("http://127.0.0.1:{d}", .{fresh.server.socket.address.getPort()}), .token = "t", .deadline = .literal("2s") }, "o/r", 7, &problem);
+    second.join();
+    try std.testing.expectEqual(null, fresh.failed);
+    try std.testing.expectError(error.GitHub, unanswered);
+    try std.testing.expect(std.mem.find(u8, problem.what, "HttpConnectionClosing") != null);
+    try std.testing.expectEqual(1, fresh.accepted);
 }
