@@ -21,6 +21,12 @@
   request (a GET) is asked again, once, and only where its connection was one kept alive and
   closed before any byte of an answer, as HTTP allows (RFC 9110 §9.2.2); a new connection
   closed unanswered is reported as before.
+- A release whose CHANGELOG section is longer than a GitHub Release holds (125,000 characters,
+  its proving runs counted) gets a GitHub Release that says so in one line and links the
+  section in CHANGELOG.md at the tag, by the anchor GitHub gives its heading, the runs named
+  after it: GitHub refused the Release (422, `body is too long`) after the tag was pushed
+  (relic's 0.30.0 section, 296,390 characters). A section that fits is the Release's notes
+  whole, as before; none is cut short.
 
 ## [0.3.2] - 2026-12-20
 

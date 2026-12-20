@@ -168,6 +168,39 @@ pub fn released(text: []const u8, version: std.SemanticVersion) ?[]const u8 {
     return std.mem.trim(u8, text[range.start..range.end], " \t\r\n");
 }
 
+/// The anchor GitHub gives the heading of release `version`'s section where it shows `text`
+/// (CHANGELOG.md at a tag), so a link reaches the section: `0300---2026-12-20` for
+/// `## [0.30.0] - 2026-12-20`. Null where no section releases it.
+pub fn releasedAnchor(a: std.mem.Allocator, text: []const u8, version: std.SemanticVersion) error{OutOfMemory}!?[]const u8 {
+    const range = findReleased(text, version) orelse return null;
+    const end = std.mem.findScalarPos(u8, text, range.heading, '\n') orelse text.len;
+    return try anchor(a, std.mem.trim(u8, text[range.heading + "## ".len .. end], " \t\r"));
+}
+
+/// GitHub's anchor of a Markdown heading's text: lowercased, each space a hyphen, and every
+/// character but a letter, a digit, a hyphen and an underscore dropped (a byte past ASCII is
+/// kept, as GitHub keeps a letter of any script).
+fn anchor(a: std.mem.Allocator, heading: []const u8) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (heading) |byte| switch (byte) {
+        'a'...'z', '0'...'9', '-', '_' => try out.append(a, byte),
+        'A'...'Z' => try out.append(a, std.ascii.toLower(byte)),
+        ' ' => try out.append(a, '-'),
+        0x80...0xff => try out.append(a, byte),
+        else => {},
+    };
+    return out.items;
+}
+
+test "a released section's anchor is GitHub's of its heading" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const text = "# Changelog\n\n## [Unreleased]\n\n## [0.30.0] - 2026-12-20\n\n### Added\n\n- A step.\n\n## [0.3.0_beta] Café\n";
+    try std.testing.expectEqualStrings("0300---2026-12-20", (try releasedAnchor(arena.allocator(), text, .{ .major = 0, .minor = 30, .patch = 0 })).?);
+    try std.testing.expectEqual(null, try releasedAnchor(arena.allocator(), text, .{ .major = 0, .minor = 31, .patch = 0 }));
+    try std.testing.expectEqualStrings("030_beta-café", try anchor(arena.allocator(), "[0.3.0_beta] Café"));
+}
+
 /// Release `version`'s section of `text`, null where none releases it.
 fn findReleased(text: []const u8, version: std.SemanticVersion) ?Range {
     var offset: usize = 0;

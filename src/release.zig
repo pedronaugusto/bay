@@ -1158,8 +1158,7 @@ fn publishRelease(c: Context, url: []const u8, tag: []const u8, version: std.Sem
     const section_notes = changelog.released(log, version) orelse try say.fail(c.io, "CHANGELOG.md has no section for {s}: the GitHub Release takes its notes from it", .{tag});
     const message = (try git(c, &.{ "for-each-ref", "--format=%(contents)", try c.a.print("refs/tags/{s}", .{tag}) })).out;
     const runs = try runsOf(c.a, message);
-    var notes: []const u8 = section_notes;
-    if (runs.len != 0) notes = try c.a.print("{s}\n\nProved by the runs on GitHub of the head it is cut from: {s}", .{ section_notes, try std.mem.join(c.a, ", ", runs) });
+    const notes = try releaseNotes(c.a, section_notes, runs, repository, tag, try changelog.releasedAnchor(c.a, log, version) orelse "");
     var client: download.Client = try .init(c.a, c.io, c.environ);
     defer client.deinit();
     const base = c.environ.get("GITHUB_API_URL") orelse "";
@@ -1171,6 +1170,53 @@ fn publishRelease(c: Context, url: []const u8, tag: []const u8, version: std.Sem
         error.GitHub => try say.fail(c.io, "{s} is tagged and pushed, and its GitHub Release is not finished: {s}; bay release at {s} finishes it", .{ tag, problem.what, tag }),
     };
     try say.note(c.io, "{s} on GitHub: {s}{s}", .{ tag, page, if (assets.len == 0) "" else try c.a.print(", with {d} file{s}", .{ assets.len, if (assets.len == 1) "" else "s" }) });
+}
+
+/// The most characters GitHub takes in a Release's body: a longer one is refused (422, "body is
+/// too long (maximum is 125000 characters)").
+const release_body_limit = 125_000;
+
+/// A release's notes as its GitHub Release takes them: its CHANGELOG section (`notes`), and
+/// the runs that prove it (`runs`). Where that is longer than a Release holds
+/// (`release_body_limit`), one line says so in its place and links the section in CHANGELOG.md
+/// at the tag (`anchor`, `changelog.releasedAnchor`), the runs after it: never a part of the
+/// section, which would end mid-entry unsaid, and never a Release refused after the tag is
+/// pushed (relic's 0.30.0 section was 296,390 characters).
+fn releaseNotes(a: std.mem.Allocator, notes: []const u8, runs: []const []const u8, repository: []const u8, tag: []const u8, anchor: []const u8) error{OutOfMemory}![]const u8 {
+    const proved = if (runs.len == 0) "" else try a.print("\n\nProved by the runs on GitHub of the head it is cut from: {s}", .{try std.mem.join(a, ", ", runs)});
+    const whole = try std.mem.concat(a, u8, &.{ notes, proved });
+    const length = characters(whole);
+    if (length <= release_body_limit) return whole;
+    return a.print("The notes of {s} are {d} characters, more than a GitHub Release holds ({d}): they are [its section of CHANGELOG.md](https://github.com/{s}/blob/{s}/CHANGELOG.md#{s}).{s}", .{ tag, length, release_body_limit, repository, tag, anchor, proved });
+}
+
+/// `text`'s length as GitHub counts a body's characters, never fewer: UTF-16 code units (a
+/// character past the Basic Multilingual Plane is two), or its bytes where it is no UTF-8.
+fn characters(text: []const u8) usize {
+    return std.unicode.calcUtf16LeLen(text) catch text.len;
+}
+
+test "a release's notes past what a GitHub Release holds are one line linking its section at the tag, the runs after it; notes that fit are whole" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const runs: []const []const u8 = &.{"https://github.com/o/relic/actions/runs/1"};
+    const fits = try releaseNotes(a, "### Fixed\n\n- A fix.", runs, "o/relic", "v0.30.0", "0300---2026-12-20");
+    try std.testing.expectEqualStrings("### Fixed\n\n- A fix.\n\nProved by the runs on GitHub of the head it is cut from: https://github.com/o/relic/actions/runs/1", fits);
+    // relic's 0.30.0: a section of entries past the limit.
+    var long_section: std.ArrayList(u8) = .empty;
+    try long_section.appendSlice(a, "### Changed\n");
+    while (long_section.items.len <= release_body_limit) try long_section.appendSlice(a, "\n- An entry of the release, one of hundreds, each a few lines long and every one of them kept.");
+    const long = try releaseNotes(a, long_section.items, runs, "o/relic", "v0.30.0", "0300---2026-12-20");
+    try std.testing.expect(long.len <= release_body_limit);
+    try std.testing.expectEqualStrings(try a.print("The notes of v0.30.0 are {d} characters, more than a GitHub Release holds (125000): they are [its section of CHANGELOG.md](https://github.com/o/relic/blob/v0.30.0/CHANGELOG.md#0300---2026-12-20).\n\nProved by the runs on GitHub of the head it is cut from: https://github.com/o/relic/actions/runs/1", .{characters(long_section.items) + fits.len - "### Fixed\n\n- A fix.".len}), long);
+    // Exactly the limit fits; the runs count toward it.
+    const at_limit = try a.alloc(u8, release_body_limit);
+    @memset(at_limit, 'x');
+    try std.testing.expectEqual(release_body_limit, (try releaseNotes(a, at_limit, &.{}, "o/relic", "v0.30.0", "a")).len);
+    try std.testing.expect(std.mem.startsWith(u8, try releaseNotes(a, at_limit, runs, "o/relic", "v0.30.0", "a"), "The notes of v0.30.0 are "));
+    // A character past the Basic Multilingual Plane counts twice, as GitHub counts it.
+    try std.testing.expectEqual(2, characters("\u{1F600}"));
 }
 
 /// The prefix of an artifact a proving run offers its release: `release-<file>` is attached
