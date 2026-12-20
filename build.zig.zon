@@ -1,6 +1,6 @@
 .{
     .name = .bay,
-    .version = "0.3.1",
+    .version = "0.3.2",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0xe12d5522677902bb,
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
@@ -21,8 +21,8 @@
         },
 
         .hold = .{
-            .url = "git+https://github.com/pedronaugusto/hold#07b9d963c60ee1c21306b94c656e9d21dc76e118",
-            .hash = "hold-0.2.2-jtBieqAoBgDp6RCaa6p3vd9n32HkrJ350oeEpfUC7ial",
+            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.2#5dd975d22140014d123e1394852889527b8526b4",
+            .hash = "hold-0.2.2-jtBieh8vBgA0BUsv94KsTf3quo07VRj68e1glZ8zwaPc",
         },
 
         // Pinned at a commit that holds the fix of its lzma window's copy, which Zig 0.17.1's
