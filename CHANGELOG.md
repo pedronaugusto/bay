@@ -2,8 +2,11 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
 ### Changed
 
+- Pins ensign 0.4.2 and airlock 0.8.2 and hold 0.2.3 and warp 0.5.2 and strand 0.16.1 and almanac 0.1.1 and aegis 0.5.1.
 - `bay --workspace release` asks its members to be gated alike, not to name one policy: every member names the same
   `"policy"` in its ci/preflight.json, whatever its value. A member with none, one whose file bay cannot read, or
   members naming different policies refuse the train before anything moves, each member named with the policy it

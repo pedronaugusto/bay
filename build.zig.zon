@@ -1,35 +1,35 @@
 .{
     .name = .bay,
-    .version = "0.3.2",
+    .version = "0.4.0",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0xe12d5522677902bb,
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.0#a5e31b494b9a1eda241e9c9dc2b2920a486fe0fe",
-            .hash = "aegis-0.5.0-rsxourRYDgBBm4yeSU1kWElAmUuEXC6qoeZPs_FVLRUs",
+            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.1#1114a8af2ebaa48bee6aa21ba89f077ed6ea65a0",
+            .hash = "aegis-0.5.1-rsxourZqDgA5PtZgqxWGXDk3Pi5lhNR_x5RuATjKxETM",
         },
 
         .ensign = .{
-            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.1#45d8faea58d7a5c1b94367dd075007ec50bc02f1",
-            .hash = "ensign-0.4.1-6eMTDzO-BQCAFlVHXFEpPg2KC6_871srsftzdW34kbQc",
+            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.2#ab4bff331e9de7793e88ffb994357110c1526376",
+            .hash = "ensign-0.4.2-6eMTDybABQDqcoxem_cOyWsedvvCv9bh2jbskj6ItdyF",
         },
 
         .airlock = .{
-            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.8.1#2d40a1238a7bf3b0d3f79248831407be14c4d55d",
-            .hash = "airlock-0.8.1-rfvu6BF3CQBEYeuUkSX68kuLDljZNXnJB5VTdM_WEmSm",
+            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.8.2#8d752e311f69d4284e0fd05b4c97cc8604910a66",
+            .hash = "airlock-0.8.2-rfvu6JV4CQDWNbatvWMFVQ_G3llS7a5u0DiR4l_oqLji",
         },
 
         .hold = .{
-            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.2#5dd975d22140014d123e1394852889527b8526b4",
-            .hash = "hold-0.2.2-jtBieh8vBgA0BUsv94KsTf3quo07VRj68e1glZ8zwaPc",
+            .url = "git+https://github.com/pedronaugusto/hold?ref=v0.2.3#352f1134bb2cc562b6f020240c2b5f9662a9a3de",
+            .hash = "hold-0.2.3-jtBiek4xBgDqEKbPkP7BlI305nkeWA4zYKSZBQa9RzOs",
         },
 
         // Pinned at a commit that holds the fix of its lzma window's copy, which Zig 0.17.1's
         // archive met, and preflight's pin of it; the train moves it onto warp's version commit.
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.1#f1411177677ec7a239fdf75f4047818c47642d8c",
-            .hash = "warp-0.5.1-JASxFfyOMQDJ44tlaSHKGqzZWTvSWSE5o92S8FRsdjG1",
+            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.2#76c7f7cd3dfce48b7b79a1df5988e02869b8bf7e",
+            .hash = "warp-0.5.2-JASxFb6WMQAYYeKqbndg4FWu-FBn7U3S6PeXc5d5euXT",
         },
 
         // JSON and ZON read and written bounded: GitHub's answers, the toolchain and NuGet
@@ -37,15 +37,15 @@
         // records. Pinned at its land/strand-train commit, which the train moves onto strand's
         // version commit.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.0#365a9ad7fcb81ef904dc4be2d8e84e3b69bc6766",
-            .hash = "strand-0.16.0-8LNWVkFxJwAp0syZC7LcgCimDTBisxYJ5K2rTmOe0WQp",
+            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.1#77aa2a51792e651fe74135257894cc9b9f64f65c",
+            .hash = "strand-0.16.1-8LNWVm5zJwD60l37Fxj7RuKwnpMSOsjaAVuI_fLEzUos",
         },
 
         // The UTC dates and times bay writes: a release's date, when a lock was taken, and the
         // earliest a dispatched run can have been made.
         .almanac = .{
-            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.1.0#5a1d37178fd92285239255fcc5732e3092ec1648",
-            .hash = "almanac-0.1.0-sQeSOV6ECgAZO01NEt__55xVYapL91POS9G0VdwW-9S5",
+            .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.1.1#540c474041e3afbeba21dffe5b136056b435e960",
+            .hash = "almanac-0.1.1-sQeSOUaGCgA4V_t2vKO005iL4P9BT7VdnXfUPK6L5wCr",
         },
     },
     .dev_dependencies = .{
