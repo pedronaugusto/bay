@@ -195,7 +195,7 @@ pub fn gitPin(f: *Fixture, key: []const u8, url: []const u8) ![]const u8 {
     return f.a.print(".{s} = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ key, field(entry, ".url = \""), field(entry, ".hash = \"") });
 }
 
-/// cloak's history as the family had it: v0.22.2; a fix on a branch of it whose manifest
+/// cloak's history as it was: v0.22.2; a fix on a branch of it whose manifest
 /// still says 0.22.2; v0.23.0 on main; and strict, v0.23.0 with the fix merged, whose
 /// manifest says 0.23.0 as the tag's does. Its source says which version and whether the fix is in.
 pub const Cloak = struct { url: []const u8, fix: []const u8, strict: []const u8 };

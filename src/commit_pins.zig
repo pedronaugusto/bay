@@ -1,5 +1,5 @@
 //! The allowance of development pins at a commit (one way to release, step 1): until the
-//! development tools below are released, a family package is developed against their
+//! development tools below are released, a package is developed against their
 //! unreleased heads. A release reads it for the development pins it takes at a commit; a
 //! train reads it for its order, a tool whose release is still to come going after the
 //! members it is developed with, since its own development pins have no allowance.

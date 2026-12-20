@@ -6,7 +6,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 
 /// A group of the section, in the order a release writes them: breaking
-/// changes first, as the family writes them, then Keep a Changelog's own.
+/// changes first, then Keep a Changelog's own.
 pub const Group = enum {
     breaking,
     added,

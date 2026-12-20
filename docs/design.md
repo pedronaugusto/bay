@@ -156,9 +156,10 @@ else reads them, and `bay audit releases` checks that it was so.
   refused. A release found on the remote is confirmed and tagged here. A commit checked green whose landing failed is
   recorded in bay's data directory and landed next time without a second check: only the same user can write the
   record, and that user can push with git anyway.
-- **The train**, `bay --workspace release`: the family as one batch. Refused first: a member without
-  `"policy": "family"` in its `ci/preflight.json` (the key preflight's configuration and build both read; bay never
-  writes it), off its default branch or its line's maintenance branch, dirty or behind; then the family is built once in the workspace at the commits it
+- **The train**, `bay --workspace release`: the workspace's members as one batch, gated alike. Refused first: a
+  member whose `"policy"` in its `ci/preflight.json` is missing or differs from the others' (the key preflight's
+  configuration and build both read, any value so long as every member names the same; bay never
+  writes it), off its default branch or its line's maintenance branch, dirty or behind; then the batch is built once in the workspace at the commits it
   releases (the dry run's plan: each member resolved as its run on GitHub resolves it, with no workspace, its pins fetched as pinned and the batch members before it at their version commits, made on their heads, which a workspace member built from its tree would hide; each member's release commit made in a copy, pinned as the train pins it, and built in the member's Zig cache, members with nothing between them at once within the train's `--jobs`, each build given its share and its output written whole, in train order; one built before at the same inputs, its tree, the trees of the members it builds with, its Zig and bay, is not built again, until a train releases every member). In dependency order each member is pinned at the version commits of the batch members it depends on, as
   their tags will pin them (`?ref=vX.Y.Z#<commit>`: Zig fetches the commit and never reads the ref, so the pin
   fetches before the tag exists and is byte for byte the tag's pin after), tidied to the releases there are (one
@@ -228,7 +229,7 @@ checked against what the publisher signs.
 
 ## Rules
 
-- bay is a toolchain package: its runtime closure is std and the family's toolchain packages (aegis, ensign, airlock,
+- bay is a toolchain package: its runtime closure is std and the toolchain packages it is built on (aegis, ensign, airlock,
   hold, warp), never cloak or anything above them; what needs more (a CMS check) is a separate tool bay runs.
 - bay writes only its own package's files, its `.zig-cache/bay`, Zig's cache and bay's data directory; everything in
   the data directory is a cache, safe to delete, except the record of a gated release waiting for its push.

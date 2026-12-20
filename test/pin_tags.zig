@@ -23,7 +23,7 @@ fn pinnedAtCommit(w: *World) ![]const u8 {
     try w.change("shakedown", "### Added\n\n- A thing to come.\n");
     try w.git("shakedown", &.{ "push", "--quiet", "origin", "main" });
     try w.package("user", "0.1.0", "");
-    try worlds.familyPolicy(w, "user", "family");
+    try worlds.setPolicy(w, "user", "shared");
     try w.change("user", "### Fixed\n\n- A fix.\n");
     const commit = try w.head("shakedown");
     try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--dev", try w.f.a.print("{s}#{s}", .{ try w.pinUrl("shakedown"), commit }) })));
@@ -93,7 +93,7 @@ test "a train's plan holds a member it pushes with no tag to the tags its pins n
     const commit = try pinnedAtCommit(&w);
     try w.f.write("user", "CHANGELOG.md", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n### Added\n\n- First.\n");
     try w.package("tool", "0.1.0", "");
-    try worlds.familyPolicy(&w, "tool", "family");
+    try worlds.setPolicy(&w, "tool", "shared");
     try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--dev", try w.f.a.print("{s}?ref=v0.1.0", .{try w.pinUrl("tool")}) })));
     try w.change("tool", "### Fixed\n\n- A fix.\n");
     try w.git("tool", &.{ "push", "--quiet", "origin", "main" });

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- `bay --workspace release` asks its members to be gated alike, not to name one policy: every member names the same
+  `"policy"` in its ci/preflight.json, whatever its value. A member with none, one whose file bay cannot read, or
+  members naming different policies refuse the train before anything moves, each member named with the policy it
+  names. A train that passed before passes as is.
 - Development on preflight 0.23.1, the workflow generated for it; `site` in ci/preflight.json says what the package
   is in a release's `site.json`.
 - Development on preflight 0.21.1, the workflow generated for it. ci/workflow.json gives the Linux release legs' measured seconds (`legs_seconds`, from the latest nightly) in place of `release_legs`, which preflight 0.21 refuses; each tier folds the legs into the fewest jobs they fit.

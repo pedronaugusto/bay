@@ -141,7 +141,7 @@ fn relayAll(io: Io, child: *std.process.Child, streams: []const Io.File, fed: ?*
 }
 
 /// The most a bundle holds: the package repository's history to the release commit. The
-/// family's largest is warp's, about 120 MiB; a repository past this is refused, not read.
+/// largest measured is warp's, about 120 MiB; a repository past this is refused, not read.
 const bundle_limit: usize = 1 << 30;
 
 /// Gates the bundle's commit on `machine`; whether its gate is green. Its lines go to `output`.

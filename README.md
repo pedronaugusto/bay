@@ -418,10 +418,11 @@ that runs bay there and a directory there for its copies:
 The version commit reaches each as a git bundle on that command's stdin, and every machine
 gates at once with this one, its lines named; the tag waits for all of them.
 
-`bay --workspace release` releases the family together, as one batch. Each member says it
-is the family's, `"policy": "family"` in its `ci/preflight.json`, and each is on its
+`bay --workspace release` releases the workspace's members together, as one batch, so they
+must be gated alike: each names the same `"policy"` in its `ci/preflight.json`, whatever its
+value (a member with none, or another, is refused by name), and each is on its
 remote's default branch or its line's maintenance branch, clean and not behind it, or
-nothing moves; then the family is built
+nothing moves; then the batch is built
 once in the workspace at the commits it releases: the dry run's plan, each member's release
 commit made in a copy, pinned as the train pins it, and built (`bay fetch`, `bay check`) in
 the member's own Zig cache. Members with nothing between them build at once, each as soon as

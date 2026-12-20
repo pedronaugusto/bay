@@ -14,7 +14,7 @@ const contains = release_world.contains;
 const expectContains = release_world.expectContains;
 const expectLacks = release_world.expectLacks;
 const today = release_world.today;
-const familyPolicy = release_world.familyPolicy;
+const setPolicy = release_world.setPolicy;
 const FakeGitHub = release_world.FakeGitHub;
 const onGitHub = release_world.onGitHub;
 
@@ -30,14 +30,14 @@ test "a train releases a member's maintenance line from its line's branch, and p
     try w.git("b", &.{ "add", "." });
     try w.git("b", &.{ "commit", "--quiet", "-m", "Pin" });
     try w.git("b", &.{ "push", "--quiet", "origin", "main" });
-    try familyPolicy(&w, "b", "family");
+    try setPolicy(&w, "b", "shared");
     try w.change("a", "### Breaking\n\n- A new line.\n");
     try std.testing.expect(succeeded(try w.releaseIn("a", &.{})));
     const a_main = try w.remoteAt("a", "refs/heads/main");
     // a's 0.1 line takes a fix on its branch, made from its last tag.
     try w.git("a", &.{ "checkout", "--quiet", "-b", "line/0.1", "v0.1.0" });
     try w.f.tmp.dir.createDirPath(w.f.io, "a/ci");
-    try w.f.write("a", "ci/preflight.json", "{\n  \"policy\": \"family\",\n  \"glint\": {}\n}\n");
+    try w.f.write("a", "ci/preflight.json", "{\n  \"policy\": \"shared\",\n  \"glint\": {}\n}\n");
     try w.git("a", &.{ "add", "." });
     try w.git("a", &.{ "commit", "--quiet", "-m", "Policy" });
     try w.git("a", &.{ "push", "--quiet", "--set-upstream", "origin", "line/0.1" });
@@ -81,22 +81,23 @@ test "a workspace's train releases its members in order, each pinned at the rele
     try w.git("a", &.{ "commit", "--quiet", "-m", "Develop with c" });
     try w.git("a", &.{ "push", "--quiet", "origin", "main" });
     try w.f.write(".", "bay.work", ".{ .members = .{ \"c\", \"b\", \"a\" } }\n");
-    // Each member says it is the family's, in its own ci/preflight.json; one that does not, or
-    // names another policy, refuses the train before anything moves, its dry run too.
-    for ([_][]const u8{ "b", "c" }) |dir| try familyPolicy(&w, dir, "family");
-    for ([_]struct { []const u8, []const u8 }{
-        .{ "", "the train releases the family's packages, and a has no \"policy\": \"family\" in ci/preflight.json: add it to each, so preflight gates it as the family's" },
-        .{ "famliy", "the train releases the family's packages, and the one policy is \"family\": a (\"famliy\") names another in ci/preflight.json" },
+    // A train releases packages gated alike: every member names the same policy in its own
+    // ci/preflight.json, whatever its value. One with none, or naming another, refuses the train
+    // before anything moves, its dry run too, each such member named.
+    for ([_][]const u8{ "b", "c" }) |dir| try setPolicy(&w, dir, "shared");
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "", &.{"a train releases packages gated alike, and a has no \"policy\" in ci/preflight.json: add \"shared\" to it, as the other members name"} },
+        .{ "famliy", &.{ "a train releases packages gated alike, and its members name 2 policies in ci/preflight.json: ", "a (\"famliy\")", "b and c (\"shared\")" } },
     }) |case| {
         const policy, const said = case;
-        if (policy.len != 0) try familyPolicy(&w, "a", policy);
+        if (policy.len != 0) try setPolicy(&w, "a", policy);
         for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |args| {
             const off = try w.f.bay(".", args);
             try std.testing.expect(refused(off));
-            try expectContains(off.stderr, said);
+            for (said) |part| try expectContains(off.stderr, part);
         }
     }
-    try familyPolicy(&w, "a", "family");
+    try setPolicy(&w, "a", "shared");
     try w.change("a", "### Fixed\n\n- A fix.\n");
     const heads = [_][]const u8{ try w.head("a"), try w.head("b"), try w.head("c") };
     // One member released alone would gate with the others' trees in place of its pins.
@@ -177,7 +178,7 @@ test "a train refuses a development pin on a member it builds at the pin, at a c
     try w.git("user", &.{ "add", "." });
     try w.git("user", &.{ "commit", "--quiet", "-m", "Develop with tool aside" });
     try w.git("user", &.{ "push", "--quiet", "origin", "main" });
-    for ([_][]const u8{ "tool", "user" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "tool", "user" }) |dir| try setPolicy(&w, dir, "shared");
     try w.change("user", "### Fixed\n\n- A fix.\n");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"tool\", \"user\" } }\n");
     const head = try w.head("user");
@@ -212,7 +213,7 @@ test "a train builds a member pinned below a released member at the pins it writ
     try w.git("mid", &.{ "commit", "--quiet", "-m", "Pin core" });
     try w.git("mid", &.{ "push", "--quiet", "origin", "main" });
     for ([_][]const u8{ "mid", "lib" }) |dir| try w.change(dir, "### Fixed\n\n- A fix.\n");
-    for ([_][]const u8{ "core", "mid", "lib" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "core", "mid", "lib" }) |dir| try setPolicy(&w, dir, "shared");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"mid\", \"lib\" } }\n");
     const train = try w.f.bay(".", &.{ "--workspace", "release" });
     if (!succeeded(train)) {
@@ -239,7 +240,7 @@ test "a train builds each member on the pins it moved it to, and one that does n
     try w.git("y", &.{ "push", "--quiet", "origin", "main" });
     for ([_][]const u8{ "x", "y" }) |dir| {
         try w.change(dir, "### Fixed\n\n- A fix.\n");
-        try familyPolicy(&w, dir, "family");
+        try setPolicy(&w, dir, "shared");
     }
     try w.f.write(".", "bay.work", ".{ .members = .{ \"x\", \"y\" } }\n");
     const head = try w.head("y");
@@ -301,7 +302,7 @@ test "a train lands each release commit built where its plan built it, so its la
         try w.git(dir, &.{ "commit", "--quiet", "-m", "Probe the check" });
         try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
         try w.change(dir, "### Fixed\n\n- A fix.\n");
-        try familyPolicy(&w, dir, "family");
+        try setPolicy(&w, dir, "shared");
     }
     try w.f.write(".", "bay.work", ".{ .members = .{ \"x\", \"y\" } }\n");
     const train = try w.f.bay(".", &.{ "--workspace", "release" });
@@ -346,7 +347,7 @@ test "a train run again builds only the release commits whose inputs changed sin
     try w.git("app", &.{ "push", "--quiet", "origin", "main" });
     for ([_][]const u8{ "core", "app" }) |dir| {
         try w.change(dir, "### Fixed\n\n- A fix.\n");
-        try familyPolicy(&w, dir, "family");
+        try setPolicy(&w, dir, "shared");
     }
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"app\" } }\n");
     const stopped = try w.f.bay(".", &.{ "--workspace", "release" });
@@ -382,7 +383,7 @@ fn stoppedAtApp(w: *World) !void {
     try w.git("app", &.{ "push", "--quiet", "origin", "main" });
     for ([_][]const u8{ "core", "app" }) |dir| {
         try w.change(dir, "### Fixed\n\n- A fix.\n");
-        try familyPolicy(w, dir, "family");
+        try setPolicy(w, dir, "shared");
     }
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"app\" } }\n");
     const first = try w.f.bay(".", &.{ "--workspace", "release" });
@@ -459,11 +460,11 @@ test "a train releases each member on the green runs of the head it is cut from;
     const a = arena.allocator();
     var w: World = try .init(a);
     defer w.deinit();
-    // core and b, both on GitHub and the family's, neither pinning the other, each change landed.
+    // core and b, both on GitHub and gated alike, neither pinning the other, each change landed.
     for ([_][]const u8{ "core", "b" }) |dir| {
         try w.package(dir, "0.1.0", "");
         _ = try onGitHub(&w, dir);
-        try familyPolicy(&w, dir, "family");
+        try setPolicy(&w, dir, "shared");
         try w.change(dir, "### Fixed\n\n- A fix.\n");
         try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
     }
@@ -501,7 +502,7 @@ test "a train's member moves its pin of a batch member from the head that member
     const a = arena.allocator();
     var w: World = try .init(a);
     defer w.deinit();
-    // b ships core; both on GitHub, both the family's.
+    // b ships core; both on GitHub, gated alike.
     try w.package("core", "0.1.0", "");
     const bare_core = try onGitHub(&w, "core");
     try w.package("b", "0.1.0", "");
@@ -509,7 +510,7 @@ test "a train's member moves its pin of a batch member from the head that member
     // b's workflow offers no ci tier to dispatch: no ci run warms its caches.
     try w.f.write("b", ".github/workflows/ci.yml", try std.mem.replaceOwned(u8, a, release_world.hosted_workflow, "options: [ci, release, nightly, fuzz]", "options: [release, nightly, fuzz]"));
     try w.git("b", &.{ "commit", "--quiet", "-am", "No ci tier" });
-    try familyPolicy(&w, "core", "family");
+    try setPolicy(&w, "core", "shared");
     try w.change("core", "### Fixed\n\n- A fix.\n");
     try w.git("core", &.{ "push", "--quiet", "origin", "main" });
     const core_url = try std.mem.replaceOwned(u8, a, bare_core, "\\", "/");
@@ -520,7 +521,7 @@ test "a train's member moves its pin of a batch member from the head that member
     try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try a.print("{s}#{s}", .{ core_repository, core_older }) })));
     try w.git("b", &.{ "add", "." });
     try w.git("b", &.{ "commit", "--quiet", "-m", "Develop with core" });
-    try familyPolicy(&w, "b", "family");
+    try setPolicy(&w, "b", "shared");
     try w.change("b", "### Fixed\n\n- A fix.\n");
     try w.git("b", &.{ "push", "--quiet", "origin", "main" });
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");

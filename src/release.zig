@@ -1945,10 +1945,10 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
     }
 }
 
-/// `bay --workspace release`: the family released together, as one batch. Every member says it
-/// is the family's (`"policy": "family"` in its ci/preflight.json), or nothing moves; a member
+/// `bay --workspace release`: the workspace's members released together, as one batch. Every
+/// member names the same policy (`"policy"` in its ci/preflight.json), or nothing moves; a member
 /// off its remote's default branch, with changes, or behind its remote is refused before
-/// anything moves; and the family is built once in the workspace at the commits it releases
+/// anything moves; and the batch is built once in the workspace at the commits it releases
 /// (the dry run's plan: each member's release commit made in a copy, pinned as the train pins
 /// it, and built). Then:
 /// 1. each member in order, after the members it ships and is developed with, is pinned at
@@ -1964,7 +1964,7 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
 pub fn train(c: Context, options: Options) !u8 {
     const directories = try workspace.all(c.io, c.a, c.package) orelse try say.fail(c.io, "no {s} here or in any directory above", .{workspace.file_name});
     const cars = try each.train(c.io, c.a, directories);
-    try familyPolicy(c, cars);
+    try samePolicy(c, cars);
     if (options.dry_run) return trainPlan(c, cars, options.jobs);
     // One train in a workspace at a time: a second would land the same members at once.
     var held = try lock.hold(c.io, c.a, c.environ, .train, (try workspace.fileOf(c.io, c.a, c.package)).?); // safe: `all` found it above
@@ -1977,7 +1977,7 @@ pub fn train(c: Context, options: Options) !u8 {
             else => return err,
         };
     }
-    // The family, built once in the workspace at the commits the batch releases: the plan, each
+    // The batch, built once in the workspace at the commits it releases: the plan, each
     // member's release commit made in a copy with the pins the train writes, and built. A member
     // built in its own tree would still pin the members before it where it stands, and a pin
     // below one's tree is two copies of it in one build.
@@ -2036,26 +2036,47 @@ pub fn train(c: Context, options: Options) !u8 {
     return if (failed) 1 else 0;
 }
 
-/// A train's members are the family's packages, and each says so itself: `"policy": "family"`
-/// in its `ci/preflight.json`, the one key preflight's configuration and build both read. A
-/// member without it would be gated with a stranger's defaults, unseen, so the train is refused
-/// first, each such member named. bay never writes the key.
-fn familyPolicy(c: Context, cars: []const each.Car) !void {
+/// A train releases packages gated alike, and each says how itself: the same `"policy"` in every
+/// member's `ci/preflight.json`, the one key preflight's configuration and build both read, whatever
+/// its value. A member without one, whose file bay cannot read, or naming a policy the others do
+/// not would be gated unlike the rest, unseen, so the train is refused first, each such member
+/// named. bay never writes the key.
+fn samePolicy(c: Context, cars: []const each.Car) !void {
     var missing: std.ArrayList([]const u8) = .empty;
-    var wrong: std.ArrayList([]const u8) = .empty;
+    var unreadable: std.ArrayList([]const u8) = .empty;
+    // Each policy named, in the order members first name it, with the members naming it.
+    var policies: std.ArrayList([]const u8) = .empty;
+    var members: std.ArrayList(std.ArrayList([]const u8)) = .empty;
     for (cars) |car| switch (try policyOf(c, car.directory)) {
-        .family => {},
         .none => try missing.append(c.a, car.name),
-        .other => |said| try wrong.append(c.a, try c.a.print("{s} (\"{s}\")", .{ car.name, said })),
-        .unreadable => try wrong.append(c.a, try c.a.print("{s} (ci/preflight.json is no JSON bay can read)", .{car.name})),
+        .unreadable => try unreadable.append(c.a, car.name),
+        .named => |policy| {
+            const at = for (policies.items, 0..) |known, k| {
+                if (std.mem.eql(u8, known, policy)) break k;
+            } else at: {
+                try policies.append(c.a, policy);
+                try members.append(c.a, .empty);
+                break :at policies.items.len - 1;
+            };
+            try members.items[at].append(c.a, car.name);
+        },
     };
-    if (wrong.items.len != 0)
-        try say.fail(c.io, "the train releases the family's packages, and the one policy is \"family\": {s} name{s} another in ci/preflight.json", .{ try listed(c.a, wrong.items), if (wrong.items.len == 1) "s" else "" });
-    if (missing.items.len != 0)
-        try say.fail(c.io, "the train releases the family's packages, and {s} {s} no \"policy\": \"family\" in ci/preflight.json: add it to each, so preflight gates {s} as the family's", .{ try listed(c.a, missing.items), if (missing.items.len == 1) "has" else "have", if (missing.items.len == 1) "it" else "them" });
+    if (unreadable.items.len != 0)
+        try say.fail(c.io, "a train releases packages gated alike, and the ci/preflight.json of {s} is no JSON bay can read", .{try listed(c.a, unreadable.items)});
+    if (policies.items.len > 1) {
+        const groups = try c.a.alloc([]const u8, policies.items.len);
+        for (groups, policies.items, members.items) |*group, policy, named| group.* = try c.a.print("{s} (\"{s}\")", .{ try listed(c.a, named.items), policy });
+        try say.fail(c.io, "a train releases packages gated alike, and its members name {d} policies in ci/preflight.json: {s}", .{ policies.items.len, try std.mem.join(c.a, "; ", groups) });
+    }
+    if (missing.items.len != 0) {
+        const pronoun = if (missing.items.len == 1) "it" else "each";
+        if (policies.items.len == 1)
+            try say.fail(c.io, "a train releases packages gated alike, and {s} {s} no \"policy\" in ci/preflight.json: add \"{s}\" to {s}, as the other members name", .{ try listed(c.a, missing.items), if (missing.items.len == 1) "has" else "have", policies.items[0], pronoun });
+        try say.fail(c.io, "a train releases packages gated alike, and {s} {s} no \"policy\" in ci/preflight.json: give every member the same one", .{ try listed(c.a, missing.items), if (missing.items.len == 1) "has" else "have" });
+    }
 }
 
-const Policy = union(enum) { family, none, other: []const u8, unreadable };
+const Policy = union(enum) { named: []const u8, none, unreadable };
 
 fn policyOf(c: Context, directory: []const u8) !Policy {
     var dir = try Io.Dir.cwd().openDir(c.io, directory, .{});
@@ -2069,8 +2090,7 @@ fn policyOf(c: Context, directory: []const u8) !Policy {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .unreadable,
     };
-    const policy = config.policy orelse return .none;
-    return if (std.mem.eql(u8, policy, "family")) .family else .{ .other = policy };
+    return .{ .named = config.policy orelse return .none };
 }
 
 /// How a member's turn in a batch ended.

@@ -12,7 +12,7 @@ const World = release_world.World;
 const contains = release_world.contains;
 const expectContains = release_world.expectContains;
 const expectLacks = release_world.expectLacks;
-const familyPolicy = release_world.familyPolicy;
+const setPolicy = release_world.setPolicy;
 const tool_build = release_world.tool_build;
 const toolGenerator = release_world.toolGenerator;
 
@@ -25,7 +25,7 @@ test "a train's plan is what its run tags: a first release the manifest's versio
     try w.unreleased("new", "0.1.0");
     try w.package("old", "0.1.0", "");
     try w.change("old", "### Added\n\n- More.\n");
-    for ([_][]const u8{ "new", "old" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "new", "old" }) |dir| try setPolicy(&w, dir, "shared");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"new\", \"old\" } }\n");
     const plan = try w.f.bay(".", &.{ "--workspace", "release" });
     try std.testing.expect(succeeded(plan));
@@ -52,7 +52,7 @@ test "a train's plan refuses the pins its run refuses: a package no member, pinn
     try w.git("user", &.{ "add", "." });
     try w.git("user", &.{ "commit", "--quiet", "-m", "Pin ext at a commit" });
     try w.git("user", &.{ "push", "--quiet", "origin", "main" });
-    try familyPolicy(&w, "user", "family");
+    try setPolicy(&w, "user", "shared");
     try w.change("user", "### Fixed\n\n- A fix.\n");
     try w.f.write(".", "bay.work", ".{ .members = .{\"user\"} }\n");
     const head = try w.head("user");
@@ -102,7 +102,7 @@ test "a release's graph holds each package at a version under one hash, in the p
     try w.git("top", &.{ "add", "." });
     try w.git("top", &.{ "commit", "--quiet", "-m", "Pin mid and the copy" });
     try w.git("top", &.{ "push", "--quiet", "origin", "main" });
-    try familyPolicy(&w, "top", "family");
+    try setPolicy(&w, "top", "shared");
     try w.change("top", "### Fixed\n\n- A fix.\n");
     try w.f.write(".", "bay.work", ".{ .members = .{\"top\"} }\n");
     const head = try w.head("top");
@@ -147,7 +147,7 @@ test "a train's plan moves a member it releases in every tree it reaches, as the
     try w.git("z", &.{ "commit", "--quiet", "-m", "Pin y and u" });
     try w.git("z", &.{ "push", "--quiet", "origin", "main" });
     for ([_][]const u8{ "y", "u", "z" }) |dir| try w.change(dir, "### Fixed\n\n- A fix.\n");
-    for ([_][]const u8{ "x", "y", "u", "z" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "x", "y", "u", "z" }) |dir| try setPolicy(&w, dir, "shared");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"x\", \"y\", \"u\", \"z\" } }\n");
     // The train releases x first and pins y and u at it: z's graph holds x once, in the plan
     // as in the run.
@@ -191,7 +191,7 @@ test "a train's plan pins a member with nothing to release at its release, in ev
     try w.git("z", &.{ "commit", "--quiet", "-m", "Pin a and b" });
     try w.git("z", &.{ "push", "--quiet", "origin", "main" });
     for ([_][]const u8{ "a", "b", "z" }) |dir| try w.change(dir, "### Fixed\n\n- A fix.\n");
-    for ([_][]const u8{ "l", "a", "b", "z" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "l", "a", "b", "z" }) |dir| try setPolicy(&w, dir, "shared");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"l\", \"a\", \"b\", \"z\" } }\n");
     // The train pins a and b at l 0.1.0 before z: z's graph holds l once, in the plan as in
     // the run.
@@ -226,7 +226,7 @@ test "a train's plan takes up a release under way as its run does: its version, 
     try w.git("l", &.{ "push", "--quiet", "origin", "main" });
     const under_way = try w.head("l");
     try w.change("d", "### Fixed\n\n- A fix.\n");
-    for ([_][]const u8{ "l", "d" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "l", "d" }) |dir| try setPolicy(&w, dir, "shared");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"l\", \"d\" } }\n");
     const plan = try w.f.bay(".", &.{ "--workspace", "release" });
     if (!succeeded(plan)) {
@@ -264,7 +264,7 @@ test "a train names a release under way's re-pins in its own section, in its pla
     try w.git("u", &.{ "commit", "--quiet", "-am", "Release v0.1.1" });
     try w.git("u", &.{ "push", "--quiet", "origin", "main" });
     try w.change("l", "### Breaking\n\n- A new line.\n");
-    for ([_][]const u8{ "l", "u" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "l", "u" }) |dir| try setPolicy(&w, dir, "shared");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"l\", \"u\" } }\n");
     const plan = try w.f.bay(".", &.{ "--workspace", "release" });
     if (!succeeded(plan)) {
@@ -290,7 +290,7 @@ test "a train's plan refuses a release under way where its run does: entries wai
     try w.git("l", &.{ "commit", "--quiet", "-am", "Release v0.1.1" });
     try w.git("l", &.{ "push", "--quiet", "origin", "main" });
     try w.change("l", "### Fixed\n\n- Another, in the wrong section.\n");
-    try familyPolicy(&w, "l", "family");
+    try setPolicy(&w, "l", "shared");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"l\" } }\n");
     const plan = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     try std.testing.expect(refused(plan));
@@ -308,7 +308,7 @@ test "a train's dry run runs each closing re-pin's generate against the trees be
     // in the closing pass.
     try w.package("rider", "0.1.0", "");
     try w.package("tool", "0.1.0", "");
-    for ([_][]const u8{ "rider", "tool" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "rider", "tool" }) |dir| try setPolicy(&w, dir, "shared");
     // The tool's generator at the release rider develops with knows "compile_once".
     try w.f.write("tool", "build.zig", tool_build);
     try w.f.write("tool", "generate.zig", try toolGenerator(w.f.a, "\"policy\", \"glint\", \"compile_once\""));
@@ -336,7 +336,7 @@ test "a train's dry run runs each closing re-pin's generate against the trees be
         \\}
         \\
     );
-    try w.f.write("rider", "ci/preflight.json", "{\n  \"policy\": \"family\",\n  \"glint\": {},\n  \"compile_once\": true\n}\n");
+    try w.f.write("rider", "ci/preflight.json", "{\n  \"policy\": \"shared\",\n  \"glint\": {},\n  \"compile_once\": true\n}\n");
     try std.testing.expect(succeeded(try w.f.bay("rider", &.{ "add", "--dev", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("tool")}) })));
     try w.git("rider", &.{ "add", "." });
     try w.git("rider", &.{ "commit", "--quiet", "-m", "Develop with tool" });
@@ -363,7 +363,7 @@ test "a train's dry run runs each closing re-pin's generate against the trees be
     }
 
     // Without the key, the plan passes, the closing pass's generate among it.
-    try familyPolicy(&w, "rider", "family");
+    try setPolicy(&w, "rider", "shared");
     const clean = try w.f.bay(".", &.{ "--workspace", "release", "--dry-run" });
     if (!succeeded(clean)) std.debug.print("{s}\n{s}\n", .{ clean.stdout, clean.stderr });
     try std.testing.expect(succeeded(clean));
@@ -375,7 +375,7 @@ test "a train's dry run refuses a member not on its remote's default branch, as 
     var w: World = try .init(arena.allocator());
     defer w.deinit();
     try w.package("lib", "0.1.0", "");
-    try familyPolicy(&w, "lib", "family");
+    try setPolicy(&w, "lib", "shared");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"lib\" } }\n");
     // A clone on a line of its own: the run refuses it at its turn, so the plan does too.
     try w.git("lib", &.{ "checkout", "--quiet", "-b", "line" });
@@ -430,7 +430,7 @@ test "a train's plan resolves each member as its run on GitHub does: a released 
     try w.git("user", &.{ "add", "." });
     try w.git("user", &.{ "commit", "--quiet", "-m", "Pin lib, develop with tool" });
     try w.git("user", &.{ "push", "--quiet", "origin", "main" });
-    for ([_][]const u8{ "lib", "user" }) |dir| try familyPolicy(&w, dir, "family");
+    for ([_][]const u8{ "lib", "user" }) |dir| try setPolicy(&w, dir, "shared");
     try w.change("lib", "### Fixed\n\n- A fix.\n");
     try w.change("user", "### Fixed\n\n- A fix.\n");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"lib\", \"user\" } }\n");
