@@ -22,6 +22,7 @@
 - `bay audit` reads what a package pinned by a GitHub archive URL retracts from the repository the archive comes from, as `bay outdated` does, and names each package whose URL names no repository as one whose retractions it did not read: it checked neither, and said no retraction held.
 - bay run from a git hook, an alias or `git rebase --exec` works in its own repositories: every git it runs is without the variables that name the repository the outer git is in (`GIT_DIR`, `GIT_INDEX_FILE` and the like), and one in a repository of bay's own never looks for another above it. A pin's history was fetched into the hook's repository, or the fetch failed as in no repository.
 - `bay release` run again deletes a file of the GitHub Release whose upload was cut off and sends it whole: GitHub lists it by name, so it was taken for one already there, and the release was finished with a file no one could download.
+- Installs that run at once, as `bay --workspace install` runs its members, are each recorded: an install reads what is installed again once its build is done and holds it until it has written its own, and waits for another that builds the same name or fetches. The last one done wrote the list as it was before the others, so `bay uninstall` did not know them.
 
 ## [0.4.0] - 2026-12-20
 

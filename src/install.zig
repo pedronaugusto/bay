@@ -14,6 +14,7 @@ const Io = std.Io;
 const manifest = @import("manifest.zig");
 const fetch = @import("fetch.zig");
 const dirs = @import("dirs.zig");
+const lock = @import("lock.zig");
 const say = @import("say.zig");
 const store = @import("store.zig");
 const published = @import("published.zig");
@@ -81,9 +82,9 @@ pub fn command(c: Context, args: Args) !u8 {
     const prefix = args.prefix;
     const name = args.name;
     const force = args.force;
-    var records = try load(c);
     switch (mode) {
         .list => {
+            const records = try load(c);
             for (records.items) |record| {
                 try say.out(c.io, "{s}  {s}\n", .{ record.name, record.source });
                 for (record.files) |file| try say.out(c.io, "    {s}\n", .{try std.Io.Dir.path.join(c.a, &.{ record.prefix, file })});
@@ -92,30 +93,33 @@ pub fn command(c: Context, args: Args) !u8 {
             return 0;
         },
         .update => {
+            const records = try load(c);
             for (records.items) |record| {
                 if (rest.len != 0 and !contains(rest, record.name)) continue;
                 if (std.mem.find(u8, record.source, "://") == null) {
-                    if (try one(c, &records, record.source, record.prefix, record.name, true) != 0) return 1;
+                    if (try one(c, record.source, record.prefix, record.name, true) != 0) return 1;
                     continue;
                 }
                 const url = try manifest.following(c.a, record.source) orelse {
                     try say.note(c.io, "{s} was installed from an exact commit; bay install it with a branch or tag to follow one", .{record.name});
                     continue;
                 };
-                if (try one(c, &records, url, record.prefix, record.name, true) != 0) return 1;
+                if (try one(c, url, record.prefix, record.name, true) != 0) return 1;
             }
             return 0;
         },
         .one => {
             if (rest.len > 1) try say.fail(c.io, "install takes one url or directory", .{});
             const source = if (rest.len == 1) rest[0] else c.package orelse try say.fail(c.io, "install needs a url or directory, or a package here", .{});
-            return one(c, &records, source, prefix orelse try defaultPrefix(c), name, force);
+            return one(c, source, prefix orelse try defaultPrefix(c), name, force);
         },
     }
 }
 
 /// `bay uninstall <name>`: removes the files the install of `name` put in place.
 pub fn uninstall(c: Context, name: []const u8) !u8 {
+    var held = try holdRecords(c);
+    defer held.release(c.io);
     var records = try load(c);
     for (records.items, 0..) |record, index| {
         if (!std.mem.eql(u8, record.name, name)) continue;
@@ -149,8 +153,11 @@ fn buildCommand(c: Context, work: []const u8, stage: []const u8, cache: []const 
 
 /// Installs one package from `source`, a URL or a directory, replacing an
 /// earlier install of the same name. What it records is absolute, so an
-/// `uninstall` or `--update` from anywhere names the same places.
-fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_prefix: []const u8, given_name: ?[]const u8, force: bool) !u8 {
+/// `uninstall` or `--update` from anywhere names the same places. Installs run at
+/// once, a workspace's members among them: each place they share is held while one
+/// uses it, and what is installed is read again once the build is done, so each
+/// adds to what the others recorded meanwhile.
+fn one(c: Context, source: []const u8, given_prefix: []const u8, given_name: ?[]const u8, force: bool) !u8 {
     const data = try dirs.data(c.io, c.a, c.environ);
     var recorded = source;
     const prefix = try std.Io.Dir.path.resolveAlloc(c.a, &.{ try Io.Dir.cwd().realPathFileAlloc(c.io, ".", c.a), given_prefix });
@@ -163,6 +170,8 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
         const place = try std.Io.Dir.path.join(c.a, &.{ data, "fetch" });
         const packages = try store.Store.init(c.io, c.a, c.environ, c.zig, place, null);
         const scratch = try std.Io.Dir.path.join(c.a, &.{ place, root.directory, "add" });
+        var held = try lock.wait(c.io, c.a, c.environ, .install_fetch, place, poll);
+        defer held.release(c.io);
         // A repository's URL is installed at its newest release, as `bay add` pins it.
         const url = try published.fetchable(c.io, c.a, c.zig, packages, scratch, source);
         const dependency = try fetch.fetch(c.io, c.a, c.environ, c.zig, scratch, url, given_name) orelse return 1;
@@ -174,14 +183,12 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
     const name = given_name orelse (try manifest.parse(c.a, try c.a.dupeSentinel(u8, package_text, 0))).name;
     // The name names directories bay writes and deletes: it must be a Zig identifier, as a manifest's is.
     if (!identifier(name)) try say.fail(c.io, "{s} is not a package name: letters, digits and _, not starting with a digit", .{name});
-    // One record per name: the name recorded under another prefix is an install there, whose
-    // files this one would delete, as it moves the record (bay's own, ~/.local/bin/bay, went when
-    // a scratch install under another prefix took its name). Refused before anything is built,
-    // unless --force moves it.
-    if (find(records.items, name)) |index| if (!force and !std.mem.eql(u8, records.items[index].prefix, prefix))
-        try say.fail(c.io, "{s} is installed under {s}, from {s}; installing it under {s} would remove that install: --name records this one beside it under another name, --force moves it here", .{ name, records.items[index].prefix, records.items[index].source, prefix });
+    // Refused before anything is built, and again below by what is recorded then.
+    if (!force) try refuseMove(c, (try load(c)).items, name, prefix);
     // The build runs in a copy, so Zig's package cache is never written to.
     const work = try std.Io.Dir.path.join(c.a, &.{ data, "work", name });
+    var building = try lock.wait(c.io, c.a, c.environ, .install, work, poll);
+    defer building.release(c.io);
     const stage = try std.Io.Dir.path.join(c.a, &.{ data, "stage", name });
     try Io.Dir.cwd().deleteTree(c.io, work);
     try Io.Dir.cwd().deleteTree(c.io, stage);
@@ -193,6 +200,10 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
     if (code != 0) return code;
     const files = try listTree(c, stage);
     if (files.len == 0) try say.fail(c.io, "{s} installs nothing", .{name});
+    var recording = try holdRecords(c);
+    defer recording.release(c.io);
+    var records = try load(c);
+    if (!force) try refuseMove(c, records.items, name, prefix);
     const previous = find(records.items, name);
     for (files) |file| {
         const destination = try std.Io.Dir.path.join(c.a, &.{ prefix, file });
@@ -234,6 +245,29 @@ fn one(c: Context, records: *std.ArrayList(Record), source: []const u8, given_pr
     return 0;
 }
 
+/// How often an install looks again whether the one it waits for is done.
+const poll: Io.Duration = .fromMilliseconds(100);
+
+/// The list of what is installed, held from its reading to its writing, and while the files it
+/// names change: whoever holds it is the only one to change either.
+fn holdRecords(c: Context) !lock.Held {
+    return lock.wait(c.io, c.a, c.environ, .install_records, try recordsPath(c), poll);
+}
+
+fn recordsPath(c: Context) ![]const u8 {
+    return std.Io.Dir.path.join(c.a, &.{ try dirs.data(c.io, c.a, c.environ), "installed.zon" });
+}
+
+/// Refuses an install of `name` under `prefix` where it is recorded under another. One record per
+/// name: the name recorded under another prefix is an install there, whose files this one would
+/// delete, as it moves the record (bay's own, ~/.local/bin/bay, went when a scratch install under
+/// another prefix took its name). `--force` moves it.
+fn refuseMove(c: Context, records: []const Record, name: []const u8, prefix: []const u8) !void {
+    const index = find(records, name) orelse return;
+    if (std.mem.eql(u8, records[index].prefix, prefix)) return;
+    try say.fail(c.io, "{s} is installed under {s}, from {s}; installing it under {s} would remove that install: --name records this one beside it under another name, --force moves it here", .{ name, records[index].prefix, records[index].source, prefix });
+}
+
 fn find(records: []const Record, name: []const u8) ?usize {
     for (records, 0..) |record, index| if (std.mem.eql(u8, record.name, name)) return index;
     return null;
@@ -262,7 +296,7 @@ fn defaultPrefix(c: Context) ![]const u8 {
 }
 
 fn load(c: Context) !std.ArrayList(Record) {
-    const path = try std.Io.Dir.path.join(c.a, &.{ try dirs.data(c.io, c.a, c.environ), "installed.zon" });
+    const path = try recordsPath(c);
     const text = if (intake.readFile(c.io, Io.Dir.cwd(), path, c.a, .fromRaw(1 << 24))) |taken| taken.readForParse() else |err| switch (err) {
         error.FileNotFound => return .empty,
         else => return err,
@@ -280,7 +314,7 @@ fn save(c: Context, records: []const Record) !void {
     var out: Io.Writer.Allocating = .init(c.a);
     try strand.zon.write(&out.writer, Records{ .installs = records }, .{});
     try out.writer.writeByte('\n');
-    _ = try airlock.writeFile(c.io, Io.Dir.cwd(), try std.Io.Dir.path.join(c.a, &.{ data, "installed.zon" }), out.written(), .{});
+    _ = try airlock.writeFile(c.io, Io.Dir.cwd(), try recordsPath(c), out.written(), .{});
 }
 
 /// Whether `name` is a Zig identifier: what a manifest's `.name` must be.

@@ -1,11 +1,14 @@
 //! One train per workspace and one gate per directory on a machine: each holds a lock that a
-//! second refuses by name, never runs beside. One batch of runs bay dispatches on GitHub at a time on
-//! a machine (a train's warm-up runs): the release queue, which a second train waits for rather
-//! than refuses, as the runners are the account's and a batch paces its runs to them. Two trains once gated one checkout at once, and
-//! the second's build failed on a file the first was writing. The locks are files in bay's data
-//! directory, named for what they hold and its path, and the system lets them go when the
-//! process ends, however it ends. What holds a lock says so in a file beside it, which no lock
-//! covers: Windows locks the whole of a locked file, so the one refused could not read it there.
+//! second refuses by name, never runs beside. Two trains once gated one checkout at once, and
+//! the second's build failed on a file the first was writing. One batch of runs bay dispatches
+//! on GitHub at a time on a machine (a train's warm-up runs): the release queue, which a second
+//! train waits for rather than refuses, as the runners are the account's and a batch paces its
+//! runs to them. An install waits too, for each place in bay's data directory it shares with
+//! the other installs, so a workspace's members install side by side. The locks are files in
+//! bay's data directory, named for what they hold and its path, and the system lets them go
+//! when the process ends, however it ends. What holds a lock says so in a file beside it, which
+//! no lock covers: Windows locks the whole of a locked file, so the one refused could not read
+//! it there.
 const std = @import("std");
 const aegis = @import("aegis");
 const almanac = @import("almanac");
@@ -15,8 +18,37 @@ const dirs = @import("dirs.zig");
 const say = @import("say.zig");
 
 /// What a lock holds a directory for; `release_queue` holds bay's data directory, for the
-/// batch of runs on GitHub every train on the machine dispatches in turn.
-pub const Kind = enum { train, gate, release_queue };
+/// batch of runs on GitHub every train on the machine dispatches in turn. `install` holds the
+/// directory a package of one name is built in, `install_fetch` the one a package to install is
+/// fetched into, and `install_records` the file that says what is installed.
+pub const Kind = enum {
+    train,
+    gate,
+    release_queue,
+    install,
+    install_fetch,
+    install_records,
+
+    /// What holds it, as one that waits for it says.
+    fn holder(kind: Kind) []const u8 {
+        return switch (kind) {
+            .train, .gate, .release_queue => "another release holds the",
+            .install, .install_fetch, .install_records => "another bay install holds the",
+        };
+    }
+
+    /// What it holds, as a sentence names it.
+    fn noun(kind: Kind) []const u8 {
+        return switch (kind) {
+            .train => "train",
+            .gate => "gate",
+            .release_queue => "release queue",
+            .install => "build of a package of this name",
+            .install_fetch => "fetch of a package to install",
+            .install_records => "list of what is installed",
+        };
+    }
+};
 
 /// A held lock, let go by `release` or by the process ending.
 pub const Held = struct {
@@ -35,7 +67,7 @@ fn closeFile(file: *Io.File, io: Io) void {
 pub fn hold(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, kind: Kind, relative: []const u8) !Held {
     return switch (try take(io, a, environ, kind, relative)) {
         .held => |held| held,
-        .busy => |busy| try say.fail(io, "a {t} holds {s} already{s}: one runs there at a time, so wait for it to end", .{ kind, busy.path, if (busy.holder.len == 0) "" else try a.print(" ({s})", .{busy.holder}) }),
+        .busy => |busy| try say.fail(io, "a {s} holds {s} already{s}: one runs there at a time, so wait for it to end", .{ kind.noun(), busy.path, if (busy.holder.len == 0) "" else try a.print(" ({s})", .{busy.holder}) }),
     };
 }
 
@@ -48,7 +80,7 @@ pub fn wait(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
             .held => |held| return held,
             .busy => |busy| if (!told) {
                 told = true;
-                try say.note(io, "waiting: another release holds the {t}{s}", .{ kind, if (busy.holder.len == 0) "" else try a.print(" ({s})", .{busy.holder}) });
+                try say.note(io, "waiting: {s} {s}{s}", .{ kind.holder(), kind.noun(), if (busy.holder.len == 0) "" else try a.print(" ({s})", .{busy.holder}) });
             },
         }
         try io.sleep(poll, .awake);

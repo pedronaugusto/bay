@@ -67,6 +67,40 @@ test "an install of a name recorded under another prefix is refused, naming that
     try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "second", program }), .{});
 }
 
+test "a workspace's members installed at once are each recorded, and each uninstalled" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const names = [_][]const u8{ "one", "two" };
+    for (names) |name| {
+        try f.package(name, name, "0.1.0", "", &.{}, "");
+        try f.write(name, "build.zig", try f.a.print(
+            \\const std = @import("std");
+            \\pub fn build(b: *std.Build) void {{
+            \\    const target = b.standardTargetOptions(.{{}});
+            \\    const optimize = b.standardOptimizeOption(.{{}});
+            \\    b.installArtifact(b.addExecutable(.{{ .name = "{s}", .root_module = b.createModule(.{{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize }}) }}));
+            \\}}
+            \\
+        , .{name}));
+        try f.write(name, "src/main.zig", "pub fn main() void {}");
+    }
+    try f.write(".", "bay.work", ".{ .members = .{ \"one\", \"two\" } }\n");
+    const installed = try f.bay(".", &.{ "--workspace", "--jobs", "2", "install", "--prefix", try std.fs.path.join(f.a, &.{ f.root, "prefix" }) });
+    if (!succeeded(installed)) std.debug.print("bay said:\n{s}\n", .{installed.stderr});
+    try std.testing.expect(succeeded(installed));
+    const listed = try f.bay(".", &.{ "install", "--list" });
+    const suffix = if (@import("builtin").os.tag == .windows) ".exe" else "";
+    for (names) |name| try std.testing.expect(std.mem.find(u8, listed.stdout, try f.a.print("{s}  ", .{name})) != null);
+    for (names) |name| {
+        const program = try f.a.print("prefix/bin/{s}{s}", .{ name, suffix });
+        try f.tmp.dir.access(f.io, program, .{});
+        try std.testing.expect(succeeded(try f.bay(".", &.{ "uninstall", name })));
+        try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, program, .{}));
+    }
+}
+
 test "an install from a repository's URL builds its newest release, as add pins it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
