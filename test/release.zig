@@ -203,6 +203,24 @@ test "the version is the section's largest change, and a dry run changes nothing
     }
 }
 
+test "a dry run builds the version commit of a package that holds a link" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("lib", "0.1.0", "");
+    w.f.tmp.dir.symLink(w.f.io, "CHANGELOG.md", "lib/NEWS.md", .{}) catch |err| switch (err) {
+        // Windows makes a link only with a privilege.
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
+        else => return err,
+    };
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    const dry = try w.releaseIn("lib", &.{"--dry-run"});
+    try std.testing.expect(succeeded(dry));
+    try expectContains(dry.stderr, "its release commit, at 0.1.1, builds");
+    try std.testing.expectEqualStrings("", try w.out("lib", &.{ "status", "--porcelain" }));
+}
+
 test "each refusal names its cause and leaves the branch, the tags and the remote as they were" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

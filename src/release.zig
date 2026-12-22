@@ -2476,8 +2476,8 @@ fn bayIn(c: Context, args: []const []const u8) !void {
 
 /// A copy of the package under its cache (`.zig-cache/bay/<name>`), for a dry run to build in
 /// and write to: a clone of its repository sharing its objects (`git clone --shared`), with the
-/// package's files as they stand laid over it, so the copy's git (its top, its files, its tags)
-/// is its own. A copy of the files alone sits inside the package's repository, and a step that
+/// package's files as they stand in place of the commit's, so the copy's git (its top, its files,
+/// its tags) is its own. A copy of the files alone sits inside the package's repository, and a step that
 /// asks git where it stands (preflight's `generate`, its `git rev-parse --show-toplevel`) reads
 /// the package's top in place of the copy's. Outside a repository, the files alone. `top` is
 /// what to delete once used; `package` the package's directory in it.
@@ -2494,6 +2494,9 @@ pub fn checkout(c: Context, name: []const u8) !struct { top: []const u8, package
     const prefix = std.mem.trimEnd(u8, (try git(c, &.{ "rev-parse", "--show-prefix" })).out, "/");
     const package = if (prefix.len == 0) top_copy else try std.Io.Dir.path.join(c.a, &.{ top_copy, prefix });
     // What the tree holds beside its commit, a dry run's pins among it: `bay tidy --dry-run` plans a tree as it stands.
+    // They replace the commit's, which the clone checked out: a link is made where there is none, and a file the tree
+    // no longer holds is not in the copy.
+    try resolve.clearTree(c.io, c.a, package);
     try resolve.copyTree(c.io, c.a, here, package);
     return .{ .top = top_copy, .package = package };
 }

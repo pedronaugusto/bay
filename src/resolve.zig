@@ -533,6 +533,59 @@ pub fn copyTree(io: Io, a: std.mem.Allocator, from: []const u8, to: []const u8) 
     }
 }
 
+/// Deletes from `root` what `copyTree` would copy from it, each file and link and each folder
+/// left empty, so a copy made over it holds what it was made from and no more.
+pub fn clearTree(io: Io, a: std.mem.Allocator, root: []const u8) !void {
+    var dir = try Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
+    defer dir.close(io);
+    var files: std.ArrayList([]const u8) = .empty;
+    var folders: std.ArrayList([]const u8) = .empty;
+    {
+        var walker = try dir.walk(a);
+        defer walker.deinit();
+        while (try walker.next(io)) |entry| {
+            if (beside(entry.basename)) {
+                if (entry.kind == .directory) walker.leave(io);
+                continue;
+            }
+            try (if (entry.kind == .directory) &folders else &files).append(a, try a.dupe(u8, entry.path));
+        }
+    }
+    // A link goes and what it names stays (`deleteTree` follows none).
+    for (files.items) |path| try dir.deleteTree(io, path);
+    // A folder comes before what is in it, so the deepest goes first.
+    while (folders.pop()) |path| dir.deleteDir(io, path) catch |err| switch (err) {
+        error.DirNotEmpty => {},
+        else => |e| return e,
+    };
+}
+
+test "a tree laid over another holds its own files and links, and none of the other's but what copying leaves out" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "from/now", "to/.git", "to/now", "to/gone", "to/kept/zig-pkg" }) |path| try tmp.dir.createDirPath(io, path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "from/now/file", .data = "new" });
+    for ([_][]const u8{ "to/now/file", "to/gone/file", "to/.git/HEAD", "to/kept/zig-pkg/file" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "old" });
+    for ([_][]const u8{ "from/link", "to/link", "to/other" }) |path| tmp.dir.symLink(io, "now/file", path, .{}) catch |err| switch (err) {
+        // Windows makes a link only with a privilege.
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
+        else => return err,
+    };
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const to = try std.Io.Dir.path.join(a, &.{ root, "to" });
+    try clearTree(io, a, to);
+    try copyTree(io, a, try std.Io.Dir.path.join(a, &.{ root, "from" }), to);
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings("now/file", buffer[0..try tmp.dir.readLink(io, "to/link", &buffer)]);
+    try std.testing.expectEqualStrings("new", try tmp.dir.readFileAlloc(io, "to/now/file", a, .limited(16)));
+    for ([_][]const u8{ "to/gone", "to/other" }) |path| try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, path, .{}));
+    for ([_][]const u8{ "to/.git/HEAD", "to/kept/zig-pkg/file" }) |path| try tmp.dir.access(io, path, .{});
+}
+
 fn beside(name: []const u8) bool {
     for ([_][]const u8{ ".git", ".zig-cache", "zig-out", "zig-pkg" }) |kept| if (std.mem.eql(u8, name, kept)) return true;
     return false;

@@ -34,6 +34,7 @@
 - A release whose version commit could not be made (`bay tidy` failing, a commit hook or a signature refusing it) leaves the tree as it was, and so does a train's closing re-pin: the CHANGELOG stayed cut and the manifest at the new version, and the next `bay release` refused the tree for changes it had made itself.
 - A train's member whose version commit the remote took, but could not be read back from (a network that dropped, an ssh refused), keeps that commit, said to be on the remote, and the next train tags it: it was said that nothing of it had landed, and the member was put back behind its remote, which the next train refused.
 - `bay release` names git's own error where the remote's default branch could not be read (a refused key, no network): it took the branch to be `main`, and refused a release from `master` as one to another branch.
+- `bay release --dry-run`, a train and `bay tidy --dry-run` build a package that holds a symbolic link: the copy they build in is a clone with the package's files laid over it, and a link already there ended them with `error: PathAlreadyExists`. The copy holds the files as they stand and no others, so one deleted since the commit is not in it.
 
 ## [0.4.0] - 2026-12-20
 
