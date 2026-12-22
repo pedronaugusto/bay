@@ -101,6 +101,20 @@ test "a repository's release line is followed by update, a new line and a retrac
     try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"outdated"})).stdout, "lib 0.1.2 is retracted by its release 0.2.0") != null);
 }
 
+test "a package whose repository cannot be read is named as one not checked, and is not taken from its default branch" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    try f.tmp.dir.rename("lib", f.tmp.dir, "moved", f.io);
+    const outdated = try f.bay("app", &.{"outdated"});
+    try std.testing.expect(succeeded(outdated));
+    try std.testing.expect(std.mem.find(u8, outdated.stderr, "not checked: lib (its repository could not be read)") != null);
+    try std.testing.expect(std.mem.find(u8, outdated.stderr, "every package checked is at its newest release") != null);
+    try std.testing.expect(refused(try f.bay("app", &.{ "add", repository.url })));
+}
+
 test "a re-pin makes again what the development build makes from the pins, a tidy after an untidied write too, and --locked makes nothing" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

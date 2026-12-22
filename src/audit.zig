@@ -37,7 +37,8 @@ pub fn pinnedTags(io: Io, a: std.mem.Allocator, environ: *const std.process.Envi
 /// pinned by a GitHub archive are, every page of them, from GitHub's API
 /// (GITHUB_API_URL, else api.github.com). Its newest release is read from there
 /// too; a package whose URL names no repository is named as one whose
-/// retractions were not read. `token` (GITHUB_TOKEN) lifts GitHub's
+/// retractions were not read, and one whose repository could not be read fails
+/// the audit, as what it retracts is not known. `token` (GITHUB_TOKEN) lifts GitHub's
 /// unauthenticated rate limit and reaches private repositories' advisories.
 pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
     const a = r.input.a;
@@ -52,6 +53,7 @@ pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
     var unread: std.ArrayList([]const u8) = .empty;
     var unmatched: std.ArrayList([]const u8) = .empty;
     var unlisted: std.ArrayList([]const u8) = .empty;
+    var unreached: std.ArrayList([]const u8) = .empty;
     for (r.graph.selected.values()) |selected| {
         const remote = switch (selected.place) {
             .remote => |remote| remote,
@@ -71,11 +73,13 @@ pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
         };
         const shown = if (unnamed) try upstream.label(a, name, remote.url) else try a.print("{s} {f}", .{ name, version });
         // A package pinned by a GitHub archive has its releases in the repository the archive comes from.
-        if (!unnamed) if (from.tags) |tags| {
-            if (try published.newest(io, a, r.input.zig, r.store, scratch, tags)) |latest| if (remotes.isRetracted(latest.retracted, version)) {
+        if (!unnamed) if (from.tags) |tags| switch (try published.newest(io, a, r.input.zig, r.store, scratch, tags)) {
+            .release => |latest| if (remotes.isRetracted(latest.retracted, version)) {
                 findings += 1;
                 try say.out(io, "{s}: retracted by its release {f}\n", .{ shown, latest.version });
-            };
+            },
+            .none => {},
+            .unread => try unreached.append(a, name),
         } else try unlisted.append(a, name);
         const repository = from.github orelse {
             try unread.append(a, name);
@@ -103,9 +107,10 @@ pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
     if (unread.items.len != 0) try say.note(io, "advisories are read from GitHub; not read for {s}", .{try std.mem.join(a, ", ", unread.items)});
     if (unmatched.items.len != 0) try say.note(io, "no version to match advisories against: {s}", .{try std.mem.join(a, "; ", unmatched.items)});
     if (unlisted.items.len != 0) try say.note(io, "retractions are read from a package's repository, which its URL does not name; not read for {s}", .{try std.mem.join(a, ", ", unlisted.items)});
-    const all = unread.items.len + unmatched.items.len + unlisted.items.len == 0;
+    if (unreached.items.len != 0) try say.note(io, "the newest release could not be read, so whether it retracts the version selected is not known: {s}", .{try std.mem.join(a, ", ", unreached.items)});
+    const all = unread.items.len + unmatched.items.len + unlisted.items.len + unreached.items.len == 0;
     if (findings == 0) try say.note(io, "no advisory or retraction {s}holds a selected version", .{if (all) "" else "read "});
-    return findings == 0;
+    return findings == 0 and unreached.items.len == 0;
 }
 
 /// What an advisory says of a version.

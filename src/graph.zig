@@ -159,7 +159,17 @@ pub fn outdated(r: resolve.Resolution) !void {
             try unchecked.append(a, try a.print("{s} (pinned by a URL that names no repository bay lists)", .{selected.identity.name}));
             continue;
         };
-        const latest = try published.newest(io, a, r.input.zig, r.store, scratch, url) orelse continue;
+        const latest = switch (try published.newest(io, a, r.input.zig, r.store, scratch, url)) {
+            .release => |found| found,
+            .none => continue,
+            .unread => |what| {
+                try unchecked.append(a, try a.print("{s} (its {s} could not be read)", .{ selected.identity.name, switch (what) {
+                    .remote => "repository",
+                    .release => "newest release",
+                } }));
+                continue;
+            },
+        };
         if (remotes.isRetracted(latest.retracted, selected.version)) {
             any = true;
             try say.out(io, "{s} {f} is retracted by its release {f}\n", .{ selected.identity.name, selected.version, latest.version });

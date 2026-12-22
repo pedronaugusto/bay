@@ -74,30 +74,38 @@ pub fn plan(a: std.mem.Allocator, owners: []const Owned, members: []const manife
 /// reads `retract` from a module's latest version, not from the build graph.
 pub const Newest = struct { version: std.SemanticVersion, tag: []const u8, retracted: []const []const u8 };
 
-/// The newest release on the remote `url` names, fetched to read what it
-/// retracts; null when the remote has no release.
-pub fn newest(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, url: []const u8) !?Newest {
+/// What asking a remote for its newest release came to.
+pub const Latest = union(enum) {
+    release: Newest,
+    /// The remote has no release, or the URL names no remote that could have one.
+    none,
+    /// The remote, or the newest release it lists, could not be read, which has been said:
+    /// whether there is a newer release, and what it retracts, is not known.
+    unread: enum { remote, release },
+};
+
+/// The newest release on the remote `url` names, fetched to read what it retracts.
+pub fn newest(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, url: []const u8) !Latest {
     // Only a git remote has tags: an archive URL names one file and nothing newer.
-    if (!std.mem.startsWith(u8, url, "git+")) return null;
-    const repository = remotes.repository(url) orelse return null;
-    // A remote that cannot be read has said why; what it retracts is then not known.
+    if (!std.mem.startsWith(u8, url, "git+")) return .none;
+    const repository = remotes.repository(url) orelse return .none;
     const listed = remotes.tags(io, a, packages.environ, url) catch |err| switch (err) {
-        error.Reported => return null,
+        error.Reported => return .{ .unread = .remote },
         else => |e| return e,
     };
-    const found = remotes.newestVersion(listed) orelse return null;
+    const found = remotes.newestVersion(listed) orelse return .none;
     // Its name is not read; the fetch only needs one.
     const fetched = fetch.fetch(io, a, packages.environ, zig, scratch, try a.print("git+{s}#{s}", .{ repository, found.tag.name }), "release") catch |err| switch (err) {
-        error.Reported => return null,
+        error.Reported => return .{ .unread = .release },
         else => |e| return e,
     };
     const release = fetched orelse {
         try say.note(io, "{s} at {s} is not a package bay can read: what it retracts is not known", .{ repository, found.tag.name });
-        return null;
+        return .{ .unread = .release };
     };
     const place: select.Place.Remote = .{ .url = release.source.remote.url, .hash = release.source.remote.hash };
     const revision = try store.revisionAt(io, a, try packages.directoryOf(place), .{ .remote = place });
-    return .{ .version = found.version, .tag = found.tag.name, .retracted = revision.retracted };
+    return .{ .release = .{ .version = found.version, .tag = found.tag.name, .retracted = revision.retracted } };
 }
 
 /// Releases as the remote has them: a tag of the version, fetched by Zig.
@@ -191,15 +199,22 @@ test "a member pinned below its release moves up to it, in either list, never do
 /// (`https://host/owner/repo`, as a browser shows it) is the git repository there,
 /// and a git URL that names no ref is taken at its newest release, as `go get`
 /// takes `@latest`, whether Zig or git fetches it; with no release it is the
-/// default branch, as Zig fetches it. An archive URL and a URL with a ref or
-/// commit stay as given.
+/// default branch, as Zig fetches it; a repository whose tags could not be listed
+/// is refused, as it may have one. An archive URL and a URL with a ref or commit
+/// stay as given.
 pub fn fetchable(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, where: []const u8) ![]const u8 {
     const url = try repositoryUrl(a, where);
     if (!std.mem.startsWith(u8, url, "git+")) return url;
     const p = git.parts(url);
     if (p.ref != null or p.fragment != null) return url;
-    const latest = try newest(io, a, zig, packages, scratch, url) orelse return url;
-    return a.print("{s}#{s}", .{ url, latest.tag });
+    switch (try newest(io, a, zig, packages, scratch, url)) {
+        .release => |latest| return a.print("{s}#{s}", .{ url, latest.tag }),
+        .none => return url,
+        .unread => |what| return switch (what) {
+            .remote => error.Reported,
+            .release => url,
+        },
+    }
 }
 
 /// `where` as a git URL fetched with the scheme it names. An SSH remote, as

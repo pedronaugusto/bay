@@ -161,8 +161,11 @@ test "an audit reads the newest release of a package pinned by a GitHub archive 
     }
     try w.f.application("app", pins.items, &.{}, "pub fn main() void {}");
     const audited = try fake.bay(&w, "app", &.{"audit"}, "", &.{.{ .status = .ok, .body = "[]" }});
-    // github.com is out of the tests' reach: that it was asked for lib's releases is what shows.
+    // github.com is out of the tests' reach: that it was asked for lib's releases is what shows,
+    // and what they retract is not known, which no audit passes.
+    try std.testing.expect(refused(audited));
     try expectSaid(audited, "https://github.com/o/lib/info/refs");
+    try expectSaid(audited, "whether it retracts the version selected is not known: lib");
     try expectSaid(audited, "which its URL does not name; not read for blob");
     try expectSaid(audited, "no advisory or retraction read holds a selected version");
 }

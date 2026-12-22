@@ -1220,8 +1220,11 @@ fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
             const repository = remotes.repository(remote.url) orelse continue;
             const tags = try remotes.tags(env.io, env.a, env.environ, remote.url);
             // What the newest release retracts is left out, as `update` leaves it.
-            const latest = try published.newest(env.io, env.a, env.zig, packages, scratch, remote.url);
-            const newest = remotes.newestKept(tags, if (latest) |l| l.retracted else &.{}) orelse {
+            const retracted: []const []const u8 = switch (try published.newest(env.io, env.a, env.zig, packages, scratch, remote.url)) {
+                .release => |latest| latest.retracted,
+                .none, .unread => &.{},
+            };
+            const newest = remotes.newestKept(tags, retracted) orelse {
                 try say.note(env.io, "{s} has no release tag; it stays as it is", .{dependency.name});
                 continue;
             };
@@ -1250,7 +1253,10 @@ fn releaseOnLine(env: Env, url: []const u8) ![]const u8 {
     const repository = remotes.repository(url) orelse return url;
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
     const scratch = try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" });
-    const latest = try published.newest(env.io, env.a, env.zig, packages, scratch, url) orelse return url;
+    const latest = switch (try published.newest(env.io, env.a, env.zig, packages, scratch, url)) {
+        .release => |found| found,
+        .none, .unread => return url,
+    };
     const newest = remotes.newestOnLine(try remotes.tags(env.io, env.a, env.environ, url), pinned, latest.retracted) orelse return url;
     if (newest.version.order(pinned) != .gt) return url;
     return env.a.print("git+{s}#{s}", .{ repository, newest.tag.name });
