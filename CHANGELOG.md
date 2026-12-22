@@ -17,6 +17,7 @@
 - A download, and an answer of GitHub's API, whose connection ends before the bytes its `Content-Length` declares is
   refused, with its URL, the bytes received and the bytes declared. An answer of GitHub's API past the most bay keeps
   (1 MiB, a listing's page 8 MiB) is refused by its length, never read as its first part.
+- `bay audit` reads an advisory's range whose versions leave numbers out (`< 1.2`, `<= 2.13`), a missing one 0, and reports an advisory whose range it cannot read (`1.x`) as a finding, with the range, going on to the packages after it: either ended the run with `error: InvalidRange`, naming no package.
 - `bay audit` reads what a package pinned by a GitHub archive URL retracts from the repository the archive comes from, as `bay outdated` does, and names each package whose URL names no repository as one whose retractions it did not read: it checked neither, and said no retraction held.
 
 ## [0.4.0] - 2026-12-20

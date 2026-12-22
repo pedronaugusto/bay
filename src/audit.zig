@@ -88,14 +88,16 @@ pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
         };
         for (advisories) |advisory| {
             if (!std.mem.eql(u8, advisory.state, "published")) continue;
-            for (advisory.vulnerabilities) |vulnerability| {
-                if (!try affected(vulnerability.vulnerable_version_range, version)) continue;
-                findings += 1;
-                try say.out(io, "{s}: {s} ({s}) {s}\n", .{ shown, advisory.ghsa_id, advisory.severity orelse "unrated", advisory.summary });
-                if (vulnerability.patched_versions) |patched| try say.out(io, "    patched: {s}\n", .{patched});
-                if (advisory.html_url.len != 0) try say.out(io, "    {s}\n", .{advisory.html_url});
-                break;
+            const held = holds(advisory, version);
+            if (held == .clear) continue;
+            findings += 1;
+            try say.out(io, "{s}: {s} ({s}) {s}\n", .{ shown, advisory.ghsa_id, advisory.severity orelse "unrated", advisory.summary });
+            switch (held) {
+                .clear => {},
+                .affected => |vulnerability| if (vulnerability.patched_versions) |patched| try say.out(io, "    patched: {s}\n", .{patched}),
+                .unreadable => |range| try say.out(io, "    its affected versions, \"{s}\", are no range bay can read: whether they hold {f} is for you to say\n", .{ range, version }),
             }
+            if (advisory.html_url.len != 0) try say.out(io, "    {s}\n", .{advisory.html_url});
         }
     }
     if (unread.items.len != 0) try say.note(io, "advisories are read from GitHub; not read for {s}", .{try std.mem.join(a, ", ", unread.items)});
@@ -106,9 +108,34 @@ pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
     return findings == 0;
 }
 
+/// What an advisory says of a version.
+const Holds = union(enum) {
+    /// No range of it holds the version.
+    clear,
+    /// This one does.
+    affected: github.Advisory.Vulnerability,
+    /// None that bay can read does, and this range it cannot: its maintainer wrote it as
+    /// free text, so the version may be affected.
+    unreadable: []const u8,
+};
+
+fn holds(advisory: github.Advisory, version: std.SemanticVersion) Holds {
+    var said: Holds = .clear;
+    for (advisory.vulnerabilities) |vulnerability| {
+        const inside = affected(vulnerability.vulnerable_version_range, version) catch |err| switch (err) {
+            error.InvalidRange => {
+                said = .{ .unreadable = vulnerability.vulnerable_version_range.? }; // safe: a missing range is read
+                continue;
+            },
+        };
+        if (inside) return .{ .affected = vulnerability };
+    }
+    return said;
+}
+
 /// Whether `version` lies in a GitHub version range: constraints joined by
 /// commas, each `<`, `<=`, `>`, `>=` or `=` and a version, a leading `v`
-/// allowed. A missing range holds every version.
+/// allowed and a missing number 0 (`< 1.2`). A missing range holds every version.
 fn affected(range: ?[]const u8, version: std.SemanticVersion) error{InvalidRange}!bool {
     const text = range orelse return true;
     var constraints = std.mem.tokenizeScalar(u8, text, ',');
@@ -119,12 +146,21 @@ fn affected(range: ?[]const u8, version: std.SemanticVersion) error{InvalidRange
         const op = c[0..op_len];
         var spelled = std.mem.trim(u8, c[op_len..], " ");
         if (spelled.len != 0 and spelled[0] == 'v') spelled = spelled[1..];
-        const bound = std.SemanticVersion.parse(spelled) catch return error.InvalidRange;
+        const bound = boundOf(spelled) orelse return error.InvalidRange;
         const order = version.order(bound);
-        const holds = if (op.len == 0 or std.mem.eql(u8, op, "=")) order == .eq else if (std.mem.eql(u8, op, "<")) order == .lt else if (std.mem.eql(u8, op, "<=")) order != .gt else if (std.mem.eql(u8, op, ">")) order == .gt else if (std.mem.eql(u8, op, ">=")) order != .lt else return error.InvalidRange;
-        if (!holds) return false;
+        const met = if (op.len == 0 or std.mem.eql(u8, op, "=")) order == .eq else if (std.mem.eql(u8, op, "<")) order == .lt else if (std.mem.eql(u8, op, "<=")) order != .gt else if (std.mem.eql(u8, op, ">")) order == .gt else if (std.mem.eql(u8, op, ">=")) order != .lt else return error.InvalidRange;
+        if (!met) return false;
     }
     return true;
+}
+
+/// A range's bound as its version: a semantic one, or up to three numbers joined by
+/// `.`, a missing one 0, as a tag is read (`upstream.version`).
+fn boundOf(text: []const u8) ?std.SemanticVersion {
+    if (remotes.semantic(text)) |version| return version;
+    const numbers = upstream.numbered(text) orelse return null;
+    if (numbers.prefix.len != 0 or numbers.separator != '.') return null;
+    return upstream.version(text);
 }
 
 test "a version is affected when every constraint of the range holds" {
@@ -137,7 +173,23 @@ test "a version is affected when every constraint of the range holds" {
     try std.testing.expect(try affected("<= v1.2.3", v));
     try std.testing.expect(!try affected("> 1.2.3", v));
     try std.testing.expect(try affected(null, v));
-    try std.testing.expectError(error.InvalidRange, affected("~> 1.2", v));
+    // Two numbers or one, as upstreams that tag so write a bound: a missing number is 0.
+    try std.testing.expect(try affected("< 1.3", v));
+    try std.testing.expect(!try affected("< 1.2", v));
+    try std.testing.expect(!try affected("< 1.2", .{ .major = 1, .minor = 2, .patch = 0 }));
+    try std.testing.expect(try affected("< 1.2", .{ .major = 1, .minor = 1, .patch = 0 }));
+    try std.testing.expect(try affected(">= v1, <= 1.2.3", v));
+    for ([_][]const u8{ "~> 1.2", "< 1.x", "< 1.2.3.4", "1.0 - 1.5", "< 1-2", "all versions", "<" }) |range| try std.testing.expectError(error.InvalidRange, affected(range, v));
+}
+
+test "an advisory whose range bay cannot read holds the version until someone says, unless another range of it does" {
+    const v = try std.SemanticVersion.parse("1.2.3");
+    const clear: github.Advisory = .{ .ghsa_id = "GHSA-1", .vulnerabilities = &.{.{ .vulnerable_version_range = "< 1.2" }} };
+    try std.testing.expect(holds(clear, v) == .clear);
+    const unreadable: github.Advisory = .{ .ghsa_id = "GHSA-2", .vulnerabilities = &.{ .{ .vulnerable_version_range = "1.x" }, .{ .vulnerable_version_range = "< 1.0.0" } } };
+    try std.testing.expectEqualStrings("1.x", holds(unreadable, v).unreadable);
+    const both: github.Advisory = .{ .ghsa_id = "GHSA-3", .vulnerabilities = &.{ .{ .vulnerable_version_range = "1.x" }, .{ .vulnerable_version_range = "< 1.3", .patched_versions = "1.3.0" } } };
+    try std.testing.expectEqualStrings("1.3.0", holds(both, v).affected.patched_versions.?);
 }
 
 test "advisories are read for github.com repositories only, an archive's from the repository it comes from" {
