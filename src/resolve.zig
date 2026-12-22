@@ -534,9 +534,13 @@ pub fn copyTree(io: Io, a: std.mem.Allocator, from: []const u8, to: []const u8) 
 }
 
 /// Deletes from `root` what `copyTree` would copy from it, each file and link and each folder
-/// left empty, so a copy made over it holds what it was made from and no more.
+/// left empty, so a copy made over it holds what it was made from and no more. Where there is no
+/// `root` yet (the clone of a repository that has not committed the package), nothing.
 pub fn clearTree(io: Io, a: std.mem.Allocator, root: []const u8) !void {
-    var dir = try Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
+    var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => |e| return e,
+    };
     defer dir.close(io);
     var files: std.ArrayList([]const u8) = .empty;
     var folders: std.ArrayList([]const u8) = .empty;
@@ -580,10 +584,15 @@ test "a tree laid over another holds its own files and links, and none of the ot
     try clearTree(io, a, to);
     try copyTree(io, a, try std.Io.Dir.path.join(a, &.{ root, "from" }), to);
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    try std.testing.expectEqualStrings("now/file", buffer[0..try tmp.dir.readLink(io, "to/link", &buffer)]);
+    const target = buffer[0..try tmp.dir.readLink(io, "to/link", &buffer)];
+    // Windows keeps a link's target with its own separators.
+    std.mem.replaceScalar(u8, target, '\\', '/');
+    try std.testing.expectEqualStrings("now/file", target);
     try std.testing.expectEqualStrings("new", try tmp.dir.readFileAlloc(io, "to/now/file", a, .limited(16)));
     for ([_][]const u8{ "to/gone", "to/other" }) |path| try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, path, .{}));
     for ([_][]const u8{ "to/.git/HEAD", "to/kept/zig-pkg/file" }) |path| try tmp.dir.access(io, path, .{});
+    // One that is not there yet holds nothing to clear.
+    try clearTree(io, a, try std.Io.Dir.path.join(a, &.{ root, "none" }));
 }
 
 fn beside(name: []const u8) bool {
