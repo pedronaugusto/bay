@@ -66,6 +66,11 @@ pub const LinkTarget = struct {
 /// A link to write at `path`, a path inside the tree.
 pub const Link = struct { path: []const u8, target: LinkTarget };
 
+/// Refuses a tree with `path` and another name this disk takes for the same one.
+pub fn oneName(io: Io, path: []const u8) !noreturn {
+    try say.fail(io, "{s} and another path of its tree have one name on this disk, which does not tell upper case from lower: the package cannot be written here as it is", .{path});
+}
+
 /// Writes `links` into `out`, once every file is there. A link refused for want of
 /// the right to make one names the link and the right.
 pub fn writeLinks(io: Io, out: Io.Dir, links: []const Link) !void {
@@ -87,6 +92,7 @@ pub fn writeLinks(io: Io, out: Io.Dir, links: []const Link) !void {
                 try say.fail(io, "{s} is a link, to {s}, that this account may not make: Windows makes one only for an account with SeCreateSymbolicLinkPrivilege, the \"Create symbolic links\" right", .{ link.path, link.target.text })
             else
                 return err,
+            error.PathAlreadyExists => try oneName(io, link.path),
             else => |e| return e,
         };
     }

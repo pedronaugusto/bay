@@ -27,6 +27,7 @@
 - `bay licenses` lists each line of a package whose lines coexist (`.coexist`), and two packages of one name, each with its license and what it ships with: it listed one of them, and left out what only the other depends on.
 - `bay licenses` and `bay tree` leave out what a workspace's member is only developed with where a package ships with that member: no build of the package contains it, and it was listed as shipped.
 - A `git+ssh` or `git+file` URL whose ref is a whole one (`#refs/tags/v1.0.0`) is pinned at the commit an annotated tag names: the pin held the tag object's id, which Zig refuses as no commit.
+- A package fetched with git whose commit holds two paths this machine's disk takes for one (`Makefile` and `makefile` on macOS and Windows) is refused, naming one: it was written with one of them missing, and pinned at a hash no other machine gives it.
 
 ## [0.4.0] - 2026-12-20
 

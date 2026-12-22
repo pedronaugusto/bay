@@ -325,10 +325,12 @@ fn resolve(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map
 }
 
 /// Writes `commit`'s tree into `into` as git stores it: each blob's bytes, the
-/// executable bit, and links; a submodule is no file of the package and is left out.
+/// executable bit, and links; a submodule is no file of the package and is left out. A tree
+/// this disk cannot hold as it is, two of its names one to it, is refused: Zig's fetch refuses
+/// it here too, and what is left would hash as no other machine hashes the commit.
 fn checkout(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8, commit: []const u8, into: []const u8) !void {
     const listing = try git(io, a, environ, repository, &.{ "ls-tree", "-r", "-z", "--full-tree", commit });
-    var out = try Io.Dir.cwd().openDir(io, into, .{});
+    var out = try Io.Dir.cwd().openDir(io, into, .{ .iterate = true });
     defer out.close(io);
     var reader = try Objects.open(io, a, environ, repository);
     // A tree that fails to write ends git with it; one written lets git end as asked.
@@ -341,6 +343,7 @@ fn checkout(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
 
 fn write(io: Io, a: std.mem.Allocator, listing: []const u8, out: Io.Dir, reader: *Objects) !void {
     var links: std.ArrayList(tree.Link) = .empty;
+    var written: std.ArrayList([]const u8) = .empty;
     var entries = std.mem.tokenizeScalar(u8, listing, 0);
     while (entries.next()) |line| {
         // What git lists is the remote's to choose: each entry parsed, its path checked, before
@@ -352,16 +355,39 @@ fn write(io: Io, a: std.mem.Allocator, listing: []const u8, out: Io.Dir, reader:
         if (entry.kind == .submodule) continue;
         const data = try reader.blob(entry.object);
         const path = entry.path.text;
+        try written.append(a, path);
         if (entry.kind == .link) {
             const target = try aegis.input.Untrusted([]const u8).init(data).parse(tree.LinkTarget.Where{ .a = a, .link = path }, tree.LinkTarget.parse);
             try links.append(a, .{ .path = path, .target = target });
             continue;
         }
-        if (std.Io.Dir.path.dirname(path)) |parent| try out.createDirPath(io, parent);
-        try out.writeFile(io, .{ .sub_path = path, .data = data, .flags = .{ .permissions = if (entry.kind == .executable) .executable_file else .default_file } });
+        if (std.Io.Dir.path.dirname(path)) |parent| out.createDirPath(io, parent) catch |err| switch (err) {
+            error.NotDir => try tree.oneName(io, path),
+            else => |e| return e,
+        };
+        out.writeFile(io, .{ .sub_path = path, .data = data, .flags = .{ .exclusive = true, .permissions = if (entry.kind == .executable) .executable_file else .default_file } }) catch |err| switch (err) {
+            error.PathAlreadyExists => try tree.oneName(io, path),
+            else => |e| return e,
+        };
     }
     // Links last, so no file is ever written through one.
     try tree.writeLinks(io, out, links.items);
+    try whole(io, a, out, written.items);
+}
+
+/// Each path of `written` is in `out` under its own name: a folder the disk took for another
+/// spelled otherwise (`Src/` for `src/`) holds what was written in both, under one of them.
+fn whole(io: Io, a: std.mem.Allocator, out: Io.Dir, written: []const []const u8) !void {
+    var there: std.StringHashMapUnmanaged(void) = .empty;
+    var walker = try out.walk(a);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind == .directory) continue;
+        const path = try a.dupe(u8, entry.path);
+        if (std.Io.Dir.path.sep != '/') std.mem.replaceScalar(u8, path, std.Io.Dir.path.sep, '/');
+        try there.put(a, path, {});
+    }
+    for (written) |path| if (!there.contains(path)) try tree.oneName(io, path);
 }
 
 /// A path a tree names, which stays inside the tree (`contained`).
@@ -634,6 +660,39 @@ test "a git bay runs is in the repository bay names, whatever repository the env
     const held = try git(io, a, &environ, history.directory, &.{ "for-each-ref", "--format=%(refname)" });
     try std.testing.expectEqualStrings(try a.print("refs/pins/{s}", .{commit}), std.mem.trim(u8, held, " \r\n"));
     try std.testing.expectEqualStrings("", try git(io, a, &environ, null, &.{ "-C", other, "for-each-ref", "refs/pins" }));
+}
+
+test "a commit's tree whose names this disk takes for one is refused, and written whole where it tells them apart" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const environ = try testEnvironment(a, io, tmp.dir, root);
+    try tmp.dir.writeFile(io, .{ .sub_path = "probe", .data = "" });
+    const folds = if (tmp.dir.access(io, "PROBE", .{})) |_| true else |err| switch (err) {
+        error.FileNotFound => false,
+        else => |e| return e,
+    };
+    const repository = try std.Io.Dir.path.join(a, &.{ root, "repository" });
+    _ = try git(io, a, &environ, null, &.{ "init", "--quiet", "--bare", repository });
+    const blob = std.mem.trim(u8, try git(io, a, &environ, repository, &.{ "hash-object", "-w", try std.Io.Dir.path.join(a, &.{ root, "probe" }) }), " \r\n");
+    // Two files of one name but for case, and two folders of one.
+    for ([_][2][]const u8{ .{ "A", "a" }, .{ "Src/one", "src/two" } }, [_][]const u8{ "files", "folders" }) |names, into| {
+        _ = try git(io, a, &environ, repository, &.{ "read-tree", "--empty" });
+        for (names) |name| _ = try git(io, a, &environ, repository, &.{ "update-index", "--add", "--cacheinfo", try a.print("100644,{s},{s}", .{ blob, name }) });
+        const written = std.mem.trim(u8, try git(io, a, &environ, repository, &.{"write-tree"}), " \r\n");
+        try tmp.dir.createDirPath(io, into);
+        const done = checkout(io, a, &environ, repository, written, try std.Io.Dir.path.join(a, &.{ root, into }));
+        if (folds) {
+            try std.testing.expectError(error.Reported, done);
+            continue;
+        }
+        try done;
+        for (names) |name| try tmp.dir.access(io, try std.Io.Dir.path.join(a, &.{ into, name }), .{});
+    }
 }
 
 test "a fetch from a remote that answers 401 fails with git's own error, never waiting on a prompt for a credential" {
