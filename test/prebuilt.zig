@@ -262,6 +262,54 @@ test "a build brings the prebuilts it takes: one not lazy before it runs, a lazy
     try std.testing.expect(asked.kept(&f));
 }
 
+test "a package's step, named first and alone, has every prebuilt its build takes, one asked for after another too" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const a = f.a;
+    const license: Served = .{ .path = "LICENSE", .body = "MIT License\n" };
+    const names = [_][]const u8{ "always", "first", "second" };
+    var published: [names.len]Published = undefined;
+    var served: [names.len]Served = undefined;
+    for (names, &published, &served) |name, *archive, *file| {
+        archive.* = try .init(&f, try a.print("{s}-1", .{name}), &.{ license, .{ .path = "lib/data.zig", .body = try a.print("pub const text = \"from {s}\";\n", .{name}) } });
+        file.* = .{ .path = try a.print("/{s}-1.tar.gz", .{name}), .body = archive.archive };
+    }
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(f.io, .{});
+    defer listener.deinit(f.io);
+    var server = try f.io.concurrent(serve, .{ f.io, &listener, &served });
+    defer server.cancel(f.io) catch {};
+    const port = listener.socket.address.getPort();
+    var pins: std.ArrayList(u8) = .empty;
+    for (names, published, served, 0..) |name, archive, file, at|
+        try pins.appendSlice(a, try archive.pin(&f, name, try a.print("bay+http://127.0.0.1:{d}{s}", .{ port, file.path }), ".none", at != 0));
+    // The second lazy one is asked for only by a configuration that has the first.
+    const build =
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    _ = b.dependency("always", .{});
+        \\    _ = b.lazyDependency("first", .{}) orelse return;
+        \\    const second = b.lazyDependency("second", .{}) orelse return;
+        \\    const m = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = b.graph.host });
+        \\    m.addImport("data", b.createModule(.{ .root_source_file = second.path("lib/data.zig") }));
+        \\    const exe = b.addExecutable(.{ .name = "app", .root_module = m });
+        \\    b.step("run", "Run").dependOn(&b.addRunArtifact(exe).step);
+        \\}
+        \\
+    ;
+    // The step alone, whose build is listed first, then `bay build`, each the first command to
+    // want the prebuilts.
+    for ([_][]const []const u8{ &.{"run"}, &.{ "build", "run" } }, [_][]const u8{ "listed", "built" }) |args, dir| {
+        for (published) |archive| try archive.uncached(&f);
+        try consumer(&f, dir, pins.items, build);
+        const ran = try f.bay(dir, args);
+        if (!succeeded(ran)) std.debug.print("{s}\n", .{ran.stderr});
+        try std.testing.expect(succeeded(ran));
+        try std.testing.expect(std.mem.find(u8, ran.stderr, "from second") != null);
+    }
+}
+
 test "bay add pins a prebuilt as it is served once its publisher vouches for it, and writes nothing when it does not" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

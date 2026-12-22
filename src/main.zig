@@ -537,7 +537,8 @@ fn buildable(env: Env, parsed: manifest.Manifest) !resolve.Resolution {
 
 /// Runs zig build over a resolved graph.
 fn built(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, where: Where, before: []const []const u8, after: []const []const u8) !u8 {
-    try bringPrebuilts(env, parsed, resolution, where, before, after);
+    // The lazy prebuilts the build asks for are known only once it is listed with the same arguments.
+    if ((try bringPrebuilts(env, resolution, where)).count() != 0) _ = try listingOf(env, parsed, resolution, where, before, after);
     const argv = try buildArgv(env, parsed, resolution, where, before, after);
     var child = std.process.spawn(env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = env.environ }) catch |err|
         try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
@@ -550,12 +551,14 @@ fn built(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, wh
 /// never running without it.
 const asks_lazy = "info: fetching lazy dependency ";
 
-/// The prebuilts a build of `where` takes, brought into Zig's cache, as Zig fetches none:
-/// every one that is not lazy, before the build; a lazy one only when the build, run with
-/// the same arguments to list its steps, asks for it as it configures. A lazy prebuilt
-/// nothing asks for is never fetched: another host's, or another option's.
-fn bringPrebuilts(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, where: Where, before: []const []const u8, after: []const []const u8) !void {
-    var lazy: std.array_hash_map.String(select.Place.Remote) = .empty;
+/// The lazy prebuilts a build may ask for that Zig does not have, by hash.
+const Lazy = std.array_hash_map.String(select.Place.Remote);
+
+/// The prebuilts a build of `where` always takes, those not lazy, brought into Zig's cache
+/// before it configures, as Zig fetches none; the lazy ones not there yet are returned, for
+/// `listingOf` to bring as the build asks for them.
+fn bringPrebuilts(env: Env, resolution: resolve.Resolution, where: Where) !Lazy {
+    var lazy: Lazy = .empty;
     for ([_][]const select.Revision{ resolution.graph.mains.values(), resolution.graph.selected.values() }) |revisions| for (revisions) |revision| for (revision.pins) |pin| {
         const remote = switch (pin.place) {
             .remote => |remote| remote,
@@ -567,17 +570,22 @@ fn bringPrebuilts(env: Env, parsed: manifest.Manifest, resolution: resolve.Resol
             _ = try resolution.store.directoryOf(remote);
         } else if (!try resolution.store.withZig(remote.hash)) try lazy.put(env.a, remote.hash, remote);
     };
-    if (lazy.count() == 0) return;
-    // Zig names what the configuration asks for, then stops at a prebuilt's URL, which it cannot fetch.
-    const probe = try buildArgv(env, parsed, resolution, where, try std.mem.concat(env.a, []const u8, &.{ before, &.{"-l"} }), after);
-    const listed = intake.run(env.a, env.io, .{ .argv = probe, .cwd = .{ .path = env.package }, .environ_map = env.environ, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
-        try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
-    var lines = std.mem.splitScalar(u8, listed.stderr.readForParse(), '\n');
+    return lazy;
+}
+
+/// Brings the prebuilts of `lazy` that a build's `stderr` says it asked for, and takes them out
+/// of it; whether there was one.
+fn bringAsked(resolution: resolve.Resolution, lazy: *Lazy, stderr: []const u8) !bool {
+    var brought = false;
+    var lines = std.mem.splitScalar(u8, stderr, '\n');
     while (lines.next()) |line| {
         const at = std.mem.find(u8, line, asks_lazy) orelse continue;
         const hash = std.mem.trim(u8, line[at + asks_lazy.len ..], " \r");
-        if (lazy.get(hash)) |remote| _ = try resolution.store.directoryOf(remote);
+        const asked = lazy.fetchSwapRemove(hash) orelse continue;
+        _ = try resolution.store.directoryOf(asked.value);
+        brought = true;
     }
+    return brought;
 }
 
 /// Zig's listing of the steps of the package's build (`.package`) or its development
@@ -585,10 +593,25 @@ fn bringPrebuilts(env: Env, parsed: manifest.Manifest, resolution: resolve.Resol
 const Listing = struct { configured: bool, term: std.process.Child.Term, stdout: []const u8, stderr: []const u8 };
 
 fn stepsOf(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, where: Where) !Listing {
-    const argv = try buildArgv(env, parsed, resolution, where, &.{"-l"}, &.{});
-    const listed = intake.run(env.a, env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = env.environ, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
-        try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
-    return .{ .configured = listed.term == .exited and listed.term.exited == 0, .term = listed.term, .stdout = listed.stdout.readForParse(), .stderr = listed.stderr.readForParse() };
+    return listingOf(env, parsed, resolution, where, &.{}, &.{});
+}
+
+/// The listing of a build run with `before` and `after` (`buildArgv`), the prebuilts it takes
+/// brought first. Zig names the lazy ones the configuration asks for, then stops at a
+/// prebuilt's URL, which it cannot fetch: each is brought and the build listed again, since a
+/// configuration may ask for another once it has the first. One nothing asks for is never
+/// fetched: another host's, or another option's.
+fn listingOf(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, where: Where, before: []const []const u8, after: []const []const u8) !Listing {
+    var lazy = try bringPrebuilts(env, resolution, where);
+    const argv = try buildArgv(env, parsed, resolution, where, try std.mem.concat(env.a, []const u8, &.{ before, &.{"-l"} }), after);
+    while (true) {
+        const listed = intake.run(env.a, env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = env.environ, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
+            try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
+        const stderr = listed.stderr.readForParse();
+        // Each turn takes one from `lazy` or is the last.
+        if (try bringAsked(resolution, &lazy, stderr)) continue;
+        return .{ .configured = listed.term == .exited and listed.term.exited == 0, .term = listed.term, .stdout = listed.stdout.readForParse(), .stderr = stderr };
+    }
 }
 
 /// Why a build did not configure, said: what Zig wrote, and how it ended where it was ended
