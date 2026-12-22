@@ -442,20 +442,35 @@ fn putBack(c: Context) !void {
     try say.note(c.io, "{s}: its files are back at its commit; as they stood they are kept in the git tree {s} (git show {s}:<path>)", .{ c.package, kept[0..@min(12, kept.len)], kept[0..@min(12, kept.len)] });
 }
 
+/// Where a member's turn in a train began: its head, and the commit its remote's branch was at,
+/// empty where the remote had none.
+const Start = struct { head: []const u8, there: []const u8 };
+
+fn startOf(member: Context, up: Upstream) !Start {
+    return .{ .head = try must(member, &.{ "rev-parse", "HEAD" }), .there = try tracked(member, up) };
+}
+
+/// The commit the remote's branch was last known at here, empty where it has none.
+fn tracked(c: Context, up: Upstream) ![]const u8 {
+    const there = try git(c, &.{ "rev-parse", "-q", "--verify", up.tracking });
+    return if (there.ok) there.out else "";
+}
+
 /// A member whose turn in a train stopped, back at `start`, where its turn began, with `what`
 /// of it said not to have landed: the commits the turn made are undone, and what changed in its
 /// tree meanwhile is a person's and stays (`git reset --keep`). Where going back would lose
 /// some of that, it stays at the commit the turn made, said; and it stays at one the remote
-/// took (`push`), which is landed however the turn ended, for the next run to take up.
-fn backAt(member: Context, up: Upstream, name: []const u8, start: []const u8, what: []const u8) !void {
+/// took in the turn (`push`), made in it or before it, which is landed however the turn ended,
+/// for the next run to take up.
+fn backAt(member: Context, up: Upstream, name: []const u8, start: Start, what: []const u8) !void {
     const head = try must(member, &.{ "rev-parse", "HEAD" });
-    if (!std.mem.eql(u8, head, start)) {
-        const there = try git(member, &.{ "rev-parse", "-q", "--verify", up.tracking });
-        if (there.ok and std.mem.eql(u8, there.out, head)) return say.note(member.io, "{s}: {s} is on {s} and stays here: bay release again takes it up", .{ name, head[0..12], up.onto });
-        const back = try git(member, &.{ "reset", "--quiet", "--keep", start });
-        if (!back.ok) return say.note(member.io, "{s}: {s} landed, and {s} stays at {s}: going back to {s} would lose changes made in its tree meanwhile: {s}", .{ name, what, up.branch, head[0..12], start[0..12], back.err });
+    const there = try tracked(member, up);
+    if (std.mem.eql(u8, there, head) and !std.mem.eql(u8, there, start.there)) return say.note(member.io, "{s}: {s} is on {s} and stays here: bay release again takes it up", .{ name, head[0..12], up.onto });
+    if (!std.mem.eql(u8, head, start.head)) {
+        const back = try git(member, &.{ "reset", "--quiet", "--keep", start.head });
+        if (!back.ok) return say.note(member.io, "{s}: {s} landed, and {s} stays at {s}: going back to {s} would lose changes made in its tree meanwhile: {s}", .{ name, what, up.branch, head[0..12], start.head[0..12], back.err });
     }
-    try say.note(member.io, "{s}: {s} landed, and it is back at {s}", .{ name, what, start[0..12] });
+    try say.note(member.io, "{s}: {s} landed, and it is back at {s}", .{ name, what, start.head[0..12] });
 }
 
 /// The package released alone, its pins resolved as wherever it stands resolves them: its
@@ -2230,7 +2245,7 @@ fn landCar(c: Context, cars: []const each.Car, landed: []const ?Landed, made: []
         },
         else => return err,
     };
-    const start = try must(member, &.{ "rev-parse", "HEAD" });
+    const start = try startOf(member, up);
     const outcome = landMember(member, up, cars, landed, made) catch |err| switch (err) {
         error.Reported => {
             try backAt(member, up, car.name, start, "nothing of it");
@@ -2321,7 +2336,7 @@ fn closingTurn(c: Context, cars: []const each.Car, released: []const bool, car: 
         error.Reported => return .failed,
         else => return err,
     };
-    const start = try must(member, &.{ "rev-parse", "HEAD" });
+    const start = try startOf(member, up);
     const pins_moved = repinned(member) catch |err| switch (err) {
         error.Reported => return .failed,
         else => return err,

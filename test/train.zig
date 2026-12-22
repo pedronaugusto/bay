@@ -186,6 +186,16 @@ test "a train's member whose version commit the remote took keeps it where the r
     try std.testing.expect(succeeded(train));
     try std.testing.expectEqualStrings(commit, try w.head("lib"));
     try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/tags/v0.1.1"));
+    // So it is of a version commit made before the train, which only pushes it.
+    try w.change("lib", "### Fixed\n\n- Another fix.\n");
+    try std.testing.expect(succeeded(try w.releaseIn("lib", &.{"--no-push"})));
+    const held = try w.head("lib");
+    try w.f.write(".", "denied", "after a push\n");
+    const unread = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(refused(unread));
+    try std.testing.expectEqualStrings(held, try w.head("lib"));
+    try expectContains(unread.stderr, try w.f.a.print("lib: {s} is on origin/main and stays here", .{held[0..12]}));
+    try expectLacks(unread.stderr, "nothing of it landed");
 }
 
 test "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold" {
