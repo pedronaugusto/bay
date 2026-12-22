@@ -602,28 +602,36 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
 }
 
 /// The version commit made: the section `at` holds cut from CHANGELOG.md, the manifest at
-/// `version` and what the build makes from it made again, committed as `Release <tag>`.
+/// `version` and what the build makes from it made again, committed as `Release <tag>`. Where any
+/// of it fails, the tree is put back (`putBack`), so the next release starts from a clean one.
 fn commitCut(c: Context, version: std.SemanticVersion, tag: []const u8, at: std.meta.Child(@FieldType(Plan, "cut")), name: []const u8) !void {
     var problem: changelog.Problem = undefined;
     const cut_log = changelog.cut(c.a, at.text, version, try today(c.a, c.io), &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => try say.fail(c.io, "CHANGELOG.md:{d}: {s}", .{ problem.line, problem.what }),
     };
-    try write(c, "CHANGELOG.md", cut_log);
     const released = try manifest.setVersion(c.a, at.manifest, version);
+    // GitHub and the remote were read since the tree was found clean.
+    try unchanged(c);
+    commitFiles(c, tag, cut_log, released) catch |err| {
+        try putBack(c);
+        return err;
+    };
+    try say.note(c.io, "{s} {f} -> {f}: committed as Release {s}", .{ name, at.from, version, tag });
+}
+
+/// The version commit's files, written and committed: the CHANGELOG `cut_log`, the manifest
+/// `released` and what the build makes from it.
+fn commitFiles(c: Context, tag: []const u8, cut_log: []const u8, released: []const u8) !void {
+    try write(c, "CHANGELOG.md", cut_log);
     try write(c, "build.zig.zon", released);
     // What the build makes from the manifest, made again for the version it names now, in the
-    // version commit. A release moves no pin: a tidy that would is refused, and the tree, clean
-    // when the release began, is put back.
+    // version commit. A release moves no pin: a tidy that would is refused.
     try bayIn(c, &.{"tidy"});
-    if (!std.mem.eql(u8, try read(c, "build.zig.zon") orelse "", released)) {
-        _ = try must(c, &.{ "checkout", "--quiet", "--", "." });
-        _ = try must(c, &.{ "clean", "--quiet", "-fd" });
+    if (!std.mem.eql(u8, try read(c, "build.zig.zon") orelse "", released))
         try say.fail(c.io, "build.zig.zon is not tidy: bay tidy moves its pins, which a release does not; tidy and commit it first", .{});
-    }
     _ = try must(c, &.{ "add", "--all" });
     _ = try must(c, &.{ "commit", "--quiet", "-m", try c.a.print("Release {s}", .{tag}) });
-    try say.note(c.io, "{s} {f} -> {f}: committed as Release {s}", .{ name, at.from, version, tag });
 }
 
 /// Null where `commit` is `base` cut (`proof.notCut`), read in the package's clone; else what is
@@ -2321,9 +2329,17 @@ fn closingTurn(c: Context, cars: []const each.Car, released: []const bool, car: 
 /// pins them in a workspace, which makes again what the build makes from the pins
 /// (preflight's caller names the preflight it pins); its normal dependencies'
 /// re-pins named in its CHANGELOG, and the change committed; whether anything moved,
-/// a pin or a file made from the pins.
+/// a pin or a file made from the pins. Its tree is clean before, and put back
+/// (`putBack`) where any of it fails.
 fn repinned(c: Context) !bool {
     const before_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
+    return tidiedAndCommitted(c, before_text) catch |err| {
+        try putBack(c);
+        return err;
+    };
+}
+
+fn tidiedAndCommitted(c: Context, before_text: [:0]const u8) !bool {
     try bayIn(c, &.{"tidy"});
     return committed(c, before_text, null);
 }
@@ -2420,8 +2436,7 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
 
 fn pinAt(c: Context, name: []const u8, source: []const u8, before_text: [:0]const u8) !bool {
     try bayIn(c, &.{ "add", "--no-tidy", "--name", name, source });
-    try bayIn(c, &.{"tidy"});
-    return committed(c, before_text, null);
+    return tidiedAndCommitted(c, before_text);
 }
 
 /// What `bay <args>` writes to its output, run in the package; a failure says so.

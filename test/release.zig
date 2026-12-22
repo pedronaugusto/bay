@@ -354,6 +354,33 @@ test "a red gate tags nothing, pushes nothing, and puts the branch back" {
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
 }
 
+test "a release whose version commit cannot be made leaves the tree as it was, and what it wrote in a git tree it names" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("lib", "0.1.0", "");
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    const start = try w.head("lib");
+    // The commit is refused, as a hook, a signature that fails or a missing identity refuses one.
+    const hook = "lib/.git/hooks/pre-commit";
+    try w.f.tmp.dir.createDirPath(w.f.io, "lib/.git/hooks");
+    try release_world.refusing(&w, hook);
+    const stopped = try w.releaseIn("lib", &.{});
+    try std.testing.expect(refused(stopped));
+    try std.testing.expectEqualStrings(start, try w.head("lib"));
+    try std.testing.expectEqualStrings("", try w.out("lib", &.{ "status", "--porcelain" }));
+    try expectContains(try w.read("lib", "CHANGELOG.md"), "## [Unreleased]\n\n### Fixed\n\n- A fix.\n");
+    const says = "they are kept in the git tree ";
+    try expectContains(stopped.stderr, says);
+    const tree = stopped.stderr[std.mem.find(u8, stopped.stderr, says).? + says.len ..][0..12];
+    try expectContains(try w.out("lib", &.{ "show", try w.f.a.print("{s}:CHANGELOG.md", .{tree}) }), "## [0.1.1] - ");
+    // Nothing stands in the way of the next one.
+    try w.f.tmp.dir.deleteFile(w.f.io, hook);
+    try std.testing.expect(succeeded(try w.releaseIn("lib", &.{})));
+    try std.testing.expectEqualStrings(try w.head("lib"), try w.remoteAt("lib", "refs/tags/v0.1.1"));
+}
+
 test "two branches adding lines under one group rebase with no conflict, and release as one group" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

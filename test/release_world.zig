@@ -275,6 +275,11 @@ pub fn setPolicy(w: *World, dir: []const u8, policy: []const u8) !void {
 
 /// The remote of `lib` refuses every push while its pre-receive hook is there.
 pub fn refusePushes(w: *World, hook: []const u8) !void {
+    return refusing(w, hook);
+}
+
+/// The git hook at `hook`, refusing what it is asked while it is there.
+pub fn refusing(w: *World, hook: []const u8) !void {
     try w.f.write(".", hook, "#!/bin/sh\nexit 1\n");
     // Opened for writing: Windows changes a file's attributes only through a handle that may write them.
     const file = try w.f.tmp.dir.openFile(w.f.io, hook, .{ .mode = .read_write });

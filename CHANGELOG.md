@@ -31,6 +31,7 @@
 - A prebuilt's archive is refused where a link in it leads out of its tree through another of its links, as one whose own target leaves the tree is.
 - `bay release` refuses a tree with files git does not hold whatever `status.showUntrackedFiles` says: with it set to `no` they were not seen, and went into the version commit.
 - A train (`bay --workspace release`) never undoes a change it did not make: a member whose tree changed since the train began is refused and left as it is, and one whose turn fails goes back to where it began with every other change in its tree kept. Both were put back with `git reset --hard` and `git clean`, so files edited or added in a member while the train ran were deleted. Where bay stops before it commits what it wrote, what the changed files held is kept as a git tree it names; `bay pin` does so too.
+- A release whose version commit could not be made (`bay tidy` failing, a commit hook or a signature refusing it) leaves the tree as it was, and so does a train's closing re-pin: the CHANGELOG stayed cut and the manifest at the new version, and the next `bay release` refused the tree for changes it had made itself.
 
 ## [0.4.0] - 2026-12-20
 
