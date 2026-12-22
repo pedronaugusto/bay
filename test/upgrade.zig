@@ -112,7 +112,10 @@ test "a package whose repository cannot be read is named as one not checked, and
     try std.testing.expect(succeeded(outdated));
     try std.testing.expect(std.mem.find(u8, outdated.stderr, "not checked: lib (its repository could not be read)") != null);
     try std.testing.expect(std.mem.find(u8, outdated.stderr, "every package checked is at its newest release") != null);
-    try std.testing.expect(refused(try f.bay("app", &.{ "add", repository.url })));
+    const added = try f.bay("app", &.{ "add", repository.url });
+    try std.testing.expect(refused(added));
+    // Refused at its tags: git is not asked again for the default branch.
+    try std.testing.expectEqual(1, std.mem.count(u8, added.stderr, "git ls-remote failed"));
 }
 
 test "a re-pin makes again what the development build makes from the pins, a tidy after an untidied write too, and --locked makes nothing" {
