@@ -99,7 +99,8 @@ outdated` reads newer tags; `bay vendor` writes the whole graph into `zig-pkg`, 
 a package's newest release names its bad versions, read as Go reads `retract`: `outdated` reports one in use and
 `update` never moves to one; builds do not consult the network. With no advisory database for Zig, `bay audit` reads
 each selected package's published security advisories from its repository's forge, matches them against the
-version selected, adds any retracted version, and exits non-zero on a finding so CI can gate on it.
+version selected, adds any retracted version, and exits non-zero on a finding, or where a package's newest release
+could not be read, so CI can gate on it.
 
 ## Releasing: `bay release`
 
