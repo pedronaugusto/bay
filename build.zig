@@ -137,6 +137,7 @@ const release_halves_list = [2][]const Share{
         .{ .root = "test/install.zig", .tests = &.{
             "an install of a name recorded under another prefix is refused, naming that install, unless --force moves it",
             "a workspace's members installed at once are each recorded, and each uninstalled",
+            "an install puts a library's versioned names, links to it, beside it, and an uninstall removes them",
             "an install from a repository's URL builds its newest release, as add pins it",
             "two commits that say one version are no longer two contents: the newer one is selected",
             "a package a workspace does not list builds with its own pins, though the workspace's file is above it",

@@ -101,6 +101,50 @@ test "a workspace's members installed at once are each recorded, and each uninst
     }
 }
 
+test "an install puts a library's versioned names, links to it, beside it, and an uninstall removes them" {
+    const os = @import("builtin").os.tag;
+    if (os == .windows) return error.SkipZigTest; // a library's versioned names are no links there
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.package("versioned", "versioned", "1.2.3", "", &.{}, "export fn answer() u32 { return 42; }");
+    try f.write("versioned", "build.zig",
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    const target = b.standardTargetOptions(.{});
+        \\    const optimize = b.standardOptimizeOption(.{});
+        \\    b.installArtifact(b.addLibrary(.{
+        \\        .linkage = .dynamic,
+        \\        .name = "versioned",
+        \\        .version = .{ .major = 1, .minor = 2, .patch = 3 },
+        \\        .root_module = b.createModule(.{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize }),
+        \\    }));
+        \\}
+        \\
+    );
+    const mac = os.isDarwin();
+    const whole = if (mac) "libversioned.1.2.3.dylib" else "libversioned.so.1.2.3";
+    const major = if (mac) "libversioned.1.dylib" else "libversioned.so.1";
+    const plain = if (mac) "libversioned.dylib" else "libversioned.so";
+    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
+    // Installed again over itself: what it put in place is its own to replace.
+    for (0..2) |_| {
+        const installed = try f.bay("versioned", &.{ "install", "--prefix", prefix });
+        if (!succeeded(installed)) std.debug.print("bay said:\n{s}\n", .{installed.stderr});
+        try std.testing.expect(succeeded(installed));
+        var lib = try f.tmp.dir.openDir(f.io, "prefix/lib", .{});
+        defer lib.close(f.io);
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        try std.testing.expectEqualStrings(whole, buffer[0..try lib.readLink(f.io, major, &buffer)]);
+        try std.testing.expectEqualStrings(major, buffer[0..try lib.readLink(f.io, plain, &buffer)]);
+        try lib.access(f.io, plain, .{});
+    }
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "uninstall", "versioned" })));
+    for ([_][]const u8{ whole, major, plain }) |name|
+        try std.testing.expectError(error.FileNotFound, f.tmp.dir.statFile(f.io, try std.fs.path.join(f.a, &.{ "prefix", "lib", name }), .{ .follow_symlinks = false }));
+}
+
 test "an install from a repository's URL builds its newest release, as add pins it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

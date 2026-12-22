@@ -27,7 +27,7 @@ pub const Record = struct {
     /// A URL as Zig records it, `?ref=` kept, or a directory.
     source: []const u8,
     prefix: []const u8,
-    /// The installed files, relative to the prefix.
+    /// The installed files, links among them, relative to the prefix.
     files: []const []const u8,
 };
 
@@ -198,8 +198,12 @@ fn one(c: Context, source: []const u8, given_prefix: []const u8, given_name: ?[]
         try say.fail(c.io, "could not run {s}: {t}", .{ argv[0], err });
     const code = try say.exited(c.io, argv[0], try child.wait(c.io));
     if (code != 0) return code;
-    const files = try listTree(c, stage);
+    const tree = try listTree(c, stage);
+    const files = try tree.paths(c.a);
     if (files.len == 0) try say.fail(c.io, "{s} installs nothing", .{name});
+    // The stage and the copy built in go: a link into them would lead nowhere.
+    for (tree.links) |link| if (std.Io.Dir.path.isAbsolute(link.target) and std.mem.startsWith(u8, link.target, data))
+        try say.fail(c.io, "{s} is a link to {s}, where it was built, which an install does not keep", .{ link.path, link.target });
     var recording = try holdRecords(c);
     defer recording.release(c.io);
     var records = try load(c);
@@ -212,7 +216,8 @@ fn one(c: Context, source: []const u8, given_prefix: []const u8, given_name: ?[]
             if (contains(record.files, file)) try say.fail(c.io, "{s} belongs to {s}; bay uninstall {s} first", .{ destination, record.name, record.name });
         }
         const ours = if (previous) |index| std.mem.eql(u8, records.items[index].prefix, prefix) and contains(records.items[index].files, file) else false;
-        if (!ours and !force) if (Io.Dir.cwd().access(c.io, destination, .{})) |_| {
+        // A link is there itself, whatever it leads to.
+        if (!ours and !force) if (Io.Dir.cwd().statFile(c.io, destination, .{ .follow_symlinks = false })) |_| {
             try say.fail(c.io, "{s} exists and bay did not install it; --force replaces it", .{destination});
         } else |err| switch (err) {
             error.FileNotFound => {},
@@ -232,10 +237,16 @@ fn one(c: Context, source: []const u8, given_prefix: []const u8, given_name: ?[]
     defer stage_dir.close(c.io);
     var prefix_dir = try Io.Dir.cwd().createDirPathOpen(c.io, prefix, .{});
     defer prefix_dir.close(c.io);
-    for (files) |file| {
+    for (tree.files) |file| {
         try moveAside(c, prefix_dir, file);
         stage_dir.copyFile(file, prefix_dir, file, c.io, .{ .make_path = true }) catch |err|
             try say.fail(c.io, "could not put {s} in {s}: {t}", .{ file, prefix, err });
+    }
+    for (tree.links) |link| {
+        if (std.Io.Dir.path.dirname(link.path)) |parent| try prefix_dir.createDirPath(c.io, parent);
+        try moveAside(c, prefix_dir, link.path);
+        prefix_dir.symLinkAtomic(c.io, link.target, link.path, .{ .is_directory = link.to_directory }) catch |err|
+            try say.fail(c.io, "could not put the link {s} in {s}: {t}", .{ link.path, prefix, err });
     }
     const record: Record = .{ .name = name, .source = recorded, .prefix = prefix, .files = files };
     if (previous) |index| records.items[index] = record else try records.append(c.a, record);
@@ -278,15 +289,46 @@ fn contains(list: []const []const u8, item: []const u8) bool {
     return false;
 }
 
-/// The files under `path`, relative to it.
-fn listTree(c: Context, path: []const u8) ![]const []const u8 {
-    var dir = Io.Dir.cwd().openDir(c.io, path, .{ .iterate = true }) catch return &.{};
+/// What a build installs: its files, and its links (a versioned library's names) with what each
+/// leads to, relative to the prefix.
+const Tree = struct {
+    files: []const []const u8 = &.{},
+    links: []const Link = &.{},
+
+    const Link = struct { path: []const u8, target: []const u8, to_directory: bool };
+
+    /// Every path it puts in the prefix.
+    fn paths(tree: Tree, a: std.mem.Allocator) ![]const []const u8 {
+        const every = try a.alloc([]const u8, tree.files.len + tree.links.len);
+        @memcpy(every[0..tree.files.len], tree.files);
+        for (tree.links, every[tree.files.len..]) |link, *path| path.* = link.path;
+        return every;
+    }
+};
+
+/// What is under `path`.
+fn listTree(c: Context, path: []const u8) !Tree {
+    var dir = Io.Dir.cwd().openDir(c.io, path, .{ .iterate = true }) catch return .{};
     defer dir.close(c.io);
     var walker = try dir.walk(c.a);
     defer walker.deinit();
     var files: std.ArrayList([]const u8) = .empty;
-    while (try walker.next(c.io)) |entry| if (entry.kind == .file) try files.append(c.a, try c.a.dupe(u8, entry.path));
-    return files.items;
+    var links: std.ArrayList(Tree.Link) = .empty;
+    while (try walker.next(c.io)) |entry| switch (entry.kind) {
+        .file => try files.append(c.a, try c.a.dupe(u8, entry.path)),
+        .sym_link => {
+            var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            const length = try intake.readLink(dir, c.io, entry.path, &buffer);
+            // Windows makes a link to a directory apart from one to a file: what it reaches says which.
+            const to_directory = if (dir.statFile(c.io, entry.path, .{})) |stat| stat.kind == .directory else |err| switch (err) {
+                error.FileNotFound => false, // a link to nothing is kept as a link to a file
+                else => |e| return e,
+            };
+            try links.append(c.a, .{ .path = try c.a.dupe(u8, entry.path), .target = try c.a.dupe(u8, buffer[0..length]), .to_directory = to_directory });
+        },
+        else => {},
+    };
+    return .{ .files = files.items, .links = links.items };
 }
 
 /// `~/.local`, whose `bin` is on PATH on most systems; `%LOCALAPPDATA%\bay` on Windows.
