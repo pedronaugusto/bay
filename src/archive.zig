@@ -198,7 +198,7 @@ pub const UnpackError = error{
     /// Two entries one name on a system that folds case, a name twice, or a name both
     /// a file and a directory.
     NameClash,
-    /// A link whose target is absolute or leaves the tree.
+    /// A link whose target is absolute or leaves the tree, by its names or through the links on them.
     LinkOutside,
     /// The tree is larger than the pin says.
     TooLarge,
@@ -268,6 +268,7 @@ fn check(comptime Source: type, io: Io, a: std.mem.Allocator, archive: Authentic
         try claim(a, &names, name, found.kind, diagnostic);
     }
     const plan: Plan = .{ .entries = entries.items, .root = root orelse "" };
+    var links: std.StringHashMapUnmanaged([]const u8) = .empty;
     for (plan.entries) |entry| {
         if (entry.kind != .sym_link) continue;
         const path = stripped(plan.root, entry.name) orelse {
@@ -279,8 +280,72 @@ fn check(comptime Source: type, io: Io, a: std.mem.Allocator, archive: Authentic
             diagnostic.entry = entry.name;
             return error.LinkOutside;
         }
+        try links.put(a, try std.ascii.allocLowerString(a, path), target.text);
+    }
+    for (plan.entries) |entry| {
+        if (entry.kind != .sym_link) continue;
+        const path = stripped(plan.root, entry.name).?; // safe: the top directory's own entry is refused as a link above
+        if (try staysInside(a, &links, path)) continue;
+        diagnostic.entry = entry.name;
+        return error.LinkOutside;
     }
     return plan;
+}
+
+/// More links than any system follows for one path (Windows 63, Linux 40, macOS 32).
+const most_followed = 64;
+
+/// Whether the link at `path` stays in the tree as a system follows it: name by name, a name
+/// that is itself one of `links` (their targets, by path in lower case, as `claim` keys names)
+/// gone through where it leads, so a `..` after it is taken from there.
+fn staysInside(a: std.mem.Allocator, links: *const std.StringHashMapUnmanaged([]const u8), path: []const u8) !bool {
+    var reached: std.ArrayList([]const u8) = .empty;
+    // What is still to take, the next last.
+    var ahead: std.ArrayList([]const u8) = .empty;
+    try before(a, &ahead, path);
+    var followed: usize = 0;
+    while (ahead.pop()) |name| {
+        if (name.len == 0 or std.mem.eql(u8, name, ".")) continue;
+        if (std.mem.eql(u8, name, "..")) {
+            if (reached.pop() == null) return false;
+            continue;
+        }
+        try reached.append(a, name);
+        const at = try std.mem.join(a, "/", reached.items);
+        const target = links.get(try std.ascii.allocLowerString(a, at)) orelse continue;
+        followed += 1;
+        // A ring, or a chain no system follows to its end, leads nowhere.
+        if (followed > most_followed) return true;
+        _ = reached.pop();
+        try before(a, &ahead, target);
+    }
+    return true;
+}
+
+/// Puts the names of `path` before what is `ahead`.
+fn before(a: std.mem.Allocator, ahead: *std.ArrayList([]const u8), path: []const u8) !void {
+    var names = std.mem.splitBackwardsScalar(u8, path, '/');
+    while (names.next()) |name| try ahead.append(a, name);
+}
+
+test "a link stays in the tree as a system follows it, through the links on its way" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var links: std.StringHashMapUnmanaged([]const u8) = .empty;
+    for ([_][2][]const u8{
+        .{ "a/b/up", "../.." },
+        .{ "current", "a" },
+        .{ "beside", "current/b/x" },
+        .{ "root", "a/b/up" },
+        .{ "past", "a/b/up/.." },
+        .{ "cased", "A/B/Up/.." },
+        .{ "through", "current/b/up/../x" },
+        .{ "chain", "past" },
+        .{ "ring", "ring" },
+    }) |link| try links.put(a, link[0], link[1]);
+    for ([_][]const u8{ "a/b/up", "current", "beside", "root", "ring" }) |path| try testing.expect(try staysInside(a, &links, path));
+    for ([_][]const u8{ "past", "cased", "through", "chain" }) |path| try testing.expect(!try staysInside(a, &links, path));
 }
 
 /// The second reading: the tree written as the first found it, links last.
@@ -936,6 +1001,8 @@ test "an entry that climbs out, a link that leaves the tree, a hard link and a n
         .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/out", .kind = .link, .data = "/etc/passwd" } }, .err = error.LinkOutside, .entry = "pkg/out" },
         // Inside the archive, but outside the tree once its top directory is taken away.
         .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/out", .kind = .link, .data = "../pkg/a" } }, .err = error.LinkOutside, .entry = "pkg/out" },
+        // Inside by its names, and outside where the link among them leads.
+        .{ .members = &.{ .{ .name = "a/b/c/x", .data = "x" }, .{ .name = "a/b/c/l", .kind = .link, .data = "../.." }, .{ .name = "m", .kind = .link, .data = "a/b/c/l/../.." } }, .err = error.LinkOutside, .entry = "m" },
         .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/b", .kind = .hard_link, .data = "pkg/a" } }, .err = error.UnsupportedEntry, .entry = "pkg/b" },
         .{ .members = &.{ .{ .name = "pkg/Readme", .data = "a" }, .{ .name = "pkg/README", .data = "b" } }, .err = error.NameClash, .entry = "pkg/README" },
         .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/a", .data = "b" } }, .err = error.NameClash, .entry = "pkg/a" },

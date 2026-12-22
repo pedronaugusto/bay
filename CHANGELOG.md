@@ -28,6 +28,7 @@
 - `bay licenses` and `bay tree` leave out what a workspace's member is only developed with where a package ships with that member: no build of the package contains it, and it was listed as shipped.
 - A `git+ssh` or `git+file` URL whose ref is a whole one (`#refs/tags/v1.0.0`) is pinned at the commit an annotated tag names: the pin held the tag object's id, which Zig refuses as no commit.
 - A package fetched with git whose commit holds two paths this machine's disk takes for one (`Makefile` and `makefile` on macOS and Windows) is refused, naming one: it was written with one of them missing, and pinned at a hash no other machine gives it.
+- A prebuilt's archive is refused where a link in it leads out of its tree through another of its links, as one whose own target leaves the tree is.
 
 ## [0.4.0] - 2026-12-20
 
