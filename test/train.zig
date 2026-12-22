@@ -173,7 +173,8 @@ test "a train's member whose version commit the remote took keeps it where the r
     const stopped = try w.f.bay(".", &.{ "--workspace", "release" });
     try std.testing.expect(refused(stopped));
     const commit = try w.head("lib");
-    try std.testing.expectEqualStrings(start, try w.out("lib", &.{ "rev-parse", "HEAD^" }));
+    // Its turn made two commits: what the build makes from the pins, then the version commit.
+    try std.testing.expectEqualStrings(start, try w.out("lib", &.{ "rev-parse", "HEAD~2" }));
     try std.testing.expectEqualStrings("Release v0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
     try expectContains(stopped.stderr, "Permission denied (publickey).");
     try expectContains(stopped.stderr, try w.f.a.print("lib: {s} is on origin/main and stays here", .{commit[0..12]}));
