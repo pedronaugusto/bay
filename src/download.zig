@@ -176,10 +176,20 @@ pub const Client = struct {
 /// How many redirects a request follows: std's own default.
 const redirects_followed = 3;
 
+/// How many bytes the body after `head` is declared to be (its Content-Length); null where none
+/// is: a chunked body's own framing says where it ends, and one with neither ends as its
+/// connection does. std's reader takes the connection's end for the body's whatever was
+/// declared, so whoever reads a body holds its length to this. Read before the body is, as
+/// `head` is.
+pub fn declared(head: *const std.http.Client.Response.Head) ?u64 {
+    return if (head.transfer_encoding == .none) head.content_length else null;
+}
+
 /// Streams the body `url` answers into `sink` and returns its length. Any
-/// status but 200, and a body longer than `options.limit`, are refused by
-/// name. `error.WriteFailed` is the sink's: its own error says why. A redirect
-/// is followed up to `redirects_followed` times, each hop routed on its own
+/// status but 200, a body longer than `options.limit`, and one shorter than its
+/// answer declares (its connection ended early) are refused by name.
+/// `error.WriteFailed` is the sink's: its own error says why. A redirect is
+/// followed up to `redirects_followed` times, each hop routed on its own
 /// (`Client.route`).
 pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u64 {
     const io = client.proxied.io;
@@ -249,6 +259,7 @@ pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u6
     const status = response.head.status;
     if (status != .ok) try say.fail(io, "{s} answered {d} {s}", .{ url, @backingInt(status), status.phrase() orelse "" });
     if (response.head.content_encoding != .identity) try say.fail(io, "{s} answered {t}-encoded, not as stored", .{ url, response.head.content_encoding });
+    const whole = declared(&response.head);
     // The body, given `body_deadline`: a stream gone silent ends as one that failed.
     const Body = struct {
         fn take(from: *std.http.Client.Response, into: *Io.Writer, most: u64) anyerror!u64 {
@@ -264,13 +275,15 @@ pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u6
             }
         }
     };
-    return within(io, body_deadline, Body.take, .{ response, sink, limit }) catch |err| switch (err) {
+    const received = within(io, body_deadline, Body.take, .{ response, sink, limit }) catch |err| switch (err) {
         error.ReadFailed => try say.fail(io, "reading {s} failed: {t}", .{ url, response.bodyErr() orelse error.ReadFailed }),
         error.WriteFailed => return error.WriteFailed,
         error.StreamTooLong => try say.fail(io, "{s} is longer than {d} bytes", .{ url, limit }),
         error.Timeout => try say.fail(io, "{s} sent its head and then not all of its body within {f}", .{ url, body_deadline }),
         else => |e| return e,
     };
+    if (whole) |bytes| if (received != bytes) try say.fail(io, "{s} sent {d} of the {d} bytes it declared before its connection ended", .{ url, received, bytes });
+    return received;
 }
 
 /// The body `url` answers, at most `options.limit` bytes, in memory.
@@ -323,6 +336,49 @@ test "a request sends the caller's headers beside bay's, and takes the body up t
     thread.join();
     try std.testing.expectEqualStrings("ok", body);
     try std.testing.expect(saw);
+}
+
+test "a body shorter than its answer declares is refused, and one whole, chunked or ended by its connection is taken" {
+    const io = std.testing.io;
+    const Serve = struct {
+        fn run(s: *Io.net.Server, answer: []const u8) void {
+            const stream = s.accept(std.testing.io) catch return;
+            defer stream.close(std.testing.io);
+            var in: [4096]u8 = undefined;
+            var reader = stream.reader(std.testing.io, &in);
+            // The request read to its blank line, so the close after the answer resets nothing.
+            var last: [4]u8 = @splat(0);
+            while (!std.mem.eql(u8, &last, "\r\n\r\n")) {
+                @memmove(last[0..3], last[1..4]);
+                last[3] = reader.interface.takeByte() catch return;
+            }
+            var out: [256]u8 = undefined;
+            var writer = stream.writer(std.testing.io, &out);
+            writer.interface.writeAll(answer) catch return;
+            writer.interface.flush() catch return;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    for ([_]struct { answer: []const u8, body: ?[]const u8 }{
+        .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\nabc", .body = null },
+        .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n", .body = null },
+        .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nabc", .body = "abc" },
+        .{ .answer = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n", .body = "abc" },
+        .{ .answer = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nabc", .body = "abc" },
+    }) |case| {
+        var server = try loopback.listen(io, .{});
+        defer server.deinit(io);
+        const thread = try std.Thread.spawn(.{}, Serve.run, .{ &server, case.answer });
+        var client: Client = try .init(a, io, &environ);
+        defer client.deinit();
+        const got = getAlloc(&client, a, try a.print("http://127.0.0.1:{d}/", .{server.socket.address.getPort()}), .{ .limit = 16 });
+        thread.join();
+        if (case.body) |body| try std.testing.expectEqualStrings(body, try got) else try std.testing.expectError(error.Reported, got);
+    }
 }
 
 test "a request goes straight to the loopback around the environment's proxy, and each redirect's hop is routed again" {

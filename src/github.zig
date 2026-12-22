@@ -177,43 +177,80 @@ fn fail(a: std.mem.Allocator, problem: *Problem, comptime format: []const u8, ar
     return error.GitHub;
 }
 
-const Answer = struct { status: std.http.Status, body: []const u8 };
+/// An answer of GitHub's API: its status, its body, and the next page its `Link` header names,
+/// if any.
+const Answer = struct { status: std.http.Status, body: []const u8, next: ?[]const u8 = null };
 
 /// One request with the token and GitHub's media type; the answer's body is
 /// kept up to 1 MiB, which is all a release's JSON or an error says.
 fn request(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const u8, content_type: []const u8, problem: *Problem) Error!Answer {
+    return answered(api, method, url, payload, content_type, 1 << 20, problem);
+}
+
+/// `url` asked by `method`, with `payload` where there is one, its answer's body kept whole up to
+/// `most` bytes: a longer one is refused, and one shorter than its answer declares, as
+/// `download.get` refuses it.
+fn answered(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const u8, content_type: []const u8, most: usize, problem: *Problem) Error!Answer {
     const a = api.a;
-    var body: Io.Writer.Allocating = .init(a);
-    const headers = [_]std.http.Header{
-        .{ .name = "accept", .value = "application/vnd.github+json" },
-        .{ .name = "x-github-api-version", .value = "2022-11-28" },
-    };
     // A payload (a release's program) adds a second for each 64 KiB it sends.
     const sends: u32 = @intCast(@min(if (payload) |sent| sent.len / (64 << 10) else 0, std.math.maxInt(u32)));
     const deadline = api.deadline.saturatingAdd(download.Wait.literal("1s").saturatingMul(sends));
     // Given `deadline` for all of its answer: a connection gone silent is a look unanswered,
     // which the caller looks again after, where it would wait on it for good.
     const routed = api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url}));
-    const result = download.keptAlive(routed, method, deadline, std.http.Client.fetch, .{
-        routed,
-        .{
-            .location = .{ .url = url },
-            .method = method,
-            .payload = payload,
-            // With no token, GitHub answers what it shows anyone: a public repository's runs and releases.
-            .headers = .{ .content_type = .{ .override = content_type }, .user_agent = .{ .override = "bay" }, .authorization = if (api.token.len == 0) .omit else .{ .override = try a.print("Bearer {s}", .{api.token}) } },
-            .extra_headers = &headers,
-            // A redirect is answered, not followed: the token goes only to the host asked.
-            .redirect_behavior = .unhandled,
-            .response_writer = &body.writer,
-        },
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Timeout => return fail(a, problem, "{s} did not answer within {f}", .{ url, deadline }),
-        else => return fail(a, problem, "could not reach {s}: {t}", .{ url, err }),
+    return download.keptAlive(routed, method, deadline, askOnce, .{ api, method, url, payload, content_type, most, problem }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        // Said already (`askOnce`).
+        error.GitHub => error.GitHub,
+        error.StreamTooLong => fail(a, problem, "{s} answered more than {d} bytes", .{ url, most }),
+        error.Timeout => fail(a, problem, "{s} did not answer within {f}", .{ url, deadline }),
+        else => fail(a, problem, "could not reach {s}: {t}", .{ url, err }),
     };
-    const written = body.written();
-    return .{ .status = result.status, .body = written[0..@min(written.len, 1 << 20)] };
+}
+
+/// One try of `answered`.
+fn askOnce(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const u8, content_type: []const u8, most: usize, problem: *Problem) anyerror!Answer {
+    const a = api.a;
+    const headers = [_]std.http.Header{
+        .{ .name = "accept", .value = "application/vnd.github+json" },
+        .{ .name = "x-github-api-version", .value = "2022-11-28" },
+    };
+    const uri = try std.Uri.parse(url);
+    var asked = try api.client.route(uri).request(method, uri, .{
+        .headers = .{
+            .content_type = .{ .override = content_type },
+            .user_agent = .{ .override = "bay" },
+            // The body as it is sent: the length its answer declares is its own.
+            .accept_encoding = .{ .override = "identity" },
+            // With no token, GitHub answers what it shows anyone: a public repository's runs and releases.
+            .authorization = if (api.token.len == 0) .omit else .{ .override = try a.print("Bearer {s}", .{api.token}) },
+        },
+        .extra_headers = &headers,
+        // A redirect is answered, not followed: the token goes only to the host asked.
+        .redirect_behavior = .unhandled,
+    });
+    defer asked.deinit();
+    if (payload) |bytes| {
+        asked.transfer_encoding = .{ .content_length = bytes.len };
+        var sending = try asked.sendBodyUnflushed(&.{});
+        try sending.writer.writeAll(bytes);
+        try sending.end();
+        try asked.connection.?.flush(); // safe: a request holds its connection until deinit
+    } else try asked.sendBodiless();
+    var head_buffer: [16 * 1024]u8 = undefined;
+    var response = try asked.receiveHead(&head_buffer);
+    // Read before the body, which reuses what the head is held in.
+    const status = response.head.status;
+    const whole = download.declared(&response.head);
+    var next: ?[]const u8 = null;
+    var fields = response.head.iterateHeaders();
+    while (fields.next()) |field| if (std.ascii.eqlIgnoreCase(field.name, "link")) {
+        if (nextLink(field.value)) |to| next = try a.dupe(u8, to);
+    };
+    var transfer_buffer: [64]u8 = undefined;
+    const body = try response.reader(&transfer_buffer).allocRemaining(a, .limited(most));
+    if (whole) |bytes| if (body.len != bytes) return fail(a, problem, "{s} sent {d} of the {d} bytes it declared before its connection ended", .{ url, body.len, bytes });
+    return .{ .status = status, .body = body, .next = next };
 }
 
 /// A workflow run as bay reads it: which commit it ran on, where it stands, and how it ended.
@@ -331,7 +368,7 @@ fn listing(api: Api, comptime T: type, comptime read: anytype, comptime what: []
     const join = if (comptime std.mem.findScalar(u8, url_format, '?') == null) "?" else "&";
     var url: []const u8 = try a.print(url_format ++ join ++ "per_page={d}", url_args ++ .{page_size});
     while (true) {
-        const answer = try getPage(api, url, problem);
+        const answer = try answered(api, .GET, url, null, "application/json", page_bytes, problem);
         if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
         try held.appendSlice(a, read(a, answer.body) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -343,57 +380,6 @@ fn listing(api: Api, comptime T: type, comptime read: anytype, comptime what: []
         }
         url = next;
     }
-}
-
-/// A page of a listing as GitHub answers it: its status, its body, and the next page its
-/// `Link` header names, if any.
-const Page = struct { status: std.http.Status, body: []const u8, next: ?[]const u8 };
-
-/// `url` asked with the token and GitHub's media type, its body kept whole up to `page_bytes`,
-/// and the next page its `Link` header names.
-fn getPage(api: Api, url: []const u8, problem: *Problem) Error!Page {
-    const a = api.a;
-    const Ask = struct {
-        fn once(on: Api, at: []const u8) anyerror!Page {
-            const headers = [_]std.http.Header{
-                .{ .name = "accept", .value = "application/vnd.github+json" },
-                .{ .name = "x-github-api-version", .value = "2022-11-28" },
-            };
-            const uri = try std.Uri.parse(at);
-            var asked = try on.client.route(uri).request(.GET, uri, .{
-                .headers = .{
-                    .user_agent = .{ .override = "bay" },
-                    .accept_encoding = .{ .override = "identity" },
-                    // With no token, GitHub answers what it shows anyone.
-                    .authorization = if (on.token.len == 0) .omit else .{ .override = try on.a.print("Bearer {s}", .{on.token}) },
-                },
-                .extra_headers = &headers,
-                // A redirect is answered, not followed: the token goes only to the host asked.
-                .redirect_behavior = .unhandled,
-            });
-            defer asked.deinit();
-            try asked.sendBodiless();
-            var head_buffer: [16 * 1024]u8 = undefined;
-            var response = try asked.receiveHead(&head_buffer);
-            // Read before the body, which reuses what the head is held in.
-            const status = response.head.status;
-            var next: ?[]const u8 = null;
-            var fields = response.head.iterateHeaders();
-            while (fields.next()) |field| if (std.ascii.eqlIgnoreCase(field.name, "link")) {
-                if (nextLink(field.value)) |to| next = try on.a.dupe(u8, to);
-            };
-            var transfer_buffer: [64]u8 = undefined;
-            const body = try response.reader(&transfer_buffer).allocRemaining(on.a, .limited(page_bytes));
-            return .{ .status = status, .body = body, .next = next };
-        }
-    };
-    const routed = api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url}));
-    return download.keptAlive(routed, .GET, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.StreamTooLong => fail(a, problem, "{s} answered more than {d} bytes", .{ url, page_bytes }),
-        error.Timeout => fail(a, problem, "{s} did not answer within {f}", .{ url, api.deadline }),
-        else => fail(a, problem, "could not reach {s}: {t}", .{ url, err }),
-    };
 }
 
 /// The URL a `Link` header names as the next page (`<url>; rel="next"`), or null.
@@ -742,6 +728,66 @@ test "a repository's advisories are read past the first hundred, each page the c
     try std.testing.expectEqual(null, elsewhere.failed);
     try std.testing.expectError(error.GitHub, refused);
     try std.testing.expect(std.mem.find(u8, problem.what, "names its next page off the API, at https://elsewhere.invalid/") != null);
+}
+
+test "an answer whose connection ends before the body it declares is refused, a listing's page and a single one alike" {
+    // A server on the loopback that answers one connection for each of `bodies`, declaring eight
+    // bytes more than it sends before it closes.
+    const CutServer = struct {
+        server: Io.net.Server,
+        bodies: []const []const u8,
+        /// What stopped `serve`, for the test to fail on.
+        failed: ?anyerror = null,
+
+        fn serve(s: *@This()) void {
+            s.answer() catch |err| {
+                s.failed = err;
+            };
+        }
+
+        fn answer(s: *@This()) !void {
+            const io = std.testing.io;
+            for (s.bodies) |body| {
+                const stream = try s.server.accept(io);
+                defer stream.close(io);
+                var in: [16 * 1024]u8 = undefined;
+                var reader = stream.reader(io, &in);
+                var last: [4]u8 = @splat(0);
+                while (!std.mem.eql(u8, &last, "\r\n\r\n")) {
+                    @memmove(last[0..3], last[1..4]);
+                    last[3] = try reader.interface.takeByte();
+                }
+                var out: [4096]u8 = undefined;
+                var writer = stream.writer(io, &out);
+                try writer.interface.print("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {d}\r\nconnection: close\r\n\r\n{s}", .{ body.len + 8, body });
+                try writer.interface.flush();
+            }
+        }
+    };
+
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    var client: download.Client = try .init(a, io, &environ);
+    defer client.deinit();
+    const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    // Each body is JSON bay reads, so nothing but its length says it is not whole.
+    var cut: CutServer = .{ .server = try loopback.listen(io, .{}), .bodies = &.{ "{\"jobs\":[]}", "{\"id\":7,\"head_sha\":\"1111111111111111111111111111111111111111\"}" } };
+    defer cut.server.deinit(io);
+    const thread = try std.Thread.spawn(.{}, CutServer.serve, .{&cut});
+    const api: Api = .{ .client = &client, .a = a, .base = try a.print("http://127.0.0.1:{d}", .{cut.server.socket.address.getPort()}), .token = "t" };
+    var page_problem: Problem = .{};
+    const listed = jobs(api, "o/r", 7, &page_problem);
+    var single_problem: Problem = .{};
+    const single = run(api, "o/r", 7, &single_problem);
+    thread.join();
+    try std.testing.expectEqual(null, cut.failed);
+    try std.testing.expectError(error.GitHub, listed);
+    try std.testing.expectEqualStrings(try a.print("{s}/repos/o/r/actions/runs/7/jobs?per_page=100 sent 11 of the 19 bytes it declared before its connection ended", .{api.base}), page_problem.what);
+    try std.testing.expectError(error.GitHub, single);
+    try std.testing.expectEqualStrings(try a.print("{s}/repos/o/r/actions/runs/7 sent 62 of the 70 bytes it declared before its connection ended", .{api.base}), single_problem.what);
 }
 
 test "a GET whose kept-alive connection GitHub closed unanswered is asked once more on a fresh one; a fresh connection closed unanswered is reported, not asked again" {
