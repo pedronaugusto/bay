@@ -303,13 +303,15 @@ pub fn isCommit(text: []const u8) bool {
     return true;
 }
 
-/// The commit `ref` names on the remote: a tag's target, a branch's head, or HEAD.
+/// The commit `ref` names on the remote: a tag's target, named by the tag or its whole ref
+/// (`refs/tags/v1.0.0`), a branch's head, or HEAD.
 fn resolve(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8, ref: []const u8) ![]const u8 {
     const listing = try git(io, a, environ, null, &.{ "ls-remote", repository });
     const wanted = [_][]const u8{
         try a.print("refs/tags/{s}^{{}}", .{ref}),
         try a.print("refs/tags/{s}", .{ref}),
         try a.print("refs/heads/{s}", .{ref}),
+        try a.print("{s}^{{}}", .{ref}),
         ref,
     };
     for (wanted) |name| {

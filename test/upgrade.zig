@@ -187,6 +187,18 @@ test "upgrade takes the newest release that its newest release does not retract"
     try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), "?ref=v0.2.0#") != null);
 }
 
+test "an annotated tag given as its whole ref is pinned at the commit it names" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    try std.testing.expect(succeeded(try f.run("lib", &.{ "git", "tag", "-a", "-m", "Annotated", "v0.1.1" })));
+    const commit = std.mem.trim(u8, (try f.run("lib", &.{ "git", "rev-parse", "v0.1.1^{commit}" })).stdout, "\r\n");
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#refs/tags/v0.1.1", .{repository.url}) })));
+    try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), try f.a.print("?ref=refs/tags/v0.1.1#{s}\"", .{commit})) != null);
+}
+
 test "a dependency pinned again stays in the list it is in" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

@@ -26,6 +26,7 @@
 - `bay install` puts the links a build installs in the prefix, a versioned library's `libfoo.so.1` and `libfoo.so` among them, and `bay uninstall` removes them; a link to where the build ran is refused by name. Only files were installed, so a program that loads the library by such a name did not start.
 - `bay licenses` lists each line of a package whose lines coexist (`.coexist`), and two packages of one name, each with its license and what it ships with: it listed one of them, and left out what only the other depends on.
 - `bay licenses` and `bay tree` leave out what a workspace's member is only developed with where a package ships with that member: no build of the package contains it, and it was listed as shipped.
+- A `git+ssh` or `git+file` URL whose ref is a whole one (`#refs/tags/v1.0.0`) is pinned at the commit an annotated tag names: the pin held the tag object's id, which Zig refuses as no commit.
 
 ## [0.4.0] - 2026-12-20
 
