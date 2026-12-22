@@ -226,3 +226,26 @@ test "bay licenses lists each line of a package whose lines coexist, and what ea
         try std.testing.expect(std.mem.find(u8, listed.stdout, "c 1.0.0  MIT\nc 2.0.0  Apache-2.0\nd 0.1.0  ") != null);
     }
 }
+
+test "what a workspace's member is only developed with is no part of a package that ships with the member" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.package("checker", "checker", "0.1.0", "", &.{}, "");
+    try f.package("lib", "lib", "0.1.0", "", &.{}, "");
+    try f.write("lib", "build.zig.zon", try f.a.print(".{{ .name = .lib, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{}}, .dev_dependencies = .{{ {s} }} }}\n", .{ fingerprint("lib"), try f.pin("checker", "checker") }));
+    try f.package("app", "app", "0.1.0", ".lib = .{ .path = \"../lib\" },", &.{}, "");
+    try f.write(".", "bay.work", ".{ .members = .{ \"app\", \"lib\" } }\n");
+    for ([_][]const []const u8{ &.{"licenses"}, &.{"tree"} }) |command| {
+        const said = try f.bay("app", command);
+        try std.testing.expect(succeeded(said));
+        try std.testing.expect(std.mem.find(u8, said.stdout, "lib 0.1.0") != null);
+        try std.testing.expect(std.mem.find(u8, said.stdout, "checker") == null);
+    }
+    const why = try f.bay("app", &.{ "tree", "--why", "checker" });
+    try std.testing.expect(std.mem.find(u8, why.stdout, "checker") == null);
+    // In lib itself, its own tool is listed as its development's.
+    const own = try f.bay("lib", &.{"tree"});
+    try std.testing.expect(std.mem.find(u8, own.stdout, "lib (development)\n  checker 0.1.0") != null);
+}

@@ -34,7 +34,9 @@ pub fn list(r: resolve.Resolution, dev: bool) !void {
         const unnamed = remote != null and store.unnamed(remote.?.hash);
         const name = if (prebuilt != null) pin.key else if (unnamed) try upstream.label(a, pin.key, remote.?.url) else revision.identity.name;
         entry.value_ptr.* = .{ .name = name, .revision = revision, .prebuilt = prebuilt, .unnamed = unnamed };
-        try pending.appendSlice(a, revision.pins);
+        // What a dependency is only developed with (a workspace's member names its tools) no build
+        // of this package contains.
+        for (revision.pins) |child| if (!child.dev) try pending.append(a, child);
     }
     const Order = struct {
         listed: []const Listed,

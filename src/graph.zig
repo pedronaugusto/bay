@@ -55,14 +55,21 @@ fn branch(r: resolve.Resolution, pin: select.Pin, depth: usize, shown: *std.arra
         }
     } else {
         const again = (try shown.getOrPut(a, revision.place.key())).found_existing;
-        try say.out(r.input.io, "{s}{s}{s}\n", .{ try indent(a, depth), line, if (again and revision.pins.len != 0) " (*)" else "" });
+        try say.out(r.input.io, "{s}{s}{s}\n", .{ try indent(a, depth), line, if (again and ships(revision)) " (*)" else "" });
         if (again) return;
     }
     // Selection refuses a ring, so every path ends; --why follows only those that reach the package named.
     for (revision.pins) |child| {
+        if (child.dev) continue; // a member's own tools, which no build of this package contains
         if (why) |name| if (!try reaches(r, child, name, shown)) continue;
         try branch(r, child, depth + 1, shown, path, why);
     }
+}
+
+/// Whether a revision has pins beside those of its own development.
+fn ships(revision: select.Revision) bool {
+    for (revision.pins) |pin| if (!pin.dev) return true;
+    return false;
 }
 
 /// Whether a pin leads to the package `name`; `known` keeps the places found not to.
@@ -70,7 +77,7 @@ fn reaches(r: resolve.Resolution, pin: select.Pin, name: []const u8, known: *std
     const revision = r.graph.resolve(pin.place) orelse return false;
     if (std.mem.eql(u8, revision.identity.name, name)) return true;
     if (known.contains(revision.place.key())) return false;
-    for (revision.pins) |child| if (try reaches(r, child, name, known)) return true;
+    for (revision.pins) |child| if (!child.dev and try reaches(r, child, name, known)) return true;
     try known.put(r.input.a, revision.place.key(), {});
     return false;
 }
