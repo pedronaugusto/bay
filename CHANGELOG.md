@@ -21,6 +21,7 @@
 - `bay audit` reads an advisory's range whose versions leave numbers out (`< 1.2`, `<= 2.13`), a missing one 0, and reports an advisory whose range it cannot read (`1.x`) as a finding, with the range, going on to the packages after it: either ended the run with `error: InvalidRange`, naming no package.
 - `bay audit` reads what a package pinned by a GitHub archive URL retracts from the repository the archive comes from, as `bay outdated` does, and names each package whose URL names no repository as one whose retractions it did not read: it checked neither, and said no retraction held.
 - bay run from a git hook, an alias or `git rebase --exec` works in its own repositories: every git it runs is without the variables that name the repository the outer git is in (`GIT_DIR`, `GIT_INDEX_FILE` and the like), and one in a repository of bay's own never looks for another above it. A pin's history was fetched into the hook's repository, or the fetch failed as in no repository.
+- `bay release` run again deletes a file of the GitHub Release whose upload was cut off and sends it whole: GitHub lists it by name, so it was taken for one already there, and the release was finished with a file no one could download.
 
 ## [0.4.0] - 2026-12-20
 
