@@ -8,6 +8,10 @@
 //! With `SSH_UNREACHED` naming a file that holds a count above 0, it counts one down and
 //! fails as ssh does when it cannot reach the host, reaching nothing: a network that is
 //! briefly not there.
+//!
+//! With `SSH_DENIED` naming a file that holds `now`, it refuses every connection as ssh does a
+//! key the host does not know; with one that holds `after a push`, it serves until it has served a
+//! push, and refuses from then on.
 const std = @import("std");
 
 pub fn main(init: std.process.Init) !u8 {
@@ -22,6 +26,11 @@ pub fn main(init: std.process.Init) !u8 {
             try std.Io.File.stderr().writeStreamingAll(init.io, try std.fmt.allocPrint(a, "ssh: connect to host {s} port 22: Connection refused\n", .{args[args.len - 2]}));
             return 255;
         }
+    }
+    const denied = if (init.environ_map.get("SSH_DENIED")) |file| std.mem.trim(u8, try std.Io.Dir.cwd().readFileAlloc(init.io, file, a, .limited(64)), " \r\n") else "";
+    if (std.mem.eql(u8, denied, "now")) {
+        try std.Io.File.stderr().writeStreamingAll(init.io, try std.fmt.allocPrint(a, "{s}: Permission denied (publickey).\n", .{args[args.len - 2]}));
+        return 255;
     }
     const command = args[args.len - 1];
     const space = std.mem.findScalar(u8, command, ' ') orelse return error.Usage;
@@ -52,8 +61,11 @@ pub fn main(init: std.process.Init) !u8 {
         directory = try std.fs.path.join(a, &.{ home, directory });
     };
     var child = try std.process.spawn(init.io, .{ .argv = &.{ "git", program["git-".len..], directory }, .environ_map = init.environ_map });
-    return switch (try child.wait(init.io)) {
+    const code = switch (try child.wait(init.io)) {
         .exited => |code| code,
         else => 1,
     };
+    if (code == 0 and std.mem.eql(u8, denied, "after a push") and std.mem.eql(u8, program, "git-receive-pack"))
+        try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = init.environ_map.get("SSH_DENIED").?, .data = "now\n" }); // safe: `denied` was read from it
+    return code;
 }

@@ -445,10 +445,13 @@ fn putBack(c: Context) !void {
 /// A member whose turn in a train stopped, back at `start`, where its turn began, with `what`
 /// of it said not to have landed: the commits the turn made are undone, and what changed in its
 /// tree meanwhile is a person's and stays (`git reset --keep`). Where going back would lose
-/// some of that, it stays at the commit the turn made, said.
+/// some of that, it stays at the commit the turn made, said; and it stays at one the remote
+/// took (`push`), which is landed however the turn ended, for the next run to take up.
 fn backAt(member: Context, up: Upstream, name: []const u8, start: []const u8, what: []const u8) !void {
     const head = try must(member, &.{ "rev-parse", "HEAD" });
     if (!std.mem.eql(u8, head, start)) {
+        const there = try git(member, &.{ "rev-parse", "-q", "--verify", up.tracking });
+        if (there.ok and std.mem.eql(u8, there.out, head)) return say.note(member.io, "{s}: {s} is on {s} and stays here: bay release again takes it up", .{ name, head[0..12], up.onto });
         const back = try git(member, &.{ "reset", "--quiet", "--keep", start });
         if (!back.ok) return say.note(member.io, "{s}: {s} landed, and {s} stays at {s}: going back to {s} would lose changes made in its tree meanwhile: {s}", .{ name, what, up.branch, head[0..12], start[0..12], back.err });
     }
@@ -1974,11 +1977,14 @@ fn push(c: Context, up: Upstream, commit: []const u8, tag: ?Tag) !void {
         break :pushed try git(c, &.{ "push", "--quiet", "--atomic", up.remote, branch_spec, try c.a.print("{s}:refs/tags/{s}", .{ object, t.name }) });
     } else try git(c, &.{ "push", "--quiet", up.remote, branch_spec });
     if (!pushed.ok) try say.fail(c.io, "the push to {s} failed, and nothing moved there: {s}; bay release again pushes the checked commit", .{ up.remote, pushed.err });
+    // The remote took the commit: this clone holds it as landed there, whatever comes after.
+    _ = try must(c, &.{ "update-ref", up.tracking, commit });
     const tag_ref = if (tag) |t| try c.a.print("refs/tags/{s}", .{t.name}) else up.merge;
-    const listing = try must(c, &.{ "ls-remote", up.remote, up.merge, tag_ref });
+    const listing = try git(c, &.{ "ls-remote", up.remote, up.merge, tag_ref });
+    if (!listing.ok) try say.fail(c.io, "{s} took the push of {s}, and could not be read back: {s}; bay release again takes it up from there", .{ up.remote, commit[0..12], listing.err });
     var branch_ok = false;
     var tag_ok = tag == null;
-    var lines = std.mem.tokenizeScalar(u8, listing, '\n');
+    var lines = std.mem.tokenizeScalar(u8, listing.out, '\n');
     while (lines.next()) |raw| {
         const line_text = std.mem.trimEnd(u8, raw, "\r");
         const tab = std.mem.findScalar(u8, line_text, '\t') orelse continue;
@@ -1988,7 +1994,6 @@ fn push(c: Context, up: Upstream, commit: []const u8, tag: ?Tag) !void {
     }
     if (!branch_ok or !tag_ok) try say.fail(c.io, "{s} took the push, but reading it back shows {s}{s} elsewhere than {s}", .{ up.remote, if (branch_ok) "" else up.merge, if (tag_ok) "" else " and the tag", commit[0..12] });
     if (tag) |t| _ = try must(c, &.{ "update-ref", try c.a.print("refs/tags/{s}", .{t.name}), object });
-    _ = try must(c, &.{ "update-ref", up.tracking, commit });
     if (up.set) {
         _ = try must(c, &.{ "config", try c.a.print("branch.{s}.remote", .{up.branch}), up.remote });
         _ = try must(c, &.{ "config", try c.a.print("branch.{s}.merge", .{up.branch}), up.merge });

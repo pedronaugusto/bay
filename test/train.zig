@@ -157,6 +157,36 @@ test "a workspace's train releases its members in order, each pinned at the rele
     try std.testing.expectEqualStrings("", try w.gatedPinned(try w.head("a")));
 }
 
+test "a train's member whose version commit the remote took keeps it where the remote cannot be read back, and the next train takes it up" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("lib", "0.1.0", "");
+    try setPolicy(&w, "lib", "shared");
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    try w.f.write(".", "bay.work", ".{ .members = .{\"lib\"} }\n");
+    const start = try w.head("lib");
+    // The remote takes the push, and refuses every connection after it.
+    try w.f.write(".", "denied", "after a push\n");
+    try w.f.env.put("SSH_DENIED", try w.path("denied"));
+    const stopped = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(refused(stopped));
+    const commit = try w.head("lib");
+    try std.testing.expectEqualStrings(start, try w.out("lib", &.{ "rev-parse", "HEAD^" }));
+    try std.testing.expectEqualStrings("Release v0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
+    try expectContains(stopped.stderr, "Permission denied (publickey).");
+    try expectContains(stopped.stderr, try w.f.a.print("lib: {s} is on origin/main and stays here", .{commit[0..12]}));
+    try expectLacks(stopped.stderr, "nothing of it landed");
+    // Read again, the remote holds that commit; the next train tags it, never cutting it again.
+    try w.f.write(".", "denied", "no\n");
+    try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/heads/main"));
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(succeeded(train));
+    try std.testing.expectEqualStrings(commit, try w.head("lib"));
+    try std.testing.expectEqualStrings(commit, try w.remoteAt("lib", "refs/tags/v0.1.1"));
+}
+
 test "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
