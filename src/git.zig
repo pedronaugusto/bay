@@ -41,14 +41,35 @@ pub fn unreached(stderr: []const u8) bool {
     return false;
 }
 
-/// The environment of every git bay runs: `environ`, with `LC_ALL=C`, so what git says is in
-/// the words `unreached` reads, and with no way to ask for a credential, as Go's `cmd/go` runs
-/// git: `GIT_TERMINAL_PROMPT=0` stops git's own prompt and `GCM_INTERACTIVE=never` Git Credential
-/// Manager's. A remote that wants a credential no helper gives fails at once with git's own
-/// error, rather than waiting on a prompt in a terminal bay may not have, or on a person mid-run.
+/// What a git tells the programs it runs (a hook, an alias, `rebase --exec`) of the repository
+/// it is in, each of which a git run by them takes over the directory it is run in.
+const repository_variables = [_][]const u8{
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_QUARANTINE_PATH",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+};
+
+/// The environment of every git bay runs: `environ` without `repository_variables`, so each git
+/// is in the repository bay runs it in, whatever git bay was itself run by; with `LC_ALL=C`, so
+/// what git says is in the words `unreached` reads; and with no way to ask for a credential, as
+/// Go's `cmd/go` runs git: `GIT_TERMINAL_PROMPT=0` stops git's own prompt and
+/// `GCM_INTERACTIVE=never` Git Credential Manager's. A remote that wants a credential no helper
+/// gives fails at once with git's own error, rather than waiting on a prompt in a terminal bay
+/// may not have, or on a person mid-run.
 pub fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map) !*std.process.Environ.Map {
     const plain = try a.create(std.process.Environ.Map);
     plain.* = try environ.clone(a);
+    for (repository_variables) |name| _ = plain.swapRemove(name);
     try plain.put("LC_ALL", "C");
     try plain.put("GIT_TERMINAL_PROMPT", "0");
     try plain.put("GCM_INTERACTIVE", "never");
@@ -390,7 +411,7 @@ const Objects = struct {
     fn open(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8) !*Objects {
         const objects = try a.create(Objects);
         objects.* = .{ .io = io, .a = a, .child = .init(try std.process.spawn(io, .{
-            .argv = &.{ "git", "-C", repository, "cat-file", "--batch" },
+            .argv = &.{ "git", "-C", repository, itself, "cat-file", "--batch" },
             .environ_map = try environment(a, environ),
             .stdin = .pipe,
             .stdout = .pipe,
@@ -496,10 +517,14 @@ pub const History = struct {
     }
 };
 
-/// Runs git in `directory` and returns how it exited and what it said on stderr: for a
-/// question git answers by its exit code.
+/// Given to a git in one of bay's own repositories, all bare: the directory is the repository, and
+/// one that is none is refused rather than looked for in the folders above it.
+const itself = "--git-dir=.";
+
+/// Runs git in `directory`, a repository of bay's own, and returns how it exited and what it
+/// said on stderr: for a question git answers by its exit code.
 fn status(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: []const u8, args: []const []const u8) !struct { code: u8, stderr: []const u8 } {
-    const argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-C", directory }, args });
+    const argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-C", directory, itself }, args });
     // A fetch reaches a remote: run as every git that may (`run`).
     const result = run(a, io, environ, null, argv) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "git {s} did not finish within {f}", .{ args[0], intake.remote_deadline }),
@@ -511,12 +536,12 @@ fn status(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map,
     };
 }
 
-/// Runs git, in `directory` when given, and returns its stdout; a failure is
-/// reported with what git said.
+/// Runs git, in `directory`, a repository of bay's own, when given, and returns its stdout; a
+/// failure is reported with what git said.
 fn git(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: ?[]const u8, args: []const []const u8) ![]const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(a, "git");
-    if (directory) |path| try argv.appendSlice(a, &.{ "-C", path });
+    if (directory) |path| try argv.appendSlice(a, &.{ "-C", path, itself });
     try argv.appendSlice(a, args);
     // A git that reaches a remote (ls-remote, fetch) is run as every git that may (`run`).
     const result = run(a, io, environ, null, argv.items) catch |err| switch (err) {
@@ -560,6 +585,53 @@ test "git that never reached its remote is told from a refusal the remote gave, 
         std.debug.print("taken for a remote never reached, where it refused or failed here:\n{s}\n", .{said});
         return error.TestUnexpectedResult;
     };
+}
+
+/// An environment whose git reads none of the person's configuration, its files in `root`, the
+/// path of `dir`; its commits are the test's.
+fn testEnvironment(a: std.mem.Allocator, io: Io, dir: Io.Dir, root: []const u8) !std.process.Environ.Map {
+    var environ = try std.testing.environ.createMap(a);
+    try dir.writeFile(io, .{ .sub_path = "gitconfig", .data = "" });
+    try environ.put("GIT_CONFIG_NOSYSTEM", "1");
+    try environ.put("GIT_CONFIG_GLOBAL", try std.Io.Dir.path.join(a, &.{ root, "gitconfig" }));
+    try environ.put("HOME", root);
+    try environ.put("XDG_CONFIG_HOME", root);
+    for ([_][]const u8{ "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME" }) |name| try environ.put(name, "bay test");
+    for ([_][]const u8{ "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL" }) |name| try environ.put(name, "test@example.org");
+    for ([_][]const u8{ "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT" }) |name| _ = environ.swapRemove(name);
+    return environ;
+}
+
+test "a git bay runs is in the repository bay names, whatever repository the environment names" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const environ = try testEnvironment(a, io, tmp.dir, root);
+    const remote = try std.Io.Dir.path.join(a, &.{ root, "remote" });
+    const other = try std.Io.Dir.path.join(a, &.{ root, "other" });
+    for ([_][]const u8{ remote, other }) |path| {
+        _ = try git(io, a, &environ, null, &.{ "init", "--quiet", path });
+        _ = try git(io, a, &environ, null, &.{ "-C", path, "commit", "--quiet", "--allow-empty", "-m", path });
+    }
+    const commit = std.mem.trim(u8, try git(io, a, &environ, null, &.{ "-C", remote, "rev-parse", "HEAD" }), " \r\n");
+    const slashed = try std.mem.replaceOwned(u8, a, remote, "\\", "/");
+    const url = try a.print("file://{s}{s}", .{ if (slashed[0] == '/') "" else "/", slashed });
+
+    // As a hook in `other` runs bay: git has named that repository to it.
+    var hooked = try environ.clone(a);
+    const git_dir = try std.Io.Dir.path.join(a, &.{ other, ".git" });
+    try hooked.put("GIT_DIR", git_dir);
+    try hooked.put("GIT_WORK_TREE", other);
+    try hooked.put("GIT_INDEX_FILE", try std.Io.Dir.path.join(a, &.{ git_dir, "index" }));
+    const history = try History.open(io, a, &hooked, try std.Io.Dir.path.join(a, &.{ root, "history.git" }));
+    try history.hold(url, commit);
+    const held = try git(io, a, &environ, history.directory, &.{ "for-each-ref", "--format=%(refname)" });
+    try std.testing.expectEqualStrings(try a.print("refs/pins/{s}", .{commit}), std.mem.trim(u8, held, " \r\n"));
+    try std.testing.expectEqualStrings("", try git(io, a, &environ, null, &.{ "-C", other, "for-each-ref", "refs/pins" }));
 }
 
 test "a fetch from a remote that answers 401 fails with git's own error, never waiting on a prompt for a credential" {
