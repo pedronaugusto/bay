@@ -42,6 +42,7 @@
 - `bay tidy` gives a nested manifest the package's pin of a prebuilt whole, its SHA-256, size, publisher and licence with its URL and hash: the pin was left with the last two alone, which bay then refused to read. A pin whose OpenPGP key file the nested manifest cannot name stays as it is, said.
 - In a workspace, a pin of a member at an archive's URL stays as it is, and `bay tidy`, `add`, `update`, `upgrade` and `remove` go on: each asked that URL for its git tags and stopped at the 404.
 - The runs that warm a train's caches count every macOS job the account's other runs hold, whichever member goes first: after a member with no macOS job, the next was dispatched with those runs unread.
+- A gate on another machine whose output cannot be read there and then (no thread or memory for it) ends with that error: the bundle being sent to the machine was closed twice.
 
 ## [0.4.0] - 2026-12-20
 

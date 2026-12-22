@@ -121,23 +121,57 @@ pub fn local(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.M
 /// stop the child. `fed`, given, writes the child's stdin meanwhile.
 fn relayAll(io: Io, child: *std.process.Child, streams: []const Io.File, fed: ?*Feed, output: *Output) !void {
     var group: Io.Group = .init;
-    var started: usize = 0;
-    const unavailable: ?Io.ConcurrentError = start: {
-        if (fed) |feed| group.concurrent(io, Feed.run, .{feed}) catch |err| break :start err;
-        for (streams) |stream| {
-            group.concurrent(io, relay, .{ io, stream, output }) catch |err| break :start err;
-            started += 1;
-        }
-        break :start null;
-    };
-    if (unavailable) |err| {
+    startAll(io, &group, streams, fed, output) catch |err| {
+        // The tasks that started end once the child does.
         child.kill(io);
-        if (fed) |feed| if (started == 0) feed.file.deinit(io);
-        for (streams[started..]) |stream| stream.close(io);
         try group.await(io);
         return err;
-    }
+    };
     try group.await(io);
+}
+
+/// The tasks of `relayAll` started in `group`, each closing its own file as it ends. Where one
+/// cannot start, the files of those that did not are closed here and the rest are left to theirs.
+fn startAll(io: Io, group: *Io.Group, streams: []const Io.File, fed: ?*Feed, output: *Output) Io.ConcurrentError!void {
+    var relayed: usize = 0;
+    errdefer for (streams[relayed..]) |stream| stream.close(io);
+    if (fed) |feed| group.concurrent(io, Feed.run, .{feed}) catch |err| {
+        feed.file.deinit(io);
+        return err;
+    };
+    for (streams) |stream| {
+        try group.concurrent(io, relay, .{ io, stream, output });
+        relayed += 1;
+    }
+}
+
+test "a machine's bundle is written and its file closed once, though nothing can read the gate's output" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // An Io that starts one task and has no thread for another.
+    const One = struct {
+        var started: bool = false;
+
+        fn groupConcurrent(userdata: ?*anyopaque, group: *Io.Group, context: []const u8, alignment: std.mem.Alignment, start: *const fn (context: *const anyopaque) void) Io.ConcurrentError!void {
+            if (started) return error.ConcurrencyUnavailable;
+            started = true;
+            return std.testing.io.vtable.groupConcurrent(userdata, group, context, alignment, start);
+        }
+    };
+    var vtable = std.testing.io.vtable.*;
+    vtable.groupConcurrent = One.groupConcurrent;
+    const io: Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const streams = [_]Io.File{ try tmp.dir.createFile(io, "out", .{}), try tmp.dir.createFile(io, "err", .{}) };
+    var fed: Feed = .{ .io = io, .file = .init(try tmp.dir.createFile(io, "bundle", .{})), .bytes = "a bundle" };
+    var group: Io.Group = .init;
+    // No line comes, so where one would go is not read.
+    try std.testing.expectError(error.ConcurrencyUnavailable, startAll(io, &group, &streams, &fed, undefined));
+    try group.await(io);
+    try std.testing.expectEqual(null, fed.failed);
+    try std.testing.expectEqualStrings("a bundle", try tmp.dir.readFileAlloc(io, "bundle", a, .limited(64)));
 }
 
 /// The most a bundle holds: the package repository's history to the release commit. The
