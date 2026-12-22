@@ -85,7 +85,6 @@ pub const Demand = struct {
     }
 };
 
-/// How long a reading of the account's other runs stands before it is made again.
 /// How many looks a reading of the account's other runs stands before it is made again: five
 /// minutes at the 30 seconds between looks, where each reading costs two requests a repository.
 const account_looks = 10;
@@ -207,6 +206,50 @@ fn accountOf(a: std.mem.Allocator, accounts: *std.ArrayList(Account), owner: []c
 fn stale(held: Account, looks: u64) bool {
     const at = held.read_at orelse return true;
     return looks - at >= account_looks;
+}
+
+/// What a batch does next: the head it dispatches, the account it reads first, or nothing
+/// until its next look.
+const Turn = union(enum) { dispatch: usize, read: *Account, wait };
+
+/// The turn at look `looks`: the head that would go next (`next`), or, where that has macOS jobs
+/// and its owner's other runs were never read or have stood their time, those. A reading
+/// that has stood its time holds no head back, so it is made again.
+fn turn(a: std.mem.Allocator, states: []const State, heads: []const Head, budget: Budget, accounts: *std.ArrayList(Account), looks: u64) !Turn {
+    var read: std.ArrayList(Account) = .empty;
+    for (accounts.items) |held| if (!stale(held, looks)) try read.append(a, held);
+    const index = next(states, heads, budget, read.items) orelse return .wait;
+    if (heads[index].demand.macos == 0) return .{ .dispatch = index };
+    const held = try accountOf(a, accounts, ownerOf(heads[index].repository));
+    return if (stale(held.*, looks)) .{ .read = held } else .{ .dispatch = index };
+}
+
+test "a head with macOS jobs goes only once its owner's other runs are read, whatever goes before it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sha = "0000000000000000000000000000000000000000";
+    const heads = [_]Head{
+        .{ .name = "l", .repository = "o/l", .ref = "main", .sha = sha, .tier = "ci", .demand = .{ .jobs = 4 } },
+        .{ .name = "m", .repository = "o/m", .ref = "main", .sha = sha, .tier = "ci", .demand = .{ .jobs = 4, .macos = 1 } },
+    };
+    var states = [_]State{ .pending, .pending };
+    var accounts: std.ArrayList(Account) = .empty;
+    // The first asks nothing of the macOS runners, and goes with nothing read.
+    try std.testing.expectEqual(0, (try turn(a, &states, &heads, releases, &accounts, 0)).dispatch);
+    states[0] = .{ .looking = .{ .since = "" } };
+    // The second waits for the reading, which finds the account's five all held.
+    const held = (try turn(a, &states, &heads, releases, &accounts, 0)).read;
+    try std.testing.expectEqualStrings("o", held.owner);
+    held.macos = 5;
+    held.read_at = 0;
+    try std.testing.expect(try turn(a, &states, &heads, releases, &accounts, 0) == .wait);
+    try std.testing.expect(try turn(a, &states, &heads, releases, &accounts, account_looks - 1) == .wait);
+    // Read again once the reading has stood its time, and it goes when they are free.
+    const again = (try turn(a, &states, &heads, releases, &accounts, account_looks)).read;
+    again.macos = 0;
+    again.read_at = account_looks;
+    try std.testing.expectEqual(1, (try turn(a, &states, &heads, releases, &accounts, account_looks)).dispatch);
 }
 
 test "a run going with a job queued past one look holds back the batch's dispatches, whoever fills the account" {
@@ -1043,14 +1086,16 @@ pub fn warm(io: Io, a: std.mem.Allocator, api: github.Api, heads: []const Head, 
     var accounts: std.ArrayList(Account) = .empty;
     var looks: u64 = 0;
     while (true) : (looks += 1) {
-        // The owner's other runs read where the head that would go next by the batch's own room
-        // has macOS jobs and the last reading has stood its time.
-        if (next(states, heads, budget, &.{})) |ready| if (heads[ready].demand.macos != 0) {
-            const held = try accountOf(a, &accounts, ownerOf(heads[ready].repository));
-            if (stale(held.*, looks)) try readAccount(io, a, api, held, looks, states, heads);
-        };
-        // Dispatched while the runs going leave room (`next`), each taking its plan until it shows.
-        while (next(states, heads, budget, accounts.items)) |index| {
+        // Dispatched while the runs going leave room (`turn`), each taking its plan until it shows.
+        while (true) {
+            const index = switch (try turn(a, states, heads, budget, &accounts, looks)) {
+                .dispatch => |index| index,
+                .read => |held| {
+                    try readAccount(io, a, api, held, looks, states, heads);
+                    continue;
+                },
+                .wait => break,
+            };
             const head = heads[index];
             const since = try dispatchedSince(io, a);
             var problem: github.Problem = .{};

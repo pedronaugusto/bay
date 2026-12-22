@@ -41,6 +41,7 @@
 - A pin that moves keeps `build.zig.zon` as it is laid out, its comments too: only its URL and hash are written, as a release writes only the version. A pin was written again whole and the file formatted, which lost a comment inside the entry, and a train refused the release commit of a member whose manifest was not laid out as `zig fmt` lays it.
 - `bay tidy` gives a nested manifest the package's pin of a prebuilt whole, its SHA-256, size, publisher and licence with its URL and hash: the pin was left with the last two alone, which bay then refused to read. A pin whose OpenPGP key file the nested manifest cannot name stays as it is, said.
 - In a workspace, a pin of a member at an archive's URL stays as it is, and `bay tidy`, `add`, `update`, `upgrade` and `remove` go on: each asked that URL for its git tags and stopped at the 404.
+- The runs that warm a train's caches count every macOS job the account's other runs hold, whichever member goes first: after a member with no macOS job, the next was dispatched with those runs unread.
 
 ## [0.4.0] - 2026-12-20
 
