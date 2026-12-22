@@ -226,7 +226,8 @@ checked against what the publisher signs.
   Zig's cache by `zig fetch <dir>`, so a cleared cache refills from the archive with no network.
 - **Fetched only when a build needs it.** A non-lazy prebuilt is brought before `zig build`. For a lazy one Zig lacks,
   bay first runs the same build with `-l`, reads the `info: fetching lazy dependency <hash>` lines configure prints
-  for what it needs, fetches those, then builds. The line is Zig's text, not an interface: if it changes the probe finds
+  for what it needs, fetches those, again while the build with them asks for another, then builds. The steps of a build
+  are listed the same way. The line is Zig's text, not an interface: if it changes the probe finds
   nothing and the build stops at the pin's line, never runs without it, and bay's test of the probe quotes the exact
   text on the Zig bay builds with. `bay fetch` brings every prebuilt; `bay vendor` includes their trees.
 - A prebuilt has no manifest, so selection does not read it.

@@ -64,6 +64,8 @@ const release_halves_list = [2][]const Share{
             "a release goes only to the remote's default branch, which a branch with no upstream takes as its upstream",
             "a dry run makes the release commit in a copy at its version and builds it, refusing one that does not build there",
             "a machine gates the release beside this one, and its red stops it",
+            "a dry run builds the version commit of a package that holds a link",
+            "a package on GitHub whose ci.yml offers a release of its own and holds none of preflight's matrices is gated here",
             "the version is the section's largest change, and a dry run changes nothing",
             "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
             "a release's GitHub Release is finished at its tag wherever the default branch stands, the latest only where no later version is tagged",
@@ -73,6 +75,7 @@ const release_halves_list = [2][]const Share{
             "a workspace's train releases its members in order, each pinned at the release before it",
             "a train's member moves its pin of a batch member from the head that member was cut from onto its version commit, and is released on its own base's runs; a pin of another commit of it is refused, the member put back",
             "a train builds a member pinned below a released member at the pins it writes, before anything moves",
+            "a train's member whose version commit the remote took keeps it where the remote cannot be read back, and the next train takes it up",
             "a train lands each release commit built where its plan built it, so its landing compiles nothing its plan compiled",
         } },
         .{ .root = "test/train_plan.zig", .tests = &.{
@@ -114,6 +117,7 @@ const release_halves_list = [2][]const Share{
             "two branches adding lines under one group rebase with no conflict, and release as one group",
             "the machine that releases runs the jobs any machine runs, whatever its environment says",
             "a red gate tags nothing, pushes nothing, and puts the branch back",
+            "a release whose version commit cannot be made leaves the tree as it was, and what it wrote in a git tree it names",
             "a release's gate builds with the Zig the manifest names, never the shell's ZIG",
             "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once",
             "a release whose git fails to reach its remote twice, as a network briefly not there, is released at the third try",
@@ -124,6 +128,7 @@ const release_halves_list = [2][]const Share{
             "a train run again from another shell, its TERM another, builds no release commit its plan built",
             "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch",
             "a train builds each member on the pins it moved it to, and one that does not build goes no further",
+            "what a person changes in a member's tree while a train runs stays there, whether the train refuses the member for it or puts it back",
             "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold",
             "a train releases each member on the green runs of the head it is cut from; one whose runs are not green is refused with nothing of it made, and a member not depending on it is released still",
         } },
@@ -149,6 +154,7 @@ const release_halves_list = [2][]const Share{
         .{ .root = "test/prebuilt.zig", .tests = &.{
             "bay update moves a prebuilt to another URL as bay add checks it; bay outdated and bay licenses say what they read of it",
             "bay add pins a prebuilt as it is served once its publisher vouches for it, and writes nothing when it does not",
+            "a package's step, named first and alone, has every prebuilt its build takes, one asked for after another too",
         } },
         .{ .root = "test/workspace.zig", .tests = &.{
             "a member whose pins are behind builds from a copy with them rewritten, and only its own tidy writes it",
