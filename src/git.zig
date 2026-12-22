@@ -485,7 +485,9 @@ const Objects = struct {
 /// alone (`--filter=tree:0`, no tree or file), fetched from each pin's own repository, so a fork's
 /// commits stand beside the original's. Each commit fetched is kept by a ref of its own
 /// (`refs/pins/<commit>`), which no gc takes away and which says it is held without asking the
-/// network; the commits below it come with it, and only a commit no ref holds is fetched.
+/// network; the commits below it come with it, and only a commit no ref holds is fetched. Every bay
+/// on the machine shares it (a workspace's members built side by side, each a bay), so one makes it
+/// or fetches into it at a time (`alone`): git fails at a lock another git holds, and never waits.
 pub const History = struct {
     io: Io,
     a: std.mem.Allocator,
@@ -500,13 +502,11 @@ pub const History = struct {
     /// The history kept in `directory`, made empty when it is not there yet.
     pub fn open(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, directory: []const u8) !History {
         const environ = try fetching(io, a, given);
-        const head = try std.Io.Dir.path.join(a, &.{ directory, "HEAD" });
-        if (Io.Dir.cwd().access(io, head, .{})) |_| {} else |err| switch (err) {
-            error.FileNotFound => {
-                try Io.Dir.cwd().createDirPath(io, directory);
-                _ = try git(io, a, environ, null, &.{ "init", "--quiet", "--bare", directory });
-            },
-            else => |e| return e,
+        if (!try made(io, a, directory)) {
+            try Io.Dir.cwd().createDirPath(io, directory);
+            const held = try alone(io, a, directory);
+            defer held.close(io);
+            if (!try made(io, a, directory)) _ = try git(io, a, environ, null, &.{ "init", "--quiet", "--bare", directory });
         }
         const reading = try a.create(std.process.Environ.Map);
         reading.* = try environ.clone(a);
@@ -514,11 +514,35 @@ pub const History = struct {
         return .{ .io = io, .a = a, .environ = environ, .reading = reading, .directory = directory };
     }
 
+    /// Whether the repository is in `directory`.
+    fn made(io: Io, a: std.mem.Allocator, directory: []const u8) !bool {
+        Io.Dir.cwd().access(io, try std.Io.Dir.path.join(a, &.{ directory, "HEAD" }), .{}) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => |e| return e,
+        };
+        return true;
+    }
+
+    /// The lock of the one bay that changes the repository in `directory`, once whatever holds it
+    /// lets it go: a file beside it, which the system lets go when the process ends.
+    fn alone(io: Io, a: std.mem.Allocator, directory: []const u8) !Io.File {
+        return Io.Dir.cwd().createFile(io, try a.print("{s}.lock", .{directory}), .{ .lock = .exclusive, .truncate = false });
+    }
+
+    /// Whether `ref` holds its commit here.
+    fn holds(history: History, ref: []const u8) !bool {
+        return (try status(history.io, history.a, history.reading, history.directory, &.{ "show-ref", "--verify", "--quiet", ref })).code == 0;
+    }
+
     /// Makes `commit` held, fetching it from `repository` when no ref holds it yet;
     /// `error.FetchFailed` once what git said is passed on.
     pub fn hold(history: History, repository: []const u8, commit: []const u8) !void {
         const ref = try history.a.print("refs/pins/{s}", .{commit});
-        if ((try status(history.io, history.a, history.reading, history.directory, &.{ "show-ref", "--verify", "--quiet", ref })).code == 0) return;
+        if (try history.holds(ref)) return;
+        const held = try alone(history.io, history.a, history.directory);
+        defer held.close(history.io);
+        // Another bay may have fetched it meanwhile.
+        if (try history.holds(ref)) return;
         const spec = try history.a.print("{s}:{s}", .{ commit, ref });
         const fetched = try status(history.io, history.a, history.environ, history.directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=tree:0", repository, spec });
         if (fetched.code == 0) return;
@@ -660,6 +684,55 @@ test "a git bay runs is in the repository bay names, whatever repository the env
     const held = try git(io, a, &environ, history.directory, &.{ "for-each-ref", "--format=%(refname)" });
     try std.testing.expectEqualStrings(try a.print("refs/pins/{s}", .{commit}), std.mem.trim(u8, held, " \r\n"));
     try std.testing.expectEqualStrings("", try git(io, a, &environ, null, &.{ "-C", other, "for-each-ref", "refs/pins" }));
+}
+
+test "bays that want commits of one package at once each find theirs in the history they share" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const environ = try testEnvironment(a, io, tmp.dir, root);
+    const remote = try std.Io.Dir.path.join(a, &.{ root, "remote" });
+    _ = try git(io, a, &environ, null, &.{ "init", "--quiet", remote });
+    // As a forge serves it: a fetch of commits alone, which git records in the history's config.
+    _ = try git(io, a, &environ, null, &.{ "-C", remote, "config", "uploadpack.allowFilter", "true" });
+    var commits: [4][]const u8 = undefined;
+    for (&commits, 0..) |*commit, n| {
+        _ = try git(io, a, &environ, null, &.{ "-C", remote, "commit", "--quiet", "--allow-empty", "-m", try a.print("{d}", .{n}) });
+        _ = try git(io, a, &environ, null, &.{ "-C", remote, "branch", try a.print("at-{d}", .{n}) });
+        commit.* = std.mem.trim(u8, try git(io, a, &environ, null, &.{ "-C", remote, "rev-parse", "HEAD" }), " \r\n");
+    }
+    const slashed = try std.mem.replaceOwned(u8, a, remote, "\\", "/");
+    const url = try a.print("file://{s}{s}", .{ if (slashed[0] == '/') "" else "/", slashed });
+    const Bay = struct {
+        fn run(given: *const std.process.Environ.Map, directory: []const u8, from: []const u8, commit: []const u8, result: *anyerror!void) void {
+            result.* = wants(given, directory, from, commit);
+        }
+
+        fn wants(given: *const std.process.Environ.Map, directory: []const u8, from: []const u8, commit: []const u8) anyerror!void {
+            var own: std.heap.ArenaAllocator = .init(std.testing.allocator);
+            defer own.deinit();
+            const history = try History.open(std.testing.io, own.allocator(), given, directory);
+            try history.hold(from, commit);
+        }
+    };
+    // Each round in a history no bay has made yet.
+    for (0..5) |round| {
+        const directory = try std.Io.Dir.path.join(a, &.{ root, try a.print("history-{d}.git", .{round}) });
+        var results: [commits.len]anyerror!void = undefined;
+        var group: Io.Group = .init;
+        defer group.cancel(io);
+        for (commits, &results) |commit, *result| try group.concurrent(io, Bay.run, .{ &environ, directory, url, commit, result });
+        try group.await(io);
+        for (results) |result| try result;
+        const history = try History.open(io, a, &environ, directory);
+        const newest = try history.heads(&commits);
+        try std.testing.expectEqual(1, newest.len);
+        try std.testing.expectEqualStrings(commits[commits.len - 1], newest[0]);
+    }
 }
 
 test "a commit's tree whose names this disk takes for one is refused, and written whole where it tells them apart" {
