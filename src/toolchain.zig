@@ -64,6 +64,8 @@ fn onPath(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map)
         const candidate = try std.Io.Dir.path.join(a, &.{ directory, executable });
         const found = program(io, candidate) catch |err| switch (err) {
             error.FileNotFound, error.AccessDenied, error.PermissionDenied, error.NotDir, error.IsDir, error.BadPathName, error.NameTooLong, error.SymLinkLoop, error.NetworkNotFound => false,
+            // What std gives for a name Windows refuses, as an entry in quotes.
+            error.Unexpected => false,
             else => |e| return e,
         };
         if (found) return candidate;
@@ -85,13 +87,15 @@ test "the zig on the PATH is the first one that can be run, whatever else its en
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const top = try tmp.dir.realPathFileAlloc(io, ".", a);
-    // A folder of that name, an entry that is a file, one that is not there, and one whose name no system takes.
+    // A folder of that name, an entry that is a file, and one that is not there.
     try tmp.dir.createDirPath(io, "folder/" ++ executable);
     try tmp.dir.writeFile(io, .{ .sub_path = "file", .data = "" });
     var entries: std.ArrayList([]const u8) = .empty;
-    for ([_][]const u8{ "folder", "file", "missing", &@as([5000]u8, @splat('x')) }) |entry| try entries.append(a, try std.Io.Dir.path.join(a, &.{ top, entry }));
+    for ([_][]const u8{ "folder", "file", "missing" }) |entry| try entries.append(a, try std.Io.Dir.path.join(a, &.{ top, entry }));
     const bits = Io.File.Permissions.has_executable_bit;
     if (bits) {
+        // One whose name is too long. On Windows std's Debug build panics at a name the system refuses.
+        try entries.append(a, try std.Io.Dir.path.join(a, &.{ top, &@as([5000]u8, @splat('x')) }));
         // One that is not a program, and one in a folder that may not be searched.
         for ([_][]const u8{ "plain", "shut" }) |entry| {
             try tmp.dir.createDirPath(io, entry);
