@@ -203,3 +203,26 @@ test "a command runs in every workspace member after what it ships with, and a f
     try f.package("a", "a", "0.1.0", ".top = .{ .path = \"../top\" },", &.{}, "");
     try std.testing.expect(std.mem.find(u8, (try f.bay(".", &.{ "--workspace", "build" })).stderr, "depend on each other") != null);
 }
+
+test "bay licenses lists each line of a package whose lines coexist, and what each ships with" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.package("d", "d", "0.1.0", "", &.{}, "");
+    try f.package("c1", "c", "1.0.0", "", &.{}, "");
+    try f.write("c1", "LICENSE", "SPDX-License-Identifier: MIT\n");
+    try f.package("c2", "c", "2.0.0", try f.pin("d", "d"), &.{}, "");
+    try f.write("c2", "LICENSE", "SPDX-License-Identifier: Apache-2.0\n");
+    // Each line is reached last in one of the two: neither hides the other, nor d.
+    for ([_][2][]const u8{ .{ "c1", "c2" }, .{ "c2", "c1" } }, [_][]const u8{ "first", "second" }) |lines, app| {
+        const under = try f.a.print("under_{s}", .{lines[1]});
+        try f.package(under, under, "0.1.0", try f.pin("c", lines[1]), &.{}, "");
+        try f.package(app, "app", "0.1.0", "", &.{}, "");
+        try f.write(app, "build.zig.zon", try f.a.print(".{{ .name = .app, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{ {s} {s} }}, .coexist = .{{ .c }} }}\n", .{ fingerprint("app"), try f.pin("c", lines[0]), try f.pin(under, under) }));
+        const listed = try f.bay(app, &.{"licenses"});
+        if (!succeeded(listed)) std.debug.print("bay said:\n{s}\n", .{listed.stderr});
+        try std.testing.expect(succeeded(listed));
+        try std.testing.expect(std.mem.find(u8, listed.stdout, "c 1.0.0  MIT\nc 2.0.0  Apache-2.0\nd 0.1.0  ") != null);
+    }
+}

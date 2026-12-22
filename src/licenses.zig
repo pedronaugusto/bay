@@ -20,13 +20,14 @@ pub fn list(r: resolve.Resolution, dev: bool) !void {
     const a = r.input.a;
     const io = r.input.io;
     const Listed = struct { name: []const u8, revision: select.Revision, prebuilt: ?manifest.Prebuilt, unnamed: bool };
+    // By place: lines of one package that coexist are each in the build, with a license of its own.
     var seen: std.array_hash_map.String(Listed) = .empty;
     var pending: std.ArrayList(select.Pin) = .empty;
     try pending.appendSlice(a, try store.pins(a, r.input.package, r.input.parsed.normal));
     if (dev) try pending.appendSlice(a, try store.pins(a, r.input.package, r.input.parsed.dev));
     while (pending.pop()) |pin| {
         const revision = r.graph.resolve(pin.place) orelse continue;
-        const entry = try seen.getOrPut(a, revision.identity.name);
+        const entry = try seen.getOrPut(a, revision.place.key());
         if (entry.found_existing) continue;
         const remote: ?select.Place.Remote = if (pin.place == .remote) pin.place.remote else null;
         const prebuilt = if (remote) |place| place.prebuilt else null;
@@ -38,14 +39,14 @@ pub fn list(r: resolve.Resolution, dev: bool) !void {
     const Order = struct {
         listed: []const Listed,
         keys: []const []const u8,
-        /// By the name listed, then by the package's own name: two
+        /// By the name listed, then by version, then by place: two
         /// packages may be listed under one name.
         pub fn lessThan(order: @This(), x: usize, y: usize) bool {
-            return switch (std.mem.order(u8, order.listed[x].name, order.listed[y].name)) {
-                .lt => true,
-                .gt => false,
-                .eq => std.mem.order(u8, order.keys[x], order.keys[y]) == .lt,
-            };
+            const named = std.mem.order(u8, order.listed[x].name, order.listed[y].name);
+            if (named != .eq) return named == .lt;
+            const versioned = order.listed[x].revision.version.order(order.listed[y].revision.version);
+            if (versioned != .eq) return versioned == .lt;
+            return std.mem.order(u8, order.keys[x], order.keys[y]) == .lt;
         }
     };
     seen.sortUnstable(Order{ .listed = seen.values(), .keys = seen.keys() });

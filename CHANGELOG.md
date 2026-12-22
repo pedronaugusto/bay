@@ -24,6 +24,7 @@
 - `bay release` run again deletes a file of the GitHub Release whose upload was cut off and sends it whole: GitHub lists it by name, so it was taken for one already there, and the release was finished with a file no one could download.
 - Installs that run at once, as `bay --workspace install` runs its members, are each recorded: an install reads what is installed again once its build is done and holds it until it has written its own, and waits for another that builds the same name or fetches. The last one done wrote the list as it was before the others, so `bay uninstall` did not know them.
 - `bay install` puts the links a build installs in the prefix, a versioned library's `libfoo.so.1` and `libfoo.so` among them, and `bay uninstall` removes them; a link to where the build ran is refused by name. Only files were installed, so a program that loads the library by such a name did not start.
+- `bay licenses` lists each line of a package whose lines coexist (`.coexist`), and two packages of one name, each with its license and what it ships with: it listed one of them, and left out what only the other depends on.
 
 ## [0.4.0] - 2026-12-20
 
