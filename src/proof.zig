@@ -305,6 +305,8 @@ test "the account's other runs leave out the batch's, found or dispatched and no
 /// the generated workflow, never assumed: one that carries the tier's matrix and lists no tiers
 /// where bay looks for them is unreadable, said in `problem`.
 pub fn tierOf(ci: []const u8, problem: *github.Problem) error{Unreadable}!?[]const u8 {
+    // A workflow with none of preflight's matrices is another's: its `release` is no tier of preflight's.
+    if (std.mem.find(u8, ci, "-matrix: >-") == null) return null;
     if (offers(ci, "release")) return "release";
     if (std.mem.find(u8, ci, "release-matrix: >-") != null and std.mem.find(u8, ci, options_key) == null) {
         problem.what = "it carries release-matrix, and its dispatch lists no tiers (`" ++ options_key ++ "...]`)";
@@ -332,7 +334,9 @@ fn options(ci: []const u8) std.mem.TokenIterator(u8, .any) {
 
 test "the full tier is release where ci.yml's dispatch offers it, and none where it does not" {
     var problem: github.Problem = .{};
-    try std.testing.expectEqualStrings("release", (try tierOf("        options: [ci, release, nightly, fuzz]\n", &problem)).?);
+    try std.testing.expectEqualStrings("release", (try tierOf("        options: [ci, release, nightly, fuzz]\n      release-matrix: >-\n        {\"include\":[]}\n", &problem)).?);
+    // Another's workflow with a `release` of its own: no tier of preflight's.
+    try std.testing.expect(try tierOf("        options: [ci, release]\n", &problem) == null);
     try std.testing.expect(try tierOf("        options: [ci, full, fuzz]\n", &problem) == null);
     try std.testing.expect(try tierOf("        options: [ci, fuzz]\n", &problem) == null);
     try std.testing.expect(try tierOf("on: push\n", &problem) == null);

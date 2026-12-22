@@ -10,6 +10,8 @@
 - A `ci.yml` with a matrix bay does not know, or one not written as preflight writes it, is refused by the matrix's name.
   So is one that names no job of its release tier, and one that carries `release-matrix` and lists no tiers for its
   dispatch.
+- A `ci.yml` that offers a `release` of its own and holds none of preflight's matrices is no longer taken for preflight's:
+  the package is gated here, as one with no `ci.yml` is.
 - A download, and an answer of GitHub's API, whose connection ends before the bytes its `Content-Length` declares is
   refused, with its URL, the bytes received and the bytes declared. An answer of GitHub's API past the most bay keeps
   (1 MiB, a listing's page 8 MiB) is refused by its length, never read as its first part.
