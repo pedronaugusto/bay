@@ -38,6 +38,7 @@
 - `bay <step>`, `bay tidy`'s `generate` and `bay vendor` bring the prebuilts a build takes before they list its steps, as `bay build` does: on a fresh clone of a package with a prebuilt in `.dependencies` each stopped at Zig's `unsupported URL scheme` until something else had brought it.
 - A build that asks for one lazy prebuilt only once it has another is given both in one run: the second was not brought, and the build stopped at its URL until run again.
 - On Windows a NuGet pin with a root is added and fetched: the program that checks its author's signature is looked for as `cloak-nuget-check.exe`, the name Zig installs it under there.
+- A pin that moves keeps `build.zig.zon` as it is laid out, its comments too: only its URL and hash are written, as a release writes only the version. A pin was written again whole and the file formatted, which lost a comment inside the entry, and a train refused the release commit of a member whose manifest was not laid out as `zig fmt` lays it.
 
 ## [0.4.0] - 2026-12-20
 

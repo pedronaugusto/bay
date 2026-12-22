@@ -347,13 +347,15 @@ fn nugetRootOf(arena: std.mem.Allocator, zoir: *const Zoir, node: Zoir.Node) Par
 }
 
 /// `source` with `dependency` in the `kind` list, added or replaced in place,
-/// formatted as `zig fmt` formats a manifest.
+/// formatted as `zig fmt` formats a manifest. A pin that only moves to another URL and hash
+/// has those two strings replaced and nothing else, so the file keeps its layout and comments.
 pub fn put(gpa: std.mem.Allocator, source: [:0]const u8, kind: Kind, dependency: Dependency) ![:0]u8 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const text = try a.print(".{f} = {f},\n", .{ std.zig.fmtId(dependency.name), entryText(dependency) });
     const located = try locate(a, source, kind, dependency.name);
+    if (located.pin) |pin| if (dependency.source == .remote and dependency.prebuilt == null and dependency.lazy == pin.lazy) return movePin(gpa, source, pin, dependency.source.remote);
     const edited = if (located.entry) |range|
         // The entry's own line ending stays after it.
         try splice(a, source, range, text[0 .. text.len - 1])
@@ -460,12 +462,57 @@ const Range = struct { start: usize, end: usize };
 const Located = struct {
     /// The whole `.name = .{...},` of an existing entry, trailing comma included.
     entry: ?Range = null,
+    /// That entry's strings, where it is a pin with no field but Zig's own.
+    pin: ?Pin = null,
     /// The list's literal: where an entry is inserted.
     list: ?struct { close: usize, needs_comma: bool } = null,
     /// The manifest's closing brace: where a missing list is inserted.
     root_close: usize,
     root_needs_comma: bool,
 };
+
+/// The URL and hash of a remote pin as they stand in the source, quotes included, and whether
+/// it is lazy.
+const Pin = struct { url: Range, hash: Range, lazy: bool };
+
+/// `entry`'s pin; null for a path, a prebuilt, or a string written over several lines.
+fn pinOf(tree: Ast, entry: Ast.Node.Index) ?Pin {
+    var buffer: [2]Ast.Node.Index = undefined;
+    const literal = tree.fullStructInit(&buffer, entry) orelse return null;
+    var url: ?Range = null;
+    var hash: ?Range = null;
+    var lazy = false;
+    for (literal.ast.fields) |field| {
+        const name = fieldName(tree, field);
+        const token = tree.firstToken(field);
+        if (tree.lastToken(field) != token) return null;
+        const start: usize = tree.tokenStart(token);
+        const range: Range = .{ .start = start, .end = start + tree.tokenSlice(token).len };
+        if (std.mem.eql(u8, name, "lazy")) {
+            lazy = std.mem.eql(u8, tree.tokenSlice(token), "true");
+        } else if (tree.tokenTag(token) != .string_literal) {
+            return null;
+        } else if (std.mem.eql(u8, name, "url")) {
+            url = range;
+        } else if (std.mem.eql(u8, name, "hash")) {
+            hash = range;
+        } else return null;
+    }
+    return .{ .url = url orelse return null, .hash = hash orelse return null, .lazy = lazy };
+}
+
+/// `source` with the strings of `pin` naming `remote`, nothing else moved.
+fn movePin(gpa: std.mem.Allocator, source: []const u8, pin: Pin, remote: @FieldType(Source, "remote")) ![:0]u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The later of the two first, so the other's place still holds.
+    const url_last = pin.url.start > pin.hash.start;
+    const url = try a.print("\"{f}\"", .{std.zig.fmtString(remote.url)});
+    const hash = try a.print("\"{f}\"", .{std.zig.fmtString(remote.hash)});
+    const once = try splice(a, source, if (url_last) pin.url else pin.hash, if (url_last) url else hash);
+    return splice(gpa, once, if (url_last) pin.hash else pin.url, if (url_last) hash else url);
+}
 
 fn locate(a: std.mem.Allocator, source: [:0]const u8, kind: Kind, name: []const u8) !Located {
     const tree = try Ast.parse(a, source, .{ .mode = .zon });
@@ -486,6 +533,7 @@ fn locate(a: std.mem.Allocator, source: [:0]const u8, kind: Kind, name: []const 
             var last = tree.lastToken(entry);
             if (tree.tokenTag(last + 1) == .comma) last += 1;
             located.entry = .{ .start = start, .end = tree.tokenStart(last) + tree.tokenSlice(last).len };
+            located.pin = pinOf(tree, entry);
         }
     }
     return located;
@@ -588,6 +636,25 @@ test "put adds the dev list, then entries, then replaces one in place" {
     try std.testing.expectEqual(1, after.dev.len);
     try std.testing.expectEqualStrings("local", after.dev[0].name);
     try std.testing.expectError(error.NotFound, remove(gpa, removed, .dev, "tool"));
+}
+
+test "a pin that moves keeps the file as it is laid out, its comments too" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = ".{ .name = .x, .version = \"0.1.0\",\n  .dependencies = .{\n    .@\"a-b\" = .{ .hash = \"a-0.1.0-x\", .url = \"git+https://example.org/a#1\", .lazy = true }, // why a\n    .c = .{\n      // why this c\n      .url = \"git+https://example.org/c#1\", .hash = \"c-0.1.0-x\" }, } }\n";
+    const moved: Dependency = .{ .name = "a-b", .source = .{ .remote = .{ .url = "git+https://example.org/a?ref=v0.2.0#22", .hash = "a-0.2.0-yy" } }, .lazy = true };
+    const first = try put(a, text, .normal, moved);
+    const second = try put(a, first, .normal, .{ .name = "c", .source = .{ .remote = .{ .url = "git+https://example.org/c#22", .hash = "c-0.2.0-yy" } } });
+    try std.testing.expectEqualStrings(".{ .name = .x, .version = \"0.1.0\",\n  .dependencies = .{\n    .@\"a-b\" = .{ .hash = \"a-0.2.0-yy\", .url = \"git+https://example.org/a?ref=v0.2.0#22\", .lazy = true }, // why a\n    .c = .{\n      // why this c\n      .url = \"git+https://example.org/c#22\", .hash = \"c-0.2.0-yy\" }, } }\n", second);
+    // One that changes in anything else is written again whole.
+    var eager = moved;
+    eager.lazy = false;
+    const back = try parse(a, try put(a, text, .normal, eager));
+    try std.testing.expect(!back.normal[0].lazy);
+    try std.testing.expectEqualStrings("a-0.2.0-yy", back.normal[0].source.remote.hash);
+    const by_path = try parse(a, try put(a, text, .normal, .{ .name = "c", .source = .{ .path = "../c" } }));
+    try std.testing.expectEqualStrings("../c", by_path.normal[1].source.path);
 }
 
 test "a normal dependency goes in .dependencies, lazy when asked" {

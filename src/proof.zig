@@ -980,6 +980,10 @@ test "a train's version commit is its base cut where each pin it moves moves fro
     };
     const cut_of: Pins = .{ .base = base_a, .cut = cut_a };
     try std.testing.expect(try notCut(a, changed, "", version, cut_of) == null);
+    // The manifest as bay writes it, from one that is not laid out as `zig fmt` would: the pin moved, then the version.
+    const moved = try manifest.put(a, before, .normal, .{ .name = "a", .source = .{ .remote = .{ .url = "git+https://github.com/o/a?ref=v0.5.0#" ++ cut_a, .hash = "a-0.5.0-BBBB" } } });
+    const written = try manifest.setVersion(a, moved, version);
+    try std.testing.expect(try notCut(a, &.{ .{ .path = "build.zig.zon", .base = file(before), .head = file(written) }, changed[1] }, "", version, cut_of) == null);
     // The commit it moves onto is not the one it moved from cut: the base ran with other code of it.
     const elsewhere: Pins = .{ .base = other, .cut = cut_a };
     try std.testing.expectEqualStrings("it moves a's pin from 111111111111 onto 222222222222, which is not that commit cut: src/root.zig changes more than nothing", (try notCut(a, changed, "", version, elsewhere)).?);
