@@ -79,7 +79,10 @@ pub fn writeLinks(io: Io, out: Io.Dir, links: []const Link) !void {
             // A folder on the way that is an earlier link (`A` where the file system
             // takes `a` for it) would carry this one outside the tree.
             if (try throughLink(io, out, parent)) try say.fail(io, "{s} is a link inside another link, which would leave its tree", .{link.path});
-            try out.createDirPath(io, parent);
+            out.createDirPath(io, parent) catch |err| switch (err) {
+                error.NotDir => try oneName(io, link.path),
+                else => |e| return e,
+            };
         }
         // Windows makes a link to a directory apart from one to a file: what it reaches in the
         // tree says which, and a link that leaves the tree is kept as a link to a file.
@@ -104,7 +107,8 @@ fn throughLink(io: Io, dir: Io.Dir, path: []const u8) !bool {
     while (end < path.len) {
         end = std.mem.findScalarPos(u8, path, end + 1, '/') orelse path.len;
         const stat = dir.statFile(io, path[0..end], .{ .follow_symlinks = false }) catch |err| switch (err) {
-            error.FileNotFound => return false, // what is not there yet is made as a folder
+            // What is not there yet is made as a folder, or refused where a file has its name.
+            error.FileNotFound, error.NotDir => return false,
             else => |e| return e,
         };
         if (stat.kind == .sym_link) return true;
