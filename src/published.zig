@@ -53,6 +53,8 @@ pub fn plan(a: std.mem.Allocator, owners: []const Owned, members: []const manife
             if (std.mem.eql(u8, pinned.name, owner.parsed.name)) continue;
             // Only ever up: a pin is a minimum.
             if (pinned.version.order(member.version) != .lt) continue;
+            // Only a git remote has tags: an archive URL names one file, and its pin stays there.
+            if (!std.mem.startsWith(u8, remote.url, "git+")) continue;
             if (!member.looked) {
                 member.looked = true;
                 // A name is not what a package is: a release of another package of that name is not the member's.
@@ -193,6 +195,19 @@ test "a member pinned below its release moves up to it, in either list, never do
     // Each member's release is looked up once.
     try std.testing.expectEqual(2, releases.asked);
     try std.testing.expectEqual(1, releases.foreigners);
+    // A pin at an archive's URL asks nothing and stays, and the next owner's git pin still moves.
+    var at_archive = pin("core", hash("core", "0.1.0", 'A'));
+    at_archive.source.remote.url = "https://example.org/x/archive/refs/tags/v0.1.0.tar.gz";
+    const site: manifest.Manifest = .{ .name = "site", .version = "1.0.0", .minimum_zig_version = null, .normal = &.{at_archive}, .dev = &.{} };
+    var later: Releases = .{};
+    const with_archive = [_]Owned{ .{ .directory = "site", .parsed = site }, .{ .directory = "app", .parsed = app } };
+    const moved = try plan(a, &with_archive, &.{ core, site, app }, &later);
+    try std.testing.expectEqual(1, moved.len);
+    try std.testing.expectEqualStrings("app", moved[0].directory);
+    try std.testing.expectEqual(1, later.asked);
+    var none: Releases = .{};
+    try std.testing.expectEqual(0, (try plan(a, with_archive[0..1], &.{ core, site }, &none)).len);
+    try std.testing.expectEqual(0, none.asked);
 }
 
 /// What `bay add` and `bay install` fetch for `where`: a repository's page URL
