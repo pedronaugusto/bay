@@ -164,7 +164,10 @@ own pins must already name the selection: a build that disagrees stops and says 
 and `bay tidy` writes them. It also gives every other manifest under the package (a
 sample, a fixture, a conformance build) the package's own pin of each package both pin,
 so a nested build tests what the package ships and develops with; a package only the
-nested manifest pins, or takes by path, stays as it is.
+nested manifest pins, or takes by path, stays as it is. A prebuilt's pin is given whole; its
+OpenPGP key file is the nested manifest's own copy, or the package's where that is below the
+nested manifest, since a manifest names no file outside its package: with neither, the pin
+stays as it is and bay says so.
 
 | Case | What bay does |
 | --- | --- |

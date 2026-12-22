@@ -1489,6 +1489,7 @@ test {
     _ = @import("select.zig");
     _ = @import("steps.zig");
     _ = store;
+    _ = tidying;
     _ = toolchain;
     _ = @import("tree.zig");
     _ = @import("upstream.zig");

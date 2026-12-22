@@ -13,6 +13,7 @@ const nuget_signature = @import("nuget_signature.zig");
 const resolve = @import("resolve.zig");
 const workspace = @import("workspace.zig");
 const published = @import("published.zig");
+const say = @import("say.zig");
 const store = @import("store.zig");
 const root = @import("root.zig");
 
@@ -96,9 +97,14 @@ fn nested(input: Input, own: manifest.Manifest) ![]const Nested {
         for ([_]manifest.Kind{ .normal, .dev }) |kind| for (if (kind == .dev) theirs.dev else theirs.normal) |pin| {
             if (pin.source != .remote) continue;
             const ours = shared(own, pin.name) orelse continue;
-            if (std.mem.eql(u8, ours.url, pin.source.remote.url) and std.mem.eql(u8, ours.hash, pin.source.remote.hash)) continue;
-            out = try manifest.put(a, out, kind, .{ .name = pin.name, .source = .{ .remote = ours }, .lazy = pin.lazy });
-            try moves.append(a, .{ .name = pin.name, .to = ours.hash });
+            const to = ours.source.remote; // safe: `shared` returns a remote pin
+            if (std.mem.eql(u8, to.url, pin.source.remote.url) and std.mem.eql(u8, to.hash, pin.source.remote.hash)) continue;
+            const prebuilt = if (ours.prebuilt) |fields| try prebuiltIn(a, fields, pin, path) orelse {
+                try say.note(input.io, "{f}: {s} stays as it is pinned: the key file that build.zig.zon's pin of it names, {f}, is not under {f}; copy it there and bay add the pin with it", .{ manifest.portable(path), pin.name, manifest.portable(fields.publisher.openpgp), manifest.portable(std.Io.Dir.path.dirname(path).?) }); // safe: `path` is below the package, and only an openpgp key has a place
+                continue;
+            } else null;
+            out = try manifest.put(a, out, kind, .{ .name = pin.name, .source = ours.source, .lazy = pin.lazy, .prebuilt = prebuilt });
+            try moves.append(a, .{ .name = pin.name, .to = to.hash });
         };
         if (moves.items.len != 0) try found.append(a, .{ .path = path, .text = out, .moves = moves.items });
     }
@@ -106,11 +112,83 @@ fn nested(input: Input, own: manifest.Manifest) ![]const Nested {
 }
 
 /// The package's remote pin of `name`, shipped or developed with.
-fn shared(own: manifest.Manifest, name: []const u8) ?@FieldType(manifest.Source, "remote") {
+fn shared(own: manifest.Manifest, name: []const u8) ?manifest.Dependency {
     for ([_][]const manifest.Dependency{ own.normal, own.dev }) |list| for (list) |dependency| {
-        if (dependency.source == .remote and std.mem.eql(u8, dependency.name, name)) return dependency.source.remote;
+        if (dependency.source == .remote and std.mem.eql(u8, dependency.name, name)) return dependency;
     };
     return null;
+}
+
+/// The prebuilt `ours`, the package's, as the nested manifest at `path` pins it in place of its
+/// `pin`. All of it holds there but an OpenPGP key's file, which a manifest names below itself:
+/// the nested pin keeps the key file it names already, else names the package's where that is
+/// below the nested manifest too. Null where it is not: no pin there could name it.
+fn prebuiltIn(a: std.mem.Allocator, ours: manifest.Prebuilt, pin: manifest.Dependency, path: []const u8) !?manifest.Prebuilt {
+    var fields = ours;
+    switch (ours.publisher) {
+        .minisign, .nuget, .none => {},
+        .openpgp => |file| {
+            const named: ?[]const u8 = if (pin.prebuilt) |theirs| switch (theirs.publisher) {
+                .openpgp => |key| key,
+                .minisign, .nuget, .none => null,
+            } else null;
+            fields.publisher = .{ .openpgp = named orelse try below(a, file, std.Io.Dir.path.dirname(path).?) orelse return null }; // safe: a nested manifest is in a directory of the package
+        },
+    }
+    return fields;
+}
+
+/// `file` relative to `directory`, both relative to the package; null where it is not in it.
+fn below(a: std.mem.Allocator, file: []const u8, directory: []const u8) !?[]const u8 {
+    var rest = std.mem.tokenizeAny(u8, file, "/\\");
+    var into = std.mem.tokenizeAny(u8, directory, std.Io.Dir.path.sep_str);
+    while (into.next()) |part| if (!std.mem.eql(u8, part, rest.next() orelse return null)) return null;
+    return if (rest.rest().len == 0) null else try a.dupe(u8, rest.rest());
+}
+
+test "a nested manifest pins the package's prebuilt whole: what its archive is held to, its publisher and its licence, its key file named from there" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const zon = struct {
+        fn of(al: std.mem.Allocator, version: []const u8, digit: u8, key: []const u8) ![:0]const u8 {
+            const digest: [64]u8 = @splat(digit);
+            const pin = ".hash = \"N-V-{s}\", .sha256 = \"{s}\", .size = 1{s}, .license = \"LICENSE\"";
+            const held = try al.print(pin, .{ version, &digest, version });
+            return al.dupeSentinel(u8, try al.print(".{{ .name = .x, .version = \"0.1.0\", .dependencies = .{{ .layers = .{{ .url = \"bay+https://example.org/layers-{s}.zip\", {s}, .publisher = .{{ .minisign = \"RW{s}\" }} }}, .signed = .{{ .url = \"bay+https://example.org/signed-{s}.zip\", {s}, .publisher = .{{ .openpgp = \"{s}\" }} }} }} }}\n", .{ version, held, version, version, held, key }), 0);
+        }
+    }.of;
+    try tmp.dir.createDirPath(io, "sample");
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample/build.zig.zon", .data = try zon(a, "1", '1', "own.asc") });
+    const own = try manifest.parse(a, try zon(a, "2", '2', "keys/k.asc"));
+    const input: Input = .{ .io = io, .a = a, .environ = undefined, .zig = "", .package = try tmp.dir.realPathFileAlloc(io, ".", a) };
+    const files = try nested(input, own);
+    try std.testing.expectEqual(1, files.len);
+    try std.testing.expectEqual(2, files[0].moves.len);
+    const now = try manifest.parse(a, files[0].text);
+    for (own.normal, now.normal) |want, got| {
+        try std.testing.expectEqualStrings(want.source.remote.url, got.source.remote.url);
+        try std.testing.expectEqualStrings(want.source.remote.hash, got.source.remote.hash);
+        try std.testing.expectEqualSlices(u8, &want.prebuilt.?.sha256, &got.prebuilt.?.sha256);
+        try std.testing.expectEqual(want.prebuilt.?.size, got.prebuilt.?.size);
+        try std.testing.expectEqualStrings(want.prebuilt.?.license, got.prebuilt.?.license);
+    }
+    try std.testing.expectEqualStrings("RW2", now.normal[0].prebuilt.?.publisher.minisign);
+    // The sample's own copy of the key, where its manifest can name it.
+    try std.testing.expectEqualStrings("own.asc", now.normal[1].prebuilt.?.publisher.openpgp);
+    // Given the package's pins, nothing moves again.
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample/build.zig.zon", .data = files[0].text });
+    try std.testing.expectEqual(0, (try nested(input, own)).len);
+    // One that names no key of its own names the package's where that is below it, and none otherwise.
+    const plain: manifest.Dependency = .{ .name = "signed", .source = .{ .remote = .{ .url = "https://example.org/signed.zip", .hash = "N-V-0" } } };
+    const nested_path = "samples" ++ std.Io.Dir.path.sep_str ++ "x" ++ std.Io.Dir.path.sep_str ++ "build.zig.zon";
+    var fields = own.normal[1].prebuilt.?;
+    try std.testing.expect(try prebuiltIn(a, fields, plain, nested_path) == null);
+    fields.publisher = .{ .openpgp = "samples/x/keys/k.asc" };
+    try std.testing.expectEqualStrings("keys/k.asc", (try prebuiltIn(a, fields, plain, nested_path)).?.publisher.openpgp);
 }
 
 /// The package's graph, resolved: a workspace's members are main modules beside it.
