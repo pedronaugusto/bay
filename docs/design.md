@@ -125,9 +125,11 @@ else reads them, and `bay audit releases` checks that it was so.
   of its base, the remote's default-branch head the release starts on: every job of its release tier, as `ci.yml` is
   at that commit, must have run green there, in any run. A job is its work: its matrix and its entry less its name,
   timeout and cache key, so the ci tier's test job is the release tier's, and the release tier's source checks, which
-  take `-Dci-release`, are not the ci tier's of that name. A tier's runs at that commit are found by the artifact
-  preflight's `proof` job uploads once the tier's gate is green (`preflight-<tier>-<commit>`, kept 90 days), then
-  read for how they ended, through GitHub's API with the person's own login (`GITHUB_TOKEN`, else `gh auth token`;
+  take `-Dci-release`, are not the ci tier's of that name. The jobs of a suite compiled apart, its compiles and each
+  shard that runs them, are jobs of the tier as any other; a matrix of a kind bay does not know, or a release tier
+  that names no job, makes the `ci.yml` unreadable and the release refused, naming it. A tier's runs at that commit
+  are found by the artifact preflight's `proof` job uploads once the tier's gate is green
+  (`preflight-<tier>-<commit>`, kept 90 days), then read for how they ended, through GitHub's API with the person's own login (`GITHUB_TOKEN`, else `gh auth token`;
   bay stores none), before anything is made; the green runs that hold the release jobs between them prove it (the ci
   run and the nightly run, where the nightly runs every release-only job, else the release run). A job no green run
   holds is named, with the tiers that would run it, what their runs show and the `gh workflow run` that dispatches

@@ -735,6 +735,16 @@ test "a release on GitHub is proved by every job of its release tier green on th
     const thin = try fake.routed(&w, "h", &.{"release"}, "t", try release_world.baseRuns(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, main_ref, &.{}));
     try std.testing.expect(refused(thin));
     try expectContains(thin.stderr, try a.print("at {s}, and a job of its release tier ran green in no run there: test (macos-latest, ReleaseSafe). A release is proved by every job of its release tier green on the head it is cut from, in any run, so run release green there (gh workflow run ci.yml --ref main -f tier=release) and release", .{(try w.head("h"))[0..12]}));
+
+    // A matrix of its release tier bay does not know: named, and no run asked for.
+    try w.f.write("h", ".github/workflows/ci.yml", try a.print("{s}      release-later-matrix: >-\n        {{\"include\":[]}}\n", .{full_nightly}));
+    try w.git("h", &.{ "commit", "--quiet", "-am", "The release tier has a matrix bay does not know" });
+    try w.git("h", &.{ "push", "--quiet", "origin", "main" });
+    const unknown = try fake.routed(&w, "h", &.{"release"}, "t", &.{});
+    try std.testing.expect(refused(unknown));
+    try expectContains(unknown.stderr, try a.print("the matrices of .github/workflows/ci.yml at {s} are not as bay reads them: release-later-matrix is no matrix bay knows; generate it again (bay generate)", .{(try w.head("h"))[0..12]}));
+    try std.testing.expectEqual(0, fake.seen.items.len);
+
     try w.f.write("h", ".github/workflows/ci.yml", full_nightly);
     try w.git("h", &.{ "commit", "--quiet", "-am", "The nightly runs the ReleaseSafe test" });
     try w.git("h", &.{ "push", "--quiet", "origin", "main" });

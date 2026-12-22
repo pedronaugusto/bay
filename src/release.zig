@@ -717,7 +717,7 @@ fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const
     const found = proof.proving(api, h.repository, at, ci, &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try say.fail(c.io, "the runs of {s} at {s} could not be read: {s}", .{ h.repository, at[0..12], problem.what }),
-        error.Unreadable => try say.fail(c.io, "the matrices of .github/workflows/{s} at {s} are not as preflight writes them: generate it again (bay generate)", .{ proof.workflow, at[0..12] }),
+        error.Unreadable => try say.fail(c.io, "the matrices of .github/workflows/{s} at {s} are not as bay reads them: {s}; generate it again (bay generate), or release with a newer bay where its preflight is newer", .{ proof.workflow, at[0..12], problem.what }),
     };
     if (found.missing.len != 0) {
         var said: std.ArrayList([]const u8) = .empty;
@@ -798,10 +798,11 @@ fn warmHead(c: Context, car: each.Car) !?proof.Head {
         else => return err,
     };
     if (std.mem.find(u8, text, "workflow_dispatch:") == null or !proof.offers(text, "ci")) return null;
-    const demand = proof.demandOf(c.a, text, "ci") catch |err| switch (err) {
+    var problem: github.Problem = .{};
+    const demand = proof.demandOf(c.a, text, "ci", &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unreadable => {
-            try say.note(c.io, "{s}: its caches are left cold: .github/workflows/{s} carries a ci matrix bay cannot read", .{ car.name, proof.workflow });
+            try say.note(c.io, "{s}: its caches are left cold: the matrices of .github/workflows/{s} are not as bay reads them: {s}", .{ car.name, proof.workflow, problem.what });
             return null;
         },
     };
@@ -870,7 +871,11 @@ fn hostedOf(c: Context, up: Upstream) !?Hosted {
         else => return err,
     };
     if (std.mem.find(u8, text, "workflow_dispatch:") == null) return null;
-    _ = proof.tierOf(text) orelse return null;
+    var problem: github.Problem = .{};
+    const tier = proof.tierOf(text, &problem) catch |err| switch (err) {
+        error.Unreadable => try say.fail(c.io, "whether .github/workflows/{s} dispatches the release tier cannot be read: {s}; generate it again (bay generate), or release with a newer bay where its preflight is newer", .{ proof.workflow, problem.what }),
+    };
+    if (tier == null) return null;
     return .{ .repository = repository };
 }
 
@@ -1101,9 +1106,10 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
     if (ran_on) |sha| {
         if (!std.mem.eql(u8, sha, tag.commit) and !(try git(c, &.{ "merge-base", "--is-ancestor", sha, tag.commit })).ok)
             try lacks.append(c.a, try c.a.print("its runs ran on {s}, which is not in the history of the tagged {s}", .{ abbreviated(sha), abbreviated(tag.commit) }));
-        if (try heldJobs(c, sha, tiers.items)) |unheld| {
+        var unread: github.Problem = .{};
+        if (try heldJobs(c, sha, tiers.items, &unread)) |unheld| {
             if (unheld.len != 0) try lacks.append(c.a, try c.a.print("its runs ran not every job of the release tier at {s}: {s} in none of them", .{ abbreviated(sha), try std.mem.join(c.a, ", ", unheld) }));
-        } else try lacks.append(c.a, try c.a.print("{s} holds no .github/workflows/{s} whose release tier its runs could be read against", .{ abbreviated(sha), proof.workflow }));
+        } else try lacks.append(c.a, try c.a.print("{s} holds no .github/workflows/{s} whose release tier its runs could be read against{s}{s}", .{ abbreviated(sha), proof.workflow, if (unread.what.len == 0) "" else ": ", unread.what }));
     }
     if (github.releaseNotes(api, repository, tag.name, &problem)) |found| {
         if (found == null) {
@@ -1120,16 +1126,16 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
 }
 
 /// The jobs of the release tier, as ci.yml is at `sha`, that none of `tiers` runs, by name; null
-/// where `sha` holds no ci.yml that preflight wrote.
-fn heldJobs(c: Context, sha: []const u8, tiers: []const []const u8) !?[]const []const u8 {
+/// where `sha` holds no ci.yml, or one bay cannot read, said in `problem`.
+fn heldJobs(c: Context, sha: []const u8, tiers: []const []const u8, problem: *github.Problem) !?[]const []const u8 {
     const shown = try git(c, &.{ "show", try c.a.print("{s}:.github/workflows/{s}", .{ sha, proof.workflow }) });
     if (!shown.ok) return null;
-    const required = proof.jobsOf(c.a, shown.out, "release") catch |err| switch (err) {
+    const required = proof.requiredOf(c.a, shown.out, problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unreadable => return null,
     };
     const ran = try c.a.alloc(proof.Tier, tiers.len);
-    for (ran, tiers) |*one, name| one.* = .{ .name = name, .jobs = proof.jobsOf(c.a, shown.out, name) catch |err| switch (err) {
+    for (ran, tiers) |*one, name| one.* = .{ .name = name, .jobs = proof.jobsOf(c.a, shown.out, name, problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unreadable => return null,
     }, .seen = .{ .green = "" } };

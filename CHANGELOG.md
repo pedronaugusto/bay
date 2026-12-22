@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The jobs of a suite preflight compiles apart (`<tier>-compiled-matrix` in `ci.yml`) are among the jobs that prove a
+  release, each shard by its name, and count in what a train takes a ci run to hold of the account's runners.
+  `<tier>-run-matrix`, as preflight 0.19.0 and before write it, is read as well.
+- A `ci.yml` with a matrix bay does not know, or one not written as preflight writes it, is refused by the matrix's name.
+  So is one that names no job of its release tier, and one that carries `release-matrix` and lists no tiers for its
+  dispatch.
+
 ## [0.4.0] - 2026-12-20
 
 ### Changed
