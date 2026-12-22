@@ -811,7 +811,14 @@ fn warmMoved(c: Context, cars: []const each.Car, done: []const Done) !void {
     var heads: std.ArrayList(proof.Head) = .empty;
     for (cars, done) |car, outcome| {
         if (outcome != .released and outcome != .pushed) continue;
-        try heads.append(c.a, try warmHead(c, car) orelse continue);
+        const head = warmHead(c, car) catch |err| switch (err) {
+            error.Reported => {
+                try say.note(c.io, "{s}: its caches are left cold", .{car.name});
+                continue;
+            },
+            else => return err,
+        };
+        try heads.append(c.a, head orelse continue);
     }
     if (heads.items.len == 0) return;
     const token = try githubToken(c);
@@ -880,10 +887,11 @@ fn tagLanded(landed: Landed) !void {
     };
 }
 
-/// The branch a remote's HEAD names, `refs/heads/main` where it names none (an empty one).
+/// The branch a remote's HEAD names, `refs/heads/main` where it names none (an empty one). A
+/// remote that could not be read is refused with what git said: its default branch is not known.
 fn defaultBranch(c: Context, remote: []const u8) ![]const u8 {
-    const listing = try git(c, &.{ "ls-remote", "--symref", remote, "HEAD" });
-    var lines = std.mem.tokenizeScalar(u8, listing.out, '\n');
+    const listing = try must(c, &.{ "ls-remote", "--symref", remote, "HEAD" });
+    var lines = std.mem.tokenizeScalar(u8, listing, '\n');
     while (lines.next()) |raw| {
         const line_text = std.mem.trimEnd(u8, raw, "\r");
         if (!std.mem.startsWith(u8, line_text, "ref: ")) continue;

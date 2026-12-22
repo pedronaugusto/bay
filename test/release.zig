@@ -236,6 +236,15 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
     try w.git("lib", &.{ "remote", "set-url", "--push", "origin", try w.path("remotes/lib.git") });
     try Expect.refusal(&w, "which is not SSH", start, remote_main);
     try w.git("lib", &.{ "remote", "set-url", "--push", "origin", try w.sshUrl("lib") });
+    // A remote that refuses the connection, which says nothing of its default branch.
+    try w.f.write(".", "denied", "now\n");
+    try w.f.env.put("SSH_DENIED", try w.path("denied"));
+    const denied = try w.releaseIn("lib", &.{});
+    try std.testing.expect(refused(denied));
+    try expectContains(denied.stderr, "Permission denied (publickey).");
+    try expectLacks(denied.stderr, "default branch");
+    try std.testing.expectEqualStrings(start, try w.head("lib"));
+    _ = w.f.env.swapRemove("SSH_DENIED");
     // HEAD detached, and a branch with no upstream that more than one remote could take.
     try w.git("lib", &.{ "checkout", "--quiet", "--detach" });
     try Expect.refusal(&w, "HEAD is detached", start, remote_main);
