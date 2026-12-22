@@ -363,7 +363,7 @@ fn atTag(c: Context, options: Options) !?Outcome {
     const at = tags.get(tag) orelse return null;
     const head = try must(c, &.{ "rev-parse", "HEAD" });
     if (!std.mem.eql(u8, at, head)) return null;
-    if ((try must(c, &.{ "status", "--porcelain" })).len != 0) try say.fail(c.io, "the tree has changes: {s}'s GitHub Release is built from the tag as it is, so put them away first", .{tag});
+    if ((try changes(c)).len != 0) try say.fail(c.io, "the tree has changes: {s}'s GitHub Release is built from the tag as it is, so put them away first", .{tag});
     if (options.dry_run) {
         try say.note(c.io, "{s} at HEAD: bay release here finishes its GitHub Release", .{tag});
         return .nothing;
@@ -409,13 +409,25 @@ fn releasable(c: Context) !struct { Upstream, bool } {
             try say.fail(c.io, "{s} would go to {s}, and a release goes only to {s}'s default branch, {s}, or to the maintenance line of the version it is on, {s}", .{ up.branch, up.onto, up.remote, default["refs/heads/".len..], line });
         up.maintenance = true;
     }
-    if ((try must(c, &.{ "status", "--porcelain" })).len != 0) try say.fail(c.io, "the tree has changes: a release tags a commit as it is, so commit them or put them away first", .{});
+    try unchanged(c);
     // The remote's tags are read from it (`ls-remote`), never fetched here: a refused release changes nothing.
     _ = try must(c, &.{ "fetch", "--quiet", "--no-tags", up.remote });
     const remote_has_branch = (try git(c, &.{ "rev-parse", "-q", "--verify", up.tracking })).ok;
     if (remote_has_branch and !(try git(c, &.{ "merge-base", "--is-ancestor", up.tracking, "HEAD" })).ok)
         try say.fail(c.io, "{s} is behind {s}: bring it up to date, then release", .{ up.branch, up.tracking["refs/remotes/".len..] });
     return .{ up, remote_has_branch };
+}
+
+/// What differs in the repository's tree from its commit, a line each as git's status lists it,
+/// empty where nothing does. A file git does not hold is listed whatever the person has their
+/// own status leave out (`status.showUntrackedFiles`), as `git add --all` takes it.
+fn changes(c: Context) ![]const u8 {
+    return must(c, &.{ "status", "--porcelain", "--untracked-files=normal" });
+}
+
+/// Refuses a tree with changes.
+fn unchanged(c: Context) !void {
+    if ((try changes(c)).len != 0) try say.fail(c.io, "the tree has changes: a release tags a commit as it is, so commit them or put them away first", .{});
 }
 
 /// The package released alone, its pins resolved as wherever it stands resolves them: its
@@ -2289,7 +2301,7 @@ fn underWay(c: Context, up: Upstream, manifest_text: [:0]const u8) !?std.Semanti
 fn committed(c: Context, before_text: [:0]const u8, into: ?std.SemanticVersion) !bool {
     const after_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     // The tree was clean (a release refuses one that is not): what changed is the tidy's.
-    if ((try must(c, &.{ "status", "--porcelain" })).len == 0) return false;
+    if ((try changes(c)).len == 0) return false;
     const before = try manifest.parse(c.a, before_text);
     const after = try manifest.parse(c.a, after_text);
     // A pin moved within its version (onto a release under way's newer head) is named already.

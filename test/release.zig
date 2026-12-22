@@ -226,6 +226,11 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
     // A tree with changes.
     try w.f.write("lib", "stray.txt", "x");
     try Expect.refusal(&w, "the tree has changes", start, remote_main);
+    // So it is where the person's own git status leaves out the files git does not hold.
+    try w.git("lib", &.{ "config", "status.showUntrackedFiles", "no" });
+    try Expect.refusal(&w, "the tree has changes", start, remote_main);
+    try std.testing.expectEqualStrings("x", try w.read("lib", "stray.txt"));
+    try w.git("lib", &.{ "config", "--unset", "status.showUntrackedFiles" });
     try w.f.tmp.dir.deleteFile(w.f.io, "lib/stray.txt");
     // A remote pushed to by anything but SSH.
     try w.git("lib", &.{ "remote", "set-url", "--push", "origin", try w.path("remotes/lib.git") });
