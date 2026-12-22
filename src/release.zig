@@ -2361,6 +2361,8 @@ fn closingTurn(c: Context, cars: []const each.Car, released: []const bool, car: 
 /// (`putBack`) where any of it fails.
 fn repinned(c: Context) !bool {
     const before_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
+    // The remote was read since the tree was found clean.
+    try unchanged(c);
     return tidiedAndCommitted(c, before_text) catch |err| {
         try putBack(c);
         return err;
@@ -2450,6 +2452,8 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
         return .nothing;
     }
     const source = try c.a.print("{s}#{s}", .{ url[0 .. std.mem.findAny(u8, url, "?#") orelse url.len], tag });
+    // The remote was read since the tree was found clean.
+    try unchanged(c);
     // A pin bay could not move leaves the tree as it was.
     const changed = pinAt(c, name, source, before_text) catch |err| {
         try putBack(c);
