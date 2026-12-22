@@ -442,7 +442,9 @@ Each is checked on what its release publishes: the batch members whose version c
 are made are at those commits, which are their trees, and every other member builds at the
 pins, not from its tree; a development pin on such a member at a commit its origin holds
 on no branch or tag is refused. A member whose only change is development pins is checked
-and pushed with no tag; a member that fails stops the members that depend on it.
+and pushed with no tag; a member that fails stops the members that depend on it. It goes back
+to where its turn began, and what you changed in its tree meanwhile stays; one with such
+changes before its turn is refused and left as it is.
 
 Each member is proved as `bay release` proves one, before it is made: the runs of the head
 it is cut from read on GitHub, and its version commit that head cut, each pin it moved onto a

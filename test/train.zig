@@ -260,6 +260,54 @@ test "a train builds each member on the pins it moved it to, and one that does n
     try std.testing.expectEqual(0, try w.gated(head));
 }
 
+/// A gate that saves a new file, `notes.txt`, and an edit of `check.zig` in the directory the
+/// variable `EDITED` names, or where that is not set in its own package and then fails: a
+/// person who goes on working while a train runs.
+const editing_gate =
+    \\const std = @import("std");
+    \\pub fn main(init: std.process.Init) !void {
+    \\    const io = init.io;
+    \\    const own = OWN;
+    \\    var dir = try std.Io.Dir.cwd().openDir(io, if (own) "." else init.environ_map.get("EDITED").?, .{});
+    \\    defer dir.close(io);
+    \\    try dir.writeFile(io, .{ .sub_path = "notes.txt", .data = "notes\n" });
+    \\    try dir.writeFile(io, .{ .sub_path = "check.zig", .data = "comptime {}\n// edited\n" });
+    \\    if (own) return error.Red;
+    \\}
+    \\
+;
+
+test "what a person changes in a member's tree while a train runs stays there, whether the train refuses the member for it or puts it back" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    // x's gate changes y's tree before y's turn; z's changes its own tree in its turn, and is red.
+    for ([_][]const u8{ "x", "y", "z" }, [_][]const u8{ "false", "", "true" }) |dir, own| {
+        try w.package(dir, "0.1.0", "");
+        if (own.len != 0) try w.f.write(dir, "gate.zig", try std.mem.replaceOwned(u8, a, editing_gate, "OWN", own));
+        try w.change(dir, "### Fixed\n\n- A fix.\n");
+        try setPolicy(&w, dir, "shared");
+    }
+    try w.f.env.put("EDITED", try w.path("y"));
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"x\", \"y\", \"z\" } }\n");
+    const heads = [_][]const u8{ try w.head("y"), try w.head("z") };
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    try std.testing.expect(refused(train));
+    try std.testing.expectEqualStrings(try w.head("x"), try w.remoteAt("x", "refs/tags/v0.1.1"));
+    try expectContains(train.stderr, "the tree has changes");
+    try expectContains(train.stderr, "y: nothing of it landed, and its tree is left as it is");
+    try expectContains(train.stderr, try a.print("z: nothing of it landed, and it is back at {s}", .{heads[1][0..12]}));
+    for ([_][]const u8{ "y", "z" }, heads) |dir, head| {
+        try std.testing.expectEqualStrings(head, try w.head(dir));
+        try std.testing.expectEqualStrings("", try w.remoteAt(dir, "refs/tags/v0.1.1"));
+        try std.testing.expectEqualStrings("notes\n", try w.read(dir, "notes.txt"));
+        try std.testing.expectEqualStrings("comptime {}\n// edited\n", try w.read(dir, "check.zig"));
+        try expectContains(try w.read(dir, "CHANGELOG.md"), "## [Unreleased]\n\n### Fixed\n\n- A fix.\n");
+    }
+}
+
 /// A development `check` that compiles a program of the package's own, `probe.zig`: each
 /// compile Zig makes of it, rather than finds in its cache, is a directory of its own there.
 const probed_build =

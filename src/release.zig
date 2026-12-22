@@ -430,6 +430,31 @@ fn unchanged(c: Context) !void {
     if ((try changes(c)).len != 0) try say.fail(c.io, "the tree has changes: a release tags a commit as it is, so commit them or put them away first", .{});
 }
 
+/// The tree put back at its commit where bay's own commands stopped before what they wrote in it
+/// was committed. Nothing says which of the files changed since it was clean are theirs and
+/// which a person's, saved meanwhile, so what the changed files hold is kept first, as a git
+/// tree the note names.
+fn putBack(c: Context) !void {
+    if ((try changes(c)).len == 0) return;
+    _ = try must(c, &.{ "add", "--all" });
+    const kept = try must(c, &.{"write-tree"});
+    _ = try must(c, &.{ "reset", "--quiet", "--hard" });
+    try say.note(c.io, "{s}: its files are back at its commit; as they stood they are kept in the git tree {s} (git show {s}:<path>)", .{ c.package, kept[0..@min(12, kept.len)], kept[0..@min(12, kept.len)] });
+}
+
+/// A member whose turn in a train stopped, back at `start`, where its turn began, with `what`
+/// of it said not to have landed: the commits the turn made are undone, and what changed in its
+/// tree meanwhile is a person's and stays (`git reset --keep`). Where going back would lose
+/// some of that, it stays at the commit the turn made, said.
+fn backAt(member: Context, up: Upstream, name: []const u8, start: []const u8, what: []const u8) !void {
+    const head = try must(member, &.{ "rev-parse", "HEAD" });
+    if (!std.mem.eql(u8, head, start)) {
+        const back = try git(member, &.{ "reset", "--quiet", "--keep", start });
+        if (!back.ok) return say.note(member.io, "{s}: {s} landed, and {s} stays at {s}: going back to {s} would lose changes made in its tree meanwhile: {s}", .{ name, what, up.branch, head[0..12], start[0..12], back.err });
+    }
+    try say.note(member.io, "{s}: {s} landed, and it is back at {s}", .{ name, what, start[0..12] });
+}
+
 /// The package released alone, its pins resolved as wherever it stands resolves them: its
 /// version commit proved, landed and tagged.
 fn releaseOne(c: Context, options: Options) !Outcome {
@@ -2170,17 +2195,24 @@ const Done = enum {
 };
 
 /// One member's turn in a batch: pinned at the version commits of the batch members it depends
-/// on, then landed (`land`). A member that fails is put back where it was, nothing of it
-/// pushed: bay's own commits and writes there undone, the tree clean as it began.
+/// on, then landed (`land`). One the release refuses, its tree changed since the train began it
+/// may be, is left as it is, nothing written in it. One that fails after that is put back where
+/// it was, nothing of it pushed: bay's own commits and writes there undone (`backAt`, `putBack`),
+/// and every other change in its tree kept.
 fn landCar(c: Context, cars: []const each.Car, landed: []const ?Landed, made: []const bool, car: each.Car, out: *?Landed) !Done {
     const member = try pinnedFor(c, cars, car, made);
     try say.note(c.io, "{s}: {s}", .{ car.name, car.directory });
-    const start = try must(member, &.{ "rev-parse", "HEAD" });
-    const outcome = landMember(member, cars, landed, made) catch |err| switch (err) {
+    const up, _ = releasable(member) catch |err| switch (err) {
         error.Reported => {
-            _ = try must(member, &.{ "reset", "--quiet", "--hard", start });
-            _ = try must(member, &.{ "clean", "--quiet", "-fd" });
-            try say.note(c.io, "{s}: nothing of it landed, and it is back at {s}", .{ car.name, start[0..12] });
+            try say.note(c.io, "{s}: nothing of it landed, and its tree is left as it is", .{car.name});
+            return .failed;
+        },
+        else => return err,
+    };
+    const start = try must(member, &.{ "rev-parse", "HEAD" });
+    const outcome = landMember(member, up, cars, landed, made) catch |err| switch (err) {
+        error.Reported => {
+            try backAt(member, up, car.name, start, "nothing of it");
             return .failed;
         },
         else => return err,
@@ -2197,19 +2229,31 @@ fn landCar(c: Context, cars: []const each.Car, landed: []const ?Landed, made: []
 }
 
 /// The member pinned at the batch's version commits and at the releases there are (`bay tidy`,
-/// its normal dependencies' moved versions named in its CHANGELOG, committed), then landed.
-fn landMember(member: Context, cars: []const each.Car, landed: []const ?Landed, made: []const bool) !Landing {
-    const up, _ = try releasable(member);
+/// its normal dependencies' moved versions named in its CHANGELOG, committed), then landed. `up`
+/// is where it goes (`releasable`).
+fn landMember(member: Context, up: Upstream, cars: []const each.Car, landed: []const ?Landed, made: []const bool) !Landing {
     const before_text = try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package});
     // A release under way names its re-pins in its own section, which it takes its changes
     // in (`land`); any other in [Unreleased].
     const into = try underWay(member, up, before_text);
-    const batch = try repinOntoBatch(member, cars, landed);
-    try bayIn(member, &.{"tidy"});
-    _ = try committed(member, before_text, into);
+    // The remote was read since the tree was found clean.
+    try unchanged(member);
+    const batch = pinnedInBatch(member, cars, landed, before_text, into) catch |err| {
+        try putBack(member);
+        return err;
+    };
     const now = try manifest.parse(member.a, try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package}));
     try pinsFetchable(member, now, cars, made);
     return land(member, .{ .push_unreleased = true, .as_planned = true }, batch, cars);
+}
+
+/// The member's pins moved onto the batch (`repinOntoBatch`) and tidied, and what moved
+/// committed (`committed`); its tree is clean before.
+fn pinnedInBatch(member: Context, cars: []const each.Car, landed: []const ?Landed, before_text: [:0]const u8, into: ?std.SemanticVersion) ![]const Released {
+    const batch = try repinOntoBatch(member, cars, landed);
+    try bayIn(member, &.{"tidy"});
+    _ = try committed(member, before_text, into);
+    return batch;
 }
 
 /// Each pin, normal or development, of a batch member whose version commit landed, moved onto
@@ -2265,7 +2309,7 @@ fn closingTurn(c: Context, cars: []const each.Car, released: []const bool, car: 
     try say.note(c.io, "{s}: develops with the releases made after it", .{car.name});
     _ = pushUnreleased(member, up, try must(member, &.{ "rev-parse", "HEAD" }), .{}) catch |err| switch (err) {
         error.Reported => {
-            _ = try must(member, &.{ "reset", "--quiet", "--hard", start });
+            try backAt(member, up, car.name, start, "nothing of its closing re-pin");
             return .failed;
         },
         else => return err,
@@ -2364,8 +2408,7 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
     const source = try c.a.print("{s}#{s}", .{ url[0 .. std.mem.findAny(u8, url, "?#") orelse url.len], tag });
     // A pin bay could not move leaves the tree as it was.
     const changed = pinAt(c, name, source, before_text) catch |err| {
-        _ = try git(c, &.{ "checkout", "--quiet", "--", "." });
-        _ = try git(c, &.{ "clean", "--quiet", "-fd" });
+        try putBack(c);
         return err;
     };
     if (!changed) {
