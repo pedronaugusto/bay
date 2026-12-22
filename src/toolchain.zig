@@ -55,15 +55,62 @@ pub fn unpinned(io: Io, a: std.mem.Allocator, environ: *const std.process.Enviro
     return path(io, a, environ, builtin.zig_version_string);
 }
 
-/// The zig the PATH names, if any.
+/// The zig the PATH names, if any: the first entry's that holds a program of that name, an
+/// entry that cannot be read passed over, as a shell finds one.
 fn onPath(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !?[]const u8 {
     const list = environ.get("PATH") orelse return null;
     var directories = std.mem.tokenizeScalar(u8, list, std.Io.Dir.path.delimiter);
     while (directories.next()) |directory| {
         const candidate = try std.Io.Dir.path.join(a, &.{ directory, executable });
-        if (try exists(io, candidate)) return candidate;
+        const found = program(io, candidate) catch |err| switch (err) {
+            error.FileNotFound, error.AccessDenied, error.PermissionDenied, error.NotDir, error.IsDir, error.BadPathName, error.NameTooLong, error.SymLinkLoop, error.NetworkNotFound => false,
+            else => |e| return e,
+        };
+        if (found) return candidate;
     }
     return null;
+}
+
+/// Whether `file` is a file this process may run.
+fn program(io: Io, file: []const u8) (Io.Dir.AccessError || Io.Dir.StatFileError)!bool {
+    try Io.Dir.cwd().access(io, file, .{ .execute = true });
+    return (try Io.Dir.cwd().statFile(io, file, .{})).kind == .file;
+}
+
+test "the zig on the PATH is the first one that can be run, whatever else its entries hold" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", a);
+    // A folder of that name, an entry that is a file, one that is not there, and one whose name no system takes.
+    try tmp.dir.createDirPath(io, "folder/" ++ executable);
+    try tmp.dir.writeFile(io, .{ .sub_path = "file", .data = "" });
+    var entries: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ "folder", "file", "missing", &@as([5000]u8, @splat('x')) }) |entry| try entries.append(a, try std.Io.Dir.path.join(a, &.{ top, entry }));
+    const bits = Io.File.Permissions.has_executable_bit;
+    if (bits) {
+        // One that is not a program, and one in a folder that may not be searched.
+        for ([_][]const u8{ "plain", "shut" }) |entry| {
+            try tmp.dir.createDirPath(io, entry);
+            try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/zig", .{entry}), .data = "" });
+            try entries.append(a, try std.Io.Dir.path.join(a, &.{ top, entry }));
+        }
+        try tmp.dir.setFilePermissions(io, "shut", .fromMode(0), .{});
+    }
+    defer if (bits) tmp.dir.setFilePermissions(io, "shut", .default_dir, .{}) catch |err| std.debug.panic("the test's folder could not be opened again: {t}", .{err});
+    var environ: std.process.Environ.Map = .init(a);
+    const separator: []const u8 = &.{std.Io.Dir.path.delimiter};
+    try environ.put("PATH", try std.mem.join(a, separator, entries.items));
+    try testing.expect(try onPath(io, a, &environ) == null);
+    try tmp.dir.createDirPath(io, "real");
+    try tmp.dir.writeFile(io, .{ .sub_path = "real/" ++ executable, .data = "", .flags = .{ .permissions = .executable_file } });
+    const real = try std.Io.Dir.path.join(a, &.{ top, "real" });
+    try entries.append(a, real);
+    try environ.put("PATH", try std.mem.join(a, separator, entries.items));
+    try testing.expectEqualStrings(try std.Io.Dir.path.join(a, &.{ real, executable }), (try onPath(io, a, &environ)).?);
 }
 
 /// The zig executable of exactly `version`, installed first if it is not yet.

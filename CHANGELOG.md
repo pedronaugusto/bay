@@ -44,6 +44,7 @@
 - The runs that warm a train's caches count every macOS job the account's other runs hold, whichever member goes first: after a member with no macOS job, the next was dispatched with those runs unread.
 - A gate on another machine whose output cannot be read there and then (no thread or memory for it) ends with that error: the bundle being sent to the machine was closed twice.
 - A machine in `machines.zon` may name its directory relative to where bay runs there (`.directory = "bay"`, below the login's home over ssh): the release commit was written there and looked for below it, so every gate on the machine was red.
+- The Zig on the PATH is the first `zig` there that can be run: a folder of that name, or an entry this user may not read, is passed over, where bay took the folder for the compiler or stopped at `error: AccessDenied`.
 
 ## [0.4.0] - 2026-12-20
 
