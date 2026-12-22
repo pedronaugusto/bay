@@ -37,6 +37,7 @@
 - `bay release --dry-run`, a train and `bay tidy --dry-run` build a package that holds a symbolic link: the copy they build in is a clone with the package's files laid over it, and a link already there ended them with `error: PathAlreadyExists`. The copy holds the files as they stand and no others, so one deleted since the commit is not in it.
 - `bay <step>`, `bay tidy`'s `generate` and `bay vendor` bring the prebuilts a build takes before they list its steps, as `bay build` does: on a fresh clone of a package with a prebuilt in `.dependencies` each stopped at Zig's `unsupported URL scheme` until something else had brought it.
 - A build that asks for one lazy prebuilt only once it has another is given both in one run: the second was not brought, and the build stopped at its URL until run again.
+- On Windows a NuGet pin with a root is added and fetched: the program that checks its author's signature is looked for as `cloak-nuget-check.exe`, the name Zig installs it under there.
 
 ## [0.4.0] - 2026-12-20
 

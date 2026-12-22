@@ -5,6 +5,7 @@
 //! manages, once, and kept by the cloak it was built from; a project that lists cloak among its
 //! own dependencies or tools has its cloak's tool instead (`chosen`).
 const std = @import("std");
+const builtin = @import("builtin");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const manifest = @import("manifest.zig");
@@ -53,8 +54,17 @@ pub fn chosen(a: std.mem.Allocator, project: manifest.Manifest, directory: []con
     return null;
 }
 
-/// The tool's name, as cloak's build installs it.
+/// The tool's name in cloak's build.
 const tool_name = "cloak-nuget-check";
+
+/// How the names of the programs a build installs for `os` on `arch` end: `.exe` on Windows,
+/// which runs no other.
+fn programEnding(os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch) []const u8 {
+    return os.exeFileExt(arch);
+}
+
+/// The ending on this host, where the tool is built and run.
+const program_ending = programEnding(builtin.target.os.tag, builtin.target.cpu.arch);
 
 /// The largest root certificate fetched.
 const largest_root = 64 * 1024;
@@ -117,10 +127,10 @@ fn toolPath(c: Context) ![]const u8 {
     const tools = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, c.environ), "tools" });
     try Io.Dir.cwd().createDirPath(io, tools);
     const remote: struct { url: []const u8, hash: []const u8, zig: []const u8 } = switch (c.cloak orelse Cloak{ .remote = .{ .url = pinned.url, .hash = pinned.hash } }) {
-        .path => |path| return build(c, tools, path, c.zig, try std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-checkout", .{tool_name}) })),
+        .path => |path| return build(c, tools, path, c.zig, try std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-checkout{s}", .{ tool_name, program_ending }) })),
         .remote => |r| .{ .url = r.url, .hash = r.hash, .zig = if (c.cloak == null) try toolchain.path(io, a, c.environ, pinned.zig) else c.zig },
     };
-    const tool = try std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-{s}", .{ tool_name, remote.hash }) });
+    const tool = try std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-{s}{s}", .{ tool_name, remote.hash, program_ending }) });
     if (try exists(io, tool)) return tool;
     // One build at a time: another bay building waits here, then finds that build's tool.
     const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ tools, "build.lock" }), .{ .lock = .exclusive });
@@ -182,7 +192,7 @@ fn buildInto(c: Context, prefix: []const u8, source: []const u8, zig: []const u8
         try say.relay(io, built.stderr.readForParse());
         try say.fail(io, "cloak's {s} did not build in {s}", .{ tool_name, source });
     }
-    try Io.Dir.rename(.cwd(), try std.Io.Dir.path.join(a, &.{ prefix, "bin", tool_name }), .cwd(), tool, io);
+    try Io.Dir.rename(.cwd(), try std.Io.Dir.path.join(a, &.{ prefix, "bin", tool_name ++ program_ending }), .cwd(), tool, io);
     return tool;
 }
 
@@ -195,6 +205,18 @@ fn exists(io: Io, path: []const u8) !bool {
 }
 
 const testing = std.testing;
+
+test "the check's program is taken by the name Zig installs it under, on each system bay runs on" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Host = struct { os: std.Target.Os.Tag, arch: std.Target.Cpu.Arch, format: std.Target.ObjectFormat };
+    for ([_]Host{ .{ .os = .windows, .arch = .x86_64, .format = .coff }, .{ .os = .linux, .arch = .x86_64, .format = .elf }, .{ .os = .macos, .arch = .aarch64, .format = .macho } }) |host| {
+        const installed = try std.zig.binNameAlloc(a, .{ .root_name = tool_name, .cpu_arch = host.arch, .os_tag = host.os, .ofmt = host.format, .abi = .none, .output_mode = .Exe });
+        try testing.expectEqualStrings(installed, try a.print("{s}{s}", .{ tool_name, programEnding(host.os, host.arch) }));
+    }
+    try testing.expectEqualStrings("cloak-nuget-check.exe", tool_name ++ comptime programEnding(.windows, .x86_64));
+}
 
 fn projectWith(a: std.mem.Allocator, deps: []const u8) !manifest.Manifest {
     return manifest.parse(a, try a.dupeSentinel(u8, try a.print(".{{ .name = .p, .version = \"0.0.0\", .fingerprint = 0x1, .dependencies = .{{}}, .dev_dependencies = .{{ {s} }} }}", .{deps}), 0));
