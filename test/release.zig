@@ -620,6 +620,14 @@ test "a machine gates the release beside this one, and its red stops it" {
     // The source checks run once: here, where the release is made, and not on the machine beside it.
     try std.testing.expect(try w.gatedWith(commit, "unset"));
     try std.testing.expect(try w.gatedWith(commit, "elsewhere"));
+    // Its directory named from where bay runs there, as over ssh from the login's home: the same copy.
+    try w.f.write(fixture.config_dir, "machines.zon", try w.f.a.print(".{{ .{{ .name = \"elsewhere\", .bay = .{{\"{s}\"}}, .directory = \"../machine\" }} }}\n", .{try std.mem.replaceOwned(u8, w.f.a, w.f.bay_path, "\\", "\\\\")}));
+    try w.change("lib", "### Fixed\n\n- A second fix.\n");
+    const from_there = try w.releaseIn("lib", &.{});
+    if (!succeeded(from_there)) std.debug.print("{s}\n", .{from_there.stderr});
+    try std.testing.expect(succeeded(from_there));
+    try expectContains(from_there.stderr, "gate on elsewhere: green");
+    try std.testing.expectEqualStrings(try w.head("lib"), try w.out("machine/lib", &.{ "rev-parse", "HEAD" }));
     // A machine whose gate is red: nothing is tagged.
     try w.f.write(fixture.config_dir, "machines.zon", ".{ .{ .name = \"broken\", .bay = .{ \"git\", \"no-such-command\" }, .directory = \"/nowhere\" } }\n");
     try w.change("lib", "### Fixed\n\n- Another fix.\n");
@@ -630,7 +638,7 @@ test "a machine gates the release beside this one, and its red stops it" {
     try expectContains(red.stderr, "the gate is red on broken (its output: ");
     try expectContains(red.stderr, "gate-broken.log)");
     try std.testing.expectEqualStrings(start, try w.head("lib"));
-    try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.2"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.3"));
 }
 
 test "a release on GitHub is published with its section as notes and the dist step's programs; one left without a token is finished at its tag" {

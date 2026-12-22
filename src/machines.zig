@@ -23,7 +23,8 @@ pub const Machine = struct {
     name: []const u8,
     /// The command that runs bay on the machine, its arguments after it.
     bay: []const []const u8,
-    /// Where bay keeps its copies of the packages it gates there.
+    /// Where bay keeps its copies of the packages it gates there: a relative one is below where
+    /// `bay` runs there.
     directory: []const u8,
 };
 
@@ -264,8 +265,11 @@ fn write(io: Io, output: *Output, text: []const u8) !void {
 /// The machine's side of `gate`: the bundle on stdin fetched into the
 /// repository at `directory` (made when it is not there), its commit checked
 /// out with nothing else in the tree, and the gate of the package at `package`
-/// in it run. Returns the gate's exit code.
-pub fn receive(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: []const u8, package: []const u8) !u8 {
+/// in it run. A relative `given` is below where this machine's side runs, its login's home for
+/// one reached over ssh. Returns the gate's exit code.
+pub fn receive(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, given: []const u8, package: []const u8) !u8 {
+    // Whole, as git runs in it and is given paths beside it.
+    const directory = try std.Io.Dir.path.resolveAlloc(a, &.{ try Io.Dir.cwd().realPathFileAlloc(io, ".", a), given });
     var input_buffer: [64 << 10]u8 = undefined;
     var input = intake.readerStreaming(Io.File.stdin(), io, &input_buffer);
     const bytes = input.interface.allocRemaining(a, .limited(bundle_limit)) catch |err| switch (err) {
@@ -277,7 +281,7 @@ pub fn receive(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ
     var held = try lock.hold(io, a, environ, .gate, directory);
     defer held.release(io);
     // Beside the copy, and replaced by the next release's.
-    const bundle = try a.print("{s}.bundle", .{std.mem.trimEnd(u8, directory, "/\\")});
+    const bundle = try a.print("{s}.bundle", .{directory});
     if (std.Io.Dir.path.dirname(bundle)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = bundle, .data = bytes });
     // A gate machine fetches what it gates from the bundle, as git fetches what bay reads (`git_source.fetching`).

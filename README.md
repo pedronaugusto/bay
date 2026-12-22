@@ -410,7 +410,8 @@ CHANGELOG.md merge=union
 A gate runs what its machine can run (a Mac its macOS suites, Linux its own). The machines
 a release is gated on besides this one are named in `machines.zon` in bay's configuration
 directory (`$XDG_CONFIG_HOME/bay`, `~/.config/bay`, `%APPDATA%\bay`), each with the command
-that runs bay there and a directory there for its copies:
+that runs bay there and a directory there for its copies, a relative one below where that
+command runs (the login's home, over ssh):
 
 ```zig
 .{
