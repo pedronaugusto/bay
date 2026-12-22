@@ -140,3 +140,29 @@ test "the allowance of development pins at a commit ends by itself, once both to
     try std.testing.expect(refused(ended));
     for ([_][]const u8{ "shakedown (a Zig package at ", "preflight (a Zig package at ", "pinned at no release" }) |said| try expectSaid(ended, said);
 }
+
+test "an audit reads the newest release of a package pinned by a GitHub archive from the repository the archive comes from, and names one whose URL names no repository" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    var fake: worlds.FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    // Both packages are in Zig's store under the hash their pin names, so neither URL is fetched.
+    const archive = "https://github.com/o/lib/archive/refs/tags/v0.1.0.tar.gz";
+    const elsewhere = "https://example.invalid/blob-0.1.0.tar.gz";
+    var pins: std.ArrayList(u8) = .empty;
+    for ([_][]const u8{ "lib", "blob" }, [_][]const u8{ archive, elsewhere }) |name, url| {
+        try w.f.package(name, name, "0.1.0", "", &.{}, "");
+        const pin = try w.f.pin(name, name);
+        const at = try fixture.Fixture.fileUrl(a, try std.fs.path.join(a, &.{ w.f.root, name }));
+        try pins.appendSlice(a, try std.mem.replaceOwned(u8, a, pin, at, url));
+    }
+    try w.f.application("app", pins.items, &.{}, "pub fn main() void {}");
+    const audited = try fake.bay(&w, "app", &.{"audit"}, "", &.{.{ .status = .ok, .body = "[]" }});
+    // github.com is out of the tests' reach: that it was asked for lib's releases is what shows.
+    try expectSaid(audited, "https://github.com/o/lib/info/refs");
+    try expectSaid(audited, "which its URL does not name; not read for blob");
+    try expectSaid(audited, "no advisory or retraction read holds a selected version");
+}
