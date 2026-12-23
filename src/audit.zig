@@ -20,7 +20,7 @@ const upstream = @import("upstream.zig");
 /// the pins' repositories before any is fetched.
 pub fn pinnedTags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, parsed: manifest.Manifest) !bool {
     var held = true;
-    for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev, parsed.overrides }) |list| for (list) |dependency| switch (dependency.source) {
+    for (parsed.lists(&manifest.Kind.graph) ++ [_][]const manifest.Dependency{parsed.overrides}) |list| for (list) |dependency| switch (dependency.source) {
         .path => {},
         .remote => |at| if (try remotes.untrueTag(io, a, environ, dependency.name, at.url, at.hash)) |untrue| {
             held = false;

@@ -352,7 +352,7 @@ fn atTag(c: Context, options: Options) !?Outcome {
     const manifest_text = try read(c, "build.zig.zon") orelse return null;
     const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidManifest, error.AbsolutePath => return null,
+        error.InvalidManifest, error.AbsolutePath, error.NamedTwice => return null,
     };
     const version = changelog.parseVersion(parsed.version) orelse return null;
     const tag = try tagName(c, version);
@@ -401,7 +401,7 @@ fn releasable(c: Context) !struct { Upstream, bool } {
         const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
-            error.AbsolutePath => try say.fail(c.io, "build.zig.zon: " ++ manifest.absolute_path, .{}),
+            error.AbsolutePath, error.NamedTwice => |refused| try say.fail(c.io, "build.zig.zon: {s}", .{manifest.why(refused)}),
         };
         const version = changelog.parseVersion(parsed.version) orelse try say.fail(c.io, "build.zig.zon's .version \"{s}\" is not major.minor.patch", .{parsed.version});
         const line = try maintenanceBranch(c.a, version);
@@ -520,7 +520,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
     const parsed = manifest.parse(c.a, manifest_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
-        error.AbsolutePath => try say.fail(c.io, "build.zig.zon: " ++ manifest.absolute_path, .{}),
+        error.AbsolutePath, error.NamedTwice => |refused| try say.fail(c.io, "build.zig.zon: {s}", .{manifest.why(refused)}),
     };
     const current = changelog.parseVersion(parsed.version) orelse try say.fail(c.io, "build.zig.zon's .version \"{s}\" is not major.minor.patch", .{parsed.version});
     const log = try read(c, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md: a release is written from its `## [Unreleased]` section", .{});
@@ -1392,7 +1392,7 @@ test "a build's listing names a step by the first word of its line, never inside
 /// releases before this one, whose pins it moves.
 fn tagsAreTrue(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
     var wrong: std.ArrayList([]const u8) = .empty;
-    for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev, parsed.overrides }) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
+    for (parsed.lists(&manifest.Kind.graph) ++ [_][]const manifest.Dependency{parsed.overrides}) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
         .path => {},
         .remote => |at| if (try advertised.untrueTag(c.io, c.a, c.environ, dependency.name, at.url, at.hash)) |untrue| try wrong.append(c.a, untrue),
     };
@@ -1729,7 +1729,7 @@ fn pinsHoldTheirHashes(c: Context, parsed: manifest.Manifest, before: []const Re
     // In the package's cache, which each fetch clears for itself.
     const scratch = try std.Io.Dir.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release-fetch" });
     var wrong: std.ArrayList([]const u8) = .empty;
-    for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev, parsed.overrides }) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
+    for (parsed.lists(&manifest.Kind.graph) ++ [_][]const manifest.Dependency{parsed.overrides}) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
         .path => {},
         .remote => |at| {
             const fetched = try fetch.fetch(c.io, c.a, c.environ, zig, scratch, at.url, dependency.name) orelse {
@@ -2313,7 +2313,7 @@ fn repinOntoBatch(member: Context, cars: []const each.Car, landed: []const ?Land
     for (cars, landed) |other, maybe| {
         const l = maybe orelse continue;
         if (std.mem.eql(u8, other.directory, member.package)) continue;
-        for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev }) |list| for (list) |dependency| {
+        for (parsed.lists(&manifest.Kind.graph)) |list| for (list) |dependency| {
             if (!std.mem.eql(u8, dependency.name, other.name)) continue;
             const url = switch (dependency.source) {
                 .remote => |remote| remote.url,
@@ -2444,9 +2444,9 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
     const parsed = manifest.parse(c.a, before_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
-        error.AbsolutePath => try say.fail(c.io, "build.zig.zon: " ++ manifest.absolute_path, .{}),
+        error.AbsolutePath, error.NamedTwice => |refused| try say.fail(c.io, "build.zig.zon: {s}", .{manifest.why(refused)}),
     };
-    const dependency = found: for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev }) |list| {
+    const dependency = found: for (parsed.lists(&manifest.Kind.graph)) |list| {
         for (list) |one| if (std.mem.eql(u8, one.name, name)) break :found one;
     } else try say.fail(c.io, "{s} is not a dependency of {s}", .{ name, parsed.name });
     const url = switch (dependency.source) {
@@ -2708,7 +2708,7 @@ fn reached(c: Context, cars: []const each.Car) ![]const []const []const u8 {
         member.package = car.directory;
         const parsed = try manifest.parse(c.a, try read(member, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{car.directory}));
         var list: std.ArrayList(usize) = .empty;
-        for ([_][]const manifest.Dependency{ parsed.normal, parsed.dev }) |dependencies| for (dependencies) |dependency| {
+        for (parsed.lists(&manifest.Kind.graph)) |dependencies| for (dependencies) |dependency| {
             for (cars, 0..) |other, index| if (std.mem.eql(u8, other.name, dependency.name)) try list.append(c.a, index);
         };
         direct.* = list.items;

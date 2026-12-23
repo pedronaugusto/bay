@@ -43,7 +43,7 @@ pub fn plan(a: std.mem.Allocator, owners: []const Owned, members: []const manife
     }
     var list: std.ArrayList(manifest.Repin) = .empty;
     for (owners) |owner| {
-        for ([_]manifest.Kind{ .normal, .dev }) |kind| for (if (kind == .dev) owner.parsed.dev else owner.parsed.normal) |dependency| {
+        for (manifest.Kind.graph) |kind| for (owner.parsed.list(kind)) |dependency| {
             const remote = switch (dependency.source) {
                 .remote => |remote| remote,
                 .path => continue,
@@ -145,7 +145,7 @@ fn read(io: Io, a: std.mem.Allocator, directory: []const u8) !manifest.Manifest 
     const text = (try intake.readFile(io, Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ directory, "build.zig.zon" }), a, .fromRaw(1 << 20))).readForParse();
     return manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
         error.InvalidManifest => try say.fail(io, "{s}/build.zig.zon is not a manifest bay can read", .{directory}),
-        error.AbsolutePath => try say.fail(io, "{s}/build.zig.zon: " ++ manifest.absolute_path, .{directory}),
+        error.AbsolutePath, error.NamedTwice => |refused| try say.fail(io, "{s}/build.zig.zon: {s}", .{ directory, manifest.why(refused) }),
         else => |e| return e,
     };
 }

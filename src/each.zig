@@ -175,7 +175,7 @@ fn order(io: Io, a: std.mem.Allocator, directories: []const []const u8) ![]Membe
         const text = (try intake.readFile(io, Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ directory, "build.zig.zon" }), a, .fromRaw(1 << 20))).readForParse();
         parsed.* = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
             error.InvalidManifest => try say.fail(io, "{s}/build.zig.zon is not a manifest bay can read", .{directory}),
-            error.AbsolutePath => try say.fail(io, "{s}/build.zig.zon: " ++ manifest.absolute_path, .{directory}),
+            error.AbsolutePath, error.NamedTwice => |refused| try say.fail(io, "{s}/build.zig.zon: {s}", .{ directory, manifest.why(refused) }),
             else => |e| return e,
         };
     }

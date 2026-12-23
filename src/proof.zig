@@ -962,8 +962,8 @@ pub fn notCut(a: std.mem.Allocator, changed: []const Changed, prefix: []const u8
             error.OutOfMemory => return error.OutOfMemory,
             else => return try a.print("its {s} is not a manifest bay reads", .{manifest_path}),
         };
-        for ([_][2][]const manifest.Dependency{ .{ before.normal, after.normal }, .{ before.dev, after.dev } }) |pair| {
-            if (try pinMoves(a, pair[0], pair[1], pins, &moves)) |why| return why;
+        for (manifest.Kind.graph) |kind| {
+            if (try pinMoves(a, before.list(kind), after.list(kind), pins, &moves)) |why| return why;
         }
     };
     for (changed) |one| {

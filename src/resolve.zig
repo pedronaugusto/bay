@@ -167,7 +167,7 @@ pub fn resolve(input: Input) !Resolution {
     });
     // What the root names itself decides between revisions that claim one version.
     var chosen: std.ArrayList([]const u8) = .empty;
-    for ([_][]const manifest.Dependency{ input.parsed.normal, input.parsed.dev, input.parsed.overrides }) |dependencies| for (dependencies) |dependency| switch (dependency.source) {
+    for (input.parsed.lists(&manifest.Kind.graph) ++ [_][]const manifest.Dependency{input.parsed.overrides}) |dependencies| for (dependencies) |dependency| switch (dependency.source) {
         .remote => |remote| try chosen.append(a, remote.hash),
         .path => {},
     };
@@ -232,7 +232,7 @@ fn coexisting(input: Input) ![]const []const u8 {
         const text = (try intake.readFile(input.io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))).readForParse();
         const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
             error.InvalidManifest => try say.fail(input.io, "{s} is not a manifest bay can read", .{path}),
-            error.AbsolutePath => try say.fail(input.io, "{s}: " ++ manifest.absolute_path, .{path}),
+            error.AbsolutePath, error.NamedTwice => |refused| try say.fail(input.io, "{s}: {s}", .{ path, manifest.why(refused) }),
             error.OutOfMemory => |e| return e,
         };
         if (contains(parsed.coexist, parsed.name)) try say.fail(input.io, "{s} names itself in .coexist; a package builds one line of itself", .{parsed.name});
@@ -366,8 +366,8 @@ fn raises(r: Resolution) ![]const manifest.Repin {
 }
 
 fn raisesOf(r: Resolution, list: *std.ArrayList(manifest.Repin), directory: []const u8, parsed: manifest.Manifest) !void {
-    for ([_]manifest.Kind{ .normal, .dev }) |kind| {
-        const dependencies = if (kind == .dev) parsed.dev else parsed.normal;
+    for (manifest.Kind.graph) |kind| {
+        const dependencies = parsed.list(kind);
         for (dependencies, try store.pins(r.input.a, directory, dependencies)) |dependency, pin| {
             if (pin.place != .remote) continue; // a path dependency names a directory, not a version
             const target = r.wanted(pin) orelse continue;

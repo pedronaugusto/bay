@@ -1,21 +1,28 @@
 //! A package's `build.zig.zon`, read and edited through Zig's own ZON parser.
-//! `.dev_dependencies` sits beside `.dependencies` with the same entries; Zig
-//! ignores the field, so a package that depends on this one never sees it.
+//! `.dev_dependencies` and `.tools` sit beside `.dependencies` with the same entries;
+//! Zig ignores both fields, so a package that depends on this one never sees them.
 const std = @import("std");
 const builtin = @import("builtin");
 const Ast = std.zig.Ast;
 const Zoir = std.zig.Zoir;
 
-/// Which list a dependency belongs to: what the package ships, or what only
-/// its development uses.
+/// Which list a dependency belongs to: what the package ships, what its tests and
+/// benchmarks compile against, or a program or build helper its development build runs.
 pub const Kind = enum {
     normal,
     dev,
+    tool,
+
+    /// Every list.
+    pub const all = [_]Kind{ .normal, .dev, .tool };
+    /// The lists that make one graph with the package; each tool has a graph of its own.
+    pub const graph = [_]Kind{ .normal, .dev };
 
     pub fn field(kind: Kind) []const u8 {
         return switch (kind) {
             .normal => "dependencies",
             .dev => "dev_dependencies",
+            .tool => "tools",
         };
     }
 };
@@ -88,6 +95,8 @@ pub const Manifest = struct {
     minimum_zig_version: ?[]const u8,
     normal: []const Dependency,
     dev: []const Dependency,
+    /// bay's: what the development build runs, each resolved in a graph of its own.
+    tools: []const Dependency = &.{},
     /// bay's: packages replaced for the whole graph when this package is the root.
     overrides: []const Dependency = &.{},
     /// bay's: packages whose incompatible lines may be selected side by side.
@@ -96,12 +105,45 @@ pub const Manifest = struct {
     zig_version: ?[]const u8 = null,
     /// bay's: versions of this package no selection may pick, read from its newest manifest.
     retracted: []const []const u8 = &.{},
+
+    /// The dependencies of the list `kind`.
+    pub fn list(m: Manifest, kind: Kind) []const Dependency {
+        return switch (kind) {
+            .normal => m.normal,
+            .dev => m.dev,
+            .tool => m.tools,
+        };
+    }
+
+    /// The lists `kinds` names, in that order.
+    pub fn lists(m: Manifest, comptime kinds: []const Kind) [kinds.len][]const Dependency {
+        var found: [kinds.len][]const Dependency = undefined;
+        for (&found, kinds) |*dependencies_of, kind| dependencies_of.* = m.list(kind);
+        return found;
+    }
+
+    /// Where the list `kind` is kept.
+    fn slot(m: *Manifest, kind: Kind) *[]const Dependency {
+        return switch (kind) {
+            .normal => &m.normal,
+            .dev => &m.dev,
+            .tool => &m.tools,
+        };
+    }
 };
 
-pub const ParseError = error{ InvalidManifest, AbsolutePath, OutOfMemory };
+/// What a manifest bay can read is refused for.
+pub const Refused = error{ AbsolutePath, NamedTwice };
 
-/// Why a manifest with `error.AbsolutePath` is refused, after the path to it.
-pub const absolute_path = "a dependency's .path is absolute; Zig takes only a path relative to the package";
+pub const ParseError = Refused || error{ InvalidManifest, OutOfMemory };
+
+/// Why a manifest is refused, after the path to it.
+pub fn why(refused: Refused) []const u8 {
+    return switch (refused) {
+        error.AbsolutePath => "a dependency's .path is absolute; Zig takes only a path relative to the package",
+        error.NamedTwice => "a name in .tools is in .dependencies or .dev_dependencies too; the development build reaches each by its name, so a name is in .tools or in the package's own graph, never both",
+    };
+}
 
 /// Reads the fields bay needs. Strings are owned by `arena`.
 pub fn parse(arena: std.mem.Allocator, source: [:0]const u8) ParseError!Manifest {
@@ -136,13 +178,14 @@ pub fn parse(arena: std.mem.Allocator, source: [:0]const u8) ParseError!Manifest
             manifest.coexist = try names(arena, &zoir, value);
         } else if (std.mem.eql(u8, field, "retracted")) {
             manifest.retracted = try strings(arena, &zoir, value);
-        } else if (std.mem.eql(u8, field, Kind.normal.field())) {
-            manifest.normal = try dependencies(arena, &zoir, value);
-        } else if (std.mem.eql(u8, field, Kind.dev.field())) {
-            manifest.dev = try dependencies(arena, &zoir, value);
+        } else for (Kind.all) |kind| {
+            if (std.mem.eql(u8, field, kind.field())) manifest.slot(kind).* = try dependencies(arena, &zoir, value);
         }
     }
     if (manifest.name.len == 0) return error.InvalidManifest;
+    for (manifest.tools) |tool| for (manifest.lists(&Kind.graph)) |others| for (others) |other| {
+        if (std.mem.eql(u8, tool.name, other.name)) return error.NamedTwice;
+    };
     return manifest;
 }
 
@@ -679,6 +722,54 @@ test "put into a manifest whose last field has no trailing comma" {
     try std.testing.expectEqualStrings("tool", manifest.dev[0].source.path);
 }
 
+test "a tool is put in .tools, moved there in place and removed from it, and the other lists stay" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = try put(a, sample, .dev, .{ .name = "lib", .source = .{ .path = "../lib" } });
+    const first = try put(a, text, .tool, .{ .name = "gate", .source = .{ .remote = .{ .url = "git+https://example.org/gate?ref=v0.1.0#11", .hash = "gate-0.1.0-AAAA" } } });
+    try std.testing.expect(std.mem.endsWith(u8, first,
+        \\    .tools = .{
+        \\        .gate = .{
+        \\            .url = "git+https://example.org/gate?ref=v0.1.0#11",
+        \\            .hash = "gate-0.1.0-AAAA",
+        \\        },
+        \\    },
+        \\}
+        \\
+    ));
+    const moved = try parse(a, try put(a, first, .tool, .{ .name = "gate", .source = .{ .remote = .{ .url = "git+https://example.org/gate?ref=v0.2.0#22", .hash = "gate-0.2.0-BBBB" } } }));
+    try std.testing.expectEqual(1, moved.tools.len);
+    try std.testing.expectEqualStrings("gate-0.2.0-BBBB", moved.tools[0].source.remote.hash);
+    try std.testing.expectEqualStrings("lib", moved.dev[0].name);
+    try std.testing.expectEqual(0, moved.normal.len);
+    try std.testing.expectError(error.NotFound, remove(a, first, .dev, "gate"));
+    const removed = try parse(a, try remove(a, first, .tool, "gate"));
+    try std.testing.expectEqual(0, removed.tools.len);
+    try std.testing.expectEqual(1, removed.dev.len);
+}
+
+test "a name in .tools and in .dependencies is refused" {
+    try refusedTwice("dependencies");
+}
+
+test "a name in .tools and in .dev_dependencies is refused" {
+    try refusedTwice("dev_dependencies");
+}
+
+/// A manifest that names `x` in `list` and in `.tools` is refused, whatever pins the two; one
+/// whose tool has another name is read.
+fn refusedTwice(comptime list: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const listed = ".{ .name = .demo, ." ++ list ++ " = .{ .x = .{ .path = \"../x\" } }, .tools = .{ .";
+    try std.testing.expectError(error.NamedTwice, parse(a, listed ++ "x = .{ .path = \"../x\" } } }"));
+    try std.testing.expectError(error.NamedTwice, parse(a, listed ++ "x = .{ .url = \"https://example.org/x.tar.gz\", .hash = \"x-0.1.0-AAAA\" } } }"));
+    const apart = try parse(a, listed ++ "y = .{ .path = \"../x\" } } }");
+    try std.testing.expectEqualStrings("y", apart.tools[0].name);
+}
+
 test "ensureList adds an empty list once" {
     const gpa = std.testing.allocator;
     const added = (try ensureList(gpa, sample, .dev)).?;
@@ -705,10 +796,10 @@ test "a path dependency is relative to the package, as Zig takes it: an absolute
     defer arena.deinit();
     const a = arena.allocator();
     const absolute = if (builtin.target.os.tag == .windows) "C:\\\\work\\\\tool" else "/work/tool";
-    inline for (.{ "dependencies", "dev_dependencies", "overrides" }) |list| {
+    inline for (.{ "dependencies", "dev_dependencies", "tools", "overrides" }) |list| {
         try std.testing.expectError(error.AbsolutePath, parse(a, ".{ .name = .demo, ." ++ list ++ " = .{ .tool = .{ .path = \"" ++ absolute ++ "\" } } }"));
         const relative = try parse(a, ".{ .name = .demo, ." ++ list ++ " = .{ .tool = .{ .path = \"../tool\" } } }");
-        const read = if (comptime std.mem.eql(u8, list, "dependencies")) relative.normal else if (comptime std.mem.eql(u8, list, "dev_dependencies")) relative.dev else relative.overrides;
+        const read = if (comptime std.mem.eql(u8, list, "dependencies")) relative.normal else if (comptime std.mem.eql(u8, list, "dev_dependencies")) relative.dev else if (comptime std.mem.eql(u8, list, "tools")) relative.tools else relative.overrides;
         try std.testing.expectEqualStrings("../tool", read[0].source.path);
     }
 }
@@ -820,6 +911,7 @@ test "any bytes parse or are refused, and a dependency put into what parses pars
     const examples: []const []const u8 = &.{
         ".{ .name = .demo, .version = \"0.0.0\", .dependencies = .{} }",
         ".{ .name = .demo, .dependencies = .{ .a = .{ .url = \"git+https://example.org/a#1\", .hash = \"a-1\", .lazy = true } }, .dev_dependencies = .{ .t = .{ .path = \"../t\" } } }",
+        ".{ .name = .demo, .dependencies = .{ .a = .{ .path = \"../a\" } }, .tools = .{ .t = .{ .url = \"git+https://example.org/t#1\", .hash = \"t-1\" } } }",
         ".{ .name = .demo, .paths = .{\"\"} }",
         ".{ .name = .demo, .dependencies = .{ .p = .{ .url = \"bay+https://example.org/p.zip\", .hash = \"N-V-p\", .sha256 = \"d1a8baa9b2309edf9fd11dff8cf3bbbfc7104f9093894ef2f2221445960a7e20\", .size = 6218920, .publisher = .{ .openpgp = \"keys/k.pgp\" }, .license = \"LICENSE\" } } }",
     };
@@ -840,19 +932,19 @@ test "dependencies written in every form a manifest takes parse back as written"
             var arena: std.heap.ArenaAllocator = .init(case.gpa);
             defer arena.deinit();
             const a = arena.allocator();
-            var normal: std.Io.Writer.Allocating = .init(a);
-            var dev: std.Io.Writer.Allocating = .init(a);
-            var wants: [2]std.ArrayList(Dependency) = .{ .empty, .empty };
+            var written: [Kind.all.len]std.Io.Writer.Allocating = undefined;
+            for (&written) |*text| text.* = .init(a);
+            var wants: [Kind.all.len]std.ArrayList(Dependency) = @splat(.empty);
             const spellings = [_][]const u8{ "", "-core", "_x" };
             for (0..shakedown.gen.intRange(case.source, usize, 0, 10)) |n| {
                 const name = try a.print("d{d}{s}", .{ n, spellings[shakedown.gen.intRange(case.source, usize, 0, spellings.len - 1)] });
-                const kind = shakedown.gen.intRange(case.source, usize, 0, 1);
+                const kind = shakedown.gen.intRange(case.source, usize, 0, Kind.all.len - 1);
                 const lazy = shakedown.gen.boolean(case.source);
                 const source: Source = if (shakedown.gen.boolean(case.source))
                     .{ .remote = .{ .url = try a.print("git+https://example.org/{s}#{d}", .{ name, n }), .hash = try a.print("{s}-0.{d}.0-x", .{ name, n }) } }
                 else
                     .{ .path = try a.print("../{s}", .{name}) };
-                const w = if (kind == 0) &normal.writer else &dev.writer;
+                const w = &written[kind].writer;
                 try w.print(".{f} = .{{ ", .{std.zig.fmtIdPU(name)});
                 switch (source) {
                     .remote => |remote| try w.print(".url = \"{s}\", .hash = \"{s}\"", .{ remote.url, remote.hash }),
@@ -863,10 +955,10 @@ test "dependencies written in every form a manifest takes parse back as written"
                 try w.writeAll(" }, ");
                 try wants[kind].append(a, .{ .name = name, .source = source, .lazy = lazy });
             }
-            const text = try a.dupeSentinel(u8, try a.print(".{{ .name = .demo, .version = \"0.0.0\", .dependencies = .{{ {s}}}, .dev_dependencies = .{{ {s}}} }}", .{ normal.written(), dev.written() }), 0);
+            const text = try a.dupeSentinel(u8, try a.print(".{{ .name = .demo, .version = \"0.0.0\", .dependencies = .{{ {s}}}, .dev_dependencies = .{{ {s}}}, .tools = .{{ {s}}} }}", .{ written[0].written(), written[1].written(), written[2].written() }), 0);
             errdefer std.debug.print("manifest: {s}\n", .{text});
             const parsed = try parse(a, text);
-            for ([_][]const Dependency{ parsed.normal, parsed.dev }, wants) |got, want| {
+            for (parsed.lists(&Kind.all), wants) |got, want| {
                 try std.testing.expectEqual(want.items.len, got.len);
                 for (want.items, got) |w, g| {
                     try std.testing.expectEqualStrings(w.name, g.name);
@@ -893,16 +985,15 @@ fn parseAny(bytes: []const u8) anyerror!void {
     const a = arena.allocator();
     const source = try a.dupeSentinel(u8, bytes, 0);
     _ = parse(a, source) catch |err| switch (err) {
-        error.InvalidManifest, error.AbsolutePath => return,
+        error.InvalidManifest, error.AbsolutePath, error.NamedTwice => return,
         error.OutOfMemory => return err,
     };
     const added: Dependency = .{ .name = "fuzzed", .source = .{ .path = "../fuzzed" } };
-    for ([_]Kind{ .normal, .dev }) |kind| {
+    for (Kind.all) |kind| {
         const edited = try put(a, source, kind, added);
         const back = try parse(a, edited);
-        const list = if (kind == .dev) back.dev else back.normal;
         var found = false;
-        for (list) |dependency| found = found or std.mem.eql(u8, dependency.name, added.name);
+        for (back.list(kind)) |dependency| found = found or std.mem.eql(u8, dependency.name, added.name);
         try std.testing.expect(found);
     }
 }

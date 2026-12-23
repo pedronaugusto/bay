@@ -83,7 +83,7 @@ fn identity(io: Io, a: std.mem.Allocator, directory: []const u8) !Identity {
     const text = (try intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))).readForParse();
     const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
         error.InvalidManifest => try say.fail(io, "{s} is not a manifest bay can read", .{path}),
-        error.AbsolutePath => try say.fail(io, "{s}: " ++ manifest.absolute_path, .{path}),
+        error.AbsolutePath, error.NamedTwice => |refused| try say.fail(io, "{s}: {s}", .{ path, manifest.why(refused) }),
         error.OutOfMemory => |e| return e,
     };
     return .{ .name = parsed.name, .fingerprint = parsed.fingerprint };

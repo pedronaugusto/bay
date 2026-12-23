@@ -89,12 +89,12 @@ fn nested(input: Input, own: manifest.Manifest) ![]const Nested {
         const text = try a.dupeSentinel(u8, (try intake.readFile(input.io, dir, path, a, .fromRaw(1 << 20))).readForParse(), 0);
         // A manifest bay cannot read is a fixture's business, as preflight's lint names it.
         const theirs = manifest.parse(a, text) catch |err| switch (err) {
-            error.InvalidManifest, error.AbsolutePath => continue,
+            error.InvalidManifest, error.AbsolutePath, error.NamedTwice => continue,
             error.OutOfMemory => |e| return e,
         };
         var out = text;
         var moves: std.ArrayList(Shared) = .empty;
-        for ([_]manifest.Kind{ .normal, .dev }) |kind| for (if (kind == .dev) theirs.dev else theirs.normal) |pin| {
+        for (manifest.Kind.graph) |kind| for (theirs.list(kind)) |pin| {
             if (pin.source != .remote) continue;
             const ours = shared(own, pin.name) orelse continue;
             const to = ours.source.remote; // safe: `shared` returns a remote pin
@@ -113,7 +113,7 @@ fn nested(input: Input, own: manifest.Manifest) ![]const Nested {
 
 /// The package's remote pin of `name`, shipped or developed with.
 fn shared(own: manifest.Manifest, name: []const u8) ?manifest.Dependency {
-    for ([_][]const manifest.Dependency{ own.normal, own.dev }) |list| for (list) |dependency| {
+    for (own.lists(&manifest.Kind.graph)) |list| for (list) |dependency| {
         if (dependency.source == .remote and std.mem.eql(u8, dependency.name, name)) return dependency;
     };
     return null;

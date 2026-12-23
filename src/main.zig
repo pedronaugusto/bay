@@ -304,9 +304,9 @@ pub fn main(init: std.process.Init) !void {
     const code = dispatch(io, a, init.environ_map, cli) catch |err| switch (err) {
         error.Reported => 1,
         // A manifest read where no caller names it: the package's own, most often.
-        error.AbsolutePath => absolute: {
-            try say.note(io, "build.zig.zon: " ++ manifest.absolute_path, .{});
-            break :absolute 1;
+        error.AbsolutePath, error.NamedTwice => |refused| unread: {
+            try say.note(io, "build.zig.zon: {s}", .{manifest.why(refused)});
+            break :unread 1;
         },
         else => return err,
     };
@@ -1085,8 +1085,8 @@ fn addable(env: Env, where: []const u8) ![]const u8 {
 fn pinInto(env: Env, pinned: manifest.Manifest, text: [:0]const u8, dependency: manifest.Dependency, fresh: manifest.Kind, lazy: bool) ![:0]const u8 {
     var edited = text;
     var found = false;
-    for ([_]manifest.Kind{ .normal, .dev }) |kind| {
-        for (if (kind == .normal) pinned.normal else pinned.dev) |existing| {
+    for (manifest.Kind.graph) |kind| {
+        for (pinned.list(kind)) |existing| {
             if (!std.mem.eql(u8, existing.name, dependency.name)) continue;
             found = true;
             var entry = dependency;
@@ -1172,11 +1172,11 @@ fn update(env: Env, names: []const []const u8) !?[:0]const u8 {
             if (i == 0 or prebuilt.handles(names[i - 1])) try say.fail(env.io, "{s}: a URL follows the name of the prebuilt it moves", .{name});
             continue;
         }
-        if (!among(parsed.normal, name) and !among(parsed.dev, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
+        if (!pins(parsed, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
     }
     var text = try env.readManifest();
-    for ([_]manifest.Kind{ .normal, .dev }) |kind| {
-        const dependencies = if (kind == .normal) parsed.normal else parsed.dev;
+    for (manifest.Kind.graph) |kind| {
+        const dependencies = parsed.list(kind);
         for (dependencies) |dependency| {
             if (names.len != 0 and !contains(names, dependency.name)) continue;
             const remote = switch (dependency.source) {
@@ -1227,13 +1227,13 @@ fn movedTo(names: []const []const u8, name: []const u8) ?[]const u8 {
 fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
     for (names) |name| {
-        if (!among(parsed.normal, name) and !among(parsed.dev, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
+        if (!pins(parsed, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
     }
     var text = try env.readManifest();
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
     const scratch = try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" });
-    for ([_]manifest.Kind{ .normal, .dev }) |kind| {
-        for (if (kind == .normal) parsed.normal else parsed.dev) |dependency| {
+    for (manifest.Kind.graph) |kind| {
+        for (parsed.list(kind)) |dependency| {
             if (names.len != 0 and !contains(names, dependency.name)) continue;
             const remote = switch (dependency.source) {
                 .remote => |remote| remote,
@@ -1260,6 +1260,12 @@ fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
         }
     }
     return text;
+}
+
+/// Whether the package pins `name`, shipped or developed with.
+fn pins(parsed: manifest.Manifest, name: []const u8) bool {
+    for (parsed.lists(&manifest.Kind.graph)) |dependencies| if (among(dependencies, name)) return true;
+    return false;
 }
 
 fn among(dependencies: []const manifest.Dependency, name: []const u8) bool {
@@ -1292,8 +1298,8 @@ fn contains(names: []const []const u8, name: []const u8) bool {
 
 fn list(env: Env) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    for ([_]manifest.Kind{ .normal, .dev }) |kind| {
-        const dependencies = if (kind == .normal) parsed.normal else parsed.dev;
+    for (manifest.Kind.graph) |kind| {
+        const dependencies = parsed.list(kind);
         try say.out(env.io, ".{s}{s}\n", .{ kind.field(), if (dependencies.len == 0) ": none" else "" });
         for (dependencies) |dependency| switch (dependency.source) {
             .remote => |remote| try say.out(env.io, "  {s}{s}  {s}\n    {s}\n", .{ dependency.name, if (dependency.lazy) " (lazy)" else "", remote.url, remote.hash }),

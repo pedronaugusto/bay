@@ -29,8 +29,8 @@ pub fn tree(r: resolve.Resolution, options: TreeOptions) !void {
     const a = r.input.a;
     var shown: std.array_hash_map.String(void) = .empty;
     var path: std.ArrayList([]const u8) = .empty;
-    for ([_]manifest.Kind{ .normal, .dev }) |kind| {
-        const dependencies = if (kind == .dev) r.input.parsed.dev else r.input.parsed.normal;
+    for (manifest.Kind.graph) |kind| {
+        const dependencies = r.input.parsed.list(kind);
         if (dependencies.len == 0) continue;
         if (options.why == null) try say.out(r.input.io, "{s}{s}\n", .{ r.input.parsed.name, if (kind == .dev) " (development)" else "" });
         for (try store.pins(a, r.input.package, dependencies)) |pin| try branch(r, pin, 1, &shown, &path, options.why);
