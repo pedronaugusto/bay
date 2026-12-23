@@ -3,7 +3,7 @@
 //! the manifest takes the version, and both are committed as `Release vX.Y.Z`,
 //! the version commit. A release goes only to the remote's default branch.
 //!
-//! A package on GitHub whose ci.yml runs preflight's tiers is proved by the runs of
+//! A package on GitHub whose `ci/plan.json` plans a release tier is proved by the runs of
 //! the head its release is cut from, its base: the default branch's head on the
 //! remote, on which every job of its release tier must have run green, in any run
 //! (`proof.proving`): its ci run and nightly run where they hold them between them,
@@ -51,6 +51,8 @@ const advertised = @import("remote.zig");
 const github = @import("github.zig");
 const download = @import("download.zig");
 const proof = @import("proof.zig");
+const plan_file = @import("plan.zig");
+const runners = @import("runners.zig");
 const archives = @import("archive.zig");
 
 pub const Context = struct {
@@ -598,6 +600,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
             try say.fail(c.io, "{s} at {s} does not build here (bay fetch, bay check): nothing was landed or tagged, and {s} is back at {s}", .{ plan.tag, commit[0..12], up.branch, plan.start[0..12] });
         }
         // With no runs on GitHub to prove it, gated here and on the machines before it lands.
+        if (hosted == null and github.slug(up.url) != null) try say.note(c.io, "{s} is gated here: no {s} with a {s} tier says which runs on GitHub would prove it (bay generate writes one, where preflight's workflow runs its tiers)", .{ plan.tag, plan_file.path, proof.release_tier });
         if (hosted == null) if (try gateEverywhere(c, gate_machines)) |red| {
             _ = try must(c, &.{ "reset", "--quiet", "--keep", plan.start });
             try say.fail(c.io, "the gate is red {s}: nothing was tagged or pushed, and {s} is back at {s}", .{ red, up.branch, plan.start[0..12] });
@@ -762,23 +765,26 @@ fn listedQuietly(c: Context, args: []const []const u8) !?[]const u8 {
 }
 
 /// The pages of `base`'s runs that prove a release of the package cut from it: runs that ran
-/// every job of its release tier green between them, as ci.yml is at `base`
+/// every job of its release tier green between them, as its plan is at `base`
 /// (`proof.proving`); else the release is refused before anything is made, each job no green
 /// run holds named, with the tiers that would run it and how to dispatch them.
 fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const u8) ![]const []const u8 {
     const at = base orelse try say.fail(c.io, "nothing of {s} is on {s} yet: a release is cut from a head landed there, on which every job of its release tier ran green; land it first", .{ h.repository, up.onto });
     const token = try githubToken(c);
     if (token.len == 0) try say.fail(c.io, "{s} is released on the green runs of the head it is cut from, read on GitHub: log in with gh auth login, or set GITHUB_TOKEN", .{h.repository});
-    const ci = try must(c, &.{ "show", try c.a.print("{s}:.github/workflows/{s}", .{ at, proof.workflow }) });
+    const planned = switch (try planAt(c, at) orelse try say.fail(c.io, "{s} at {s} holds no {s}, which names the jobs that prove a release and the runs that ran them: write it (bay generate), land it, and release once its runs there are green; nothing was made", .{ up.onto, at[0..12], plan_file.path })) {
+        .plan => |plan| plan,
+        .invalid => |why| try say.fail(c.io, "{s} at {s} is not as bay reads it: {s}; generate it again (bay generate), or release with a newer bay where its preflight is newer", .{ plan_file.path, at[0..12], why }),
+    };
+    const required = proof.requiredOf(planned) orelse try say.fail(c.io, "{s} at {s} names no job of its {s} tier, so no run would prove {s}; nothing was made", .{ plan_file.path, at[0..12], proof.release_tier, tag });
     var client: download.Client = try .init(c.a, c.io, c.environ);
     defer client.deinit();
     const api_base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (api_base.len == 0) github.default_api else api_base, .token = token };
     var problem: github.Problem = .{};
-    const found = proof.proving(api, h.repository, at, ci, &problem) catch |err| switch (err) {
+    const found = proof.proving(api, h.repository, at, planned, required, &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try say.fail(c.io, "the runs of {s} at {s} could not be read: {s}", .{ h.repository, at[0..12], problem.what }),
-        error.Unreadable => try say.fail(c.io, "the matrices of .github/workflows/{s} at {s} are not as bay reads them: {s}; generate it again (bay generate), or release with a newer bay where its preflight is newer", .{ proof.workflow, at[0..12], problem.what }),
     };
     if (found.missing.len != 0) {
         var said: std.ArrayList([]const u8) = .empty;
@@ -788,7 +794,7 @@ fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const
         for (found.holding) |n| {
             const tier = found.tiers[n];
             try names.append(c.a, tier.name);
-            try commands.append(c.a, try c.a.print("-f tier={s}", .{tier.name}));
+            if (tier.dispatch) try commands.append(c.a, try c.a.print("-f tier={s}", .{tier.name}));
             switch (tier.seen) {
                 .going => |page| {
                     going = true;
@@ -799,7 +805,7 @@ fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const
             }
         }
         const one = found.missing.len == 1;
-        const dispatch = if (going) "" else try c.a.print(" (gh workflow run {s} --ref {s} {s})", .{ proof.workflow, up.merge["refs/heads/".len..], try std.mem.join(c.a, ", or ", commands.items) });
+        const dispatch = if (going or commands.items.len == 0) "" else try c.a.print(" (gh workflow run {s} --ref {s} {s})", .{ planned.workflow, up.merge["refs/heads/".len..], try std.mem.join(c.a, ", or ", commands.items) });
         try say.fail(c.io, "{s} would be cut from {s} at {s}, and {s} of its release tier ran green in no run there: {s}{s}{s}. A release is proved by every job of its release tier green on the head it is cut from, in any run, so run {s} green there{s} and release again; nothing was made", .{
             tag,                                                                   up.onto,                                    at[0..12],
             if (one) "a job" else try c.a.print("{d} jobs", .{found.missing.len}), try std.mem.join(c.a, ", ", found.missing), if (said.items.len == 0) "" else "; ",
@@ -818,9 +824,9 @@ fn baseRuns(c: Context, h: Hosted, up: Upstream, base: ?[]const u8, tag: []const
 /// The ci runs that warm the caches of each member a train moved on its default branch: its
 /// version commit released there, or its closing re-pin pushed. preflight's ci tier saves its
 /// caches only on the default branch, where no push runs it, so without these the next landing
-/// of each compiles cold. Dispatched within the release budget once the train's own runs are
-/// done (`proof.warm`), and never waited on: a member it cannot warm is said, never a failure.
-fn warmMoved(c: Context, cars: []const each.Car, done: []const Done) !void {
+/// of each compiles cold. Dispatched as the account's runners `held` allow (`proof.warm`), and
+/// never waited on: a member it cannot warm is said, never a failure.
+fn warmMoved(c: Context, cars: []const each.Car, done: []const Done, held: ?runners.Runners) !void {
     var heads: std.ArrayList(proof.Head) = .empty;
     for (cars, done) |car, outcome| {
         if (outcome != .released and outcome != .pushed) continue;
@@ -844,7 +850,7 @@ fn warmMoved(c: Context, cars: []const each.Car, done: []const Done) !void {
     defer client.deinit();
     const base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token };
-    proof.warm(c.io, c.a, api, heads.items, proof.releases, poll) catch |err| switch (err) {
+    proof.warm(c.io, c.a, api, heads.items, held, poll) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => try say.note(c.io, "the members' ci runs stopped being dispatched: {t}", .{err}),
     };
@@ -852,30 +858,23 @@ fn warmMoved(c: Context, cars: []const each.Car, done: []const Done) !void {
 
 /// The ci run that warms a member's caches on its remote's default branch, where the train
 /// moved it: null where the remote is not on github.com, the branch it moved is an older line's,
-/// or its ci.yml offers no ci tier for a dispatch.
+/// or its plan has no ci tier a dispatch runs.
 fn warmHead(c: Context, car: each.Car) !?proof.Head {
     const member: Context = .{ .io = c.io, .a = c.a, .environ = c.environ, .package = car.directory };
     const up = try upstream(member);
     if (!std.mem.eql(u8, up.merge, try defaultBranch(member, up.remote))) return null;
     const repository = github.slug(up.url) orelse return null;
-    const top = try must(member, &.{ "rev-parse", "--show-toplevel" });
-    var dir = try Io.Dir.cwd().openDir(c.io, top, .{});
-    defer dir.close(c.io);
-    const text = if (intake.readFile(c.io, dir, ".github/workflows/" ++ proof.workflow, c.a, .fromRaw(4 << 20))) |taken| taken.readForParse() else |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    };
-    if (std.mem.find(u8, text, "workflow_dispatch:") == null or !proof.offers(text, "ci")) return null;
-    var problem: github.Problem = .{};
-    const demand = proof.demandOf(c.a, text, "ci", &problem) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Unreadable => {
-            try say.note(c.io, "{s}: its caches are left cold: the matrices of .github/workflows/{s} are not as bay reads them: {s}", .{ car.name, proof.workflow, problem.what });
+    const planned = switch (try planHere(member) orelse return null) {
+        .plan => |plan| plan,
+        .invalid => |why| {
+            try say.note(c.io, "{s}: its caches are left cold: {s} is not as bay reads it: {s}", .{ car.name, plan_file.path, why });
             return null;
         },
     };
+    const tier = planned.named(proof.landing_tier) orelse return null;
+    if (!tier.dispatch) return null;
     const branch = up.merge["refs/heads/".len..];
-    return .{ .name = try c.a.print("{s} on {s}", .{ car.name, branch }), .repository = repository, .ref = branch, .sha = try must(member, &.{ "rev-parse", "HEAD" }), .tier = "ci", .demand = demand };
+    return .{ .name = try c.a.print("{s} on {s}", .{ car.name, branch }), .repository = repository, .workflow = planned.workflow, .ref = branch, .sha = try must(member, &.{ "rev-parse", "HEAD" }), .tier = tier.name, .demand = proof.demandOf(tier) };
 }
 
 /// A landed head tagged: its pins first checked as a release's must be, now that the batch's
@@ -927,25 +926,27 @@ fn githubToken(c: Context) ![]const u8 {
 /// Where GitHub's runs prove a release: its repository there.
 const Hosted = struct { repository: []const u8 };
 
-/// The package's repository on GitHub where its ci.yml (which the preflight it pins generated)
-/// dispatches preflight's release tier, whose jobs, green in any run, prove its releases: null
-/// where the remote is not on github.com or the workflow has no release tier.
+/// The package's repository on GitHub where its plan has a release tier, whose jobs, green in any
+/// run, prove its releases: null where the remote is not on github.com, or the package has no
+/// plan or one with no such tier.
 fn hostedOf(c: Context, up: Upstream) !?Hosted {
     const repository = github.slug(up.url) orelse return null;
-    const top = try must(c, &.{ "rev-parse", "--show-toplevel" });
-    var dir = try Io.Dir.cwd().openDir(c.io, top, .{});
-    defer dir.close(c.io);
-    const text = if (intake.readFile(c.io, dir, ".github/workflows/" ++ proof.workflow, c.a, .fromRaw(4 << 20))) |taken| taken.readForParse() else |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
+    const planned = switch (try planHere(c) orelse return null) {
+        .plan => |plan| plan,
+        .invalid => |why| try say.fail(c.io, "{s} is not as bay reads it: {s}; generate it again (bay generate), or release with a newer bay where its preflight is newer", .{ plan_file.path, why }),
     };
-    if (std.mem.find(u8, text, "workflow_dispatch:") == null) return null;
-    var problem: github.Problem = .{};
-    const tier = proof.tierOf(text, &problem) catch |err| switch (err) {
-        error.Unreadable => try say.fail(c.io, "whether .github/workflows/{s} dispatches the release tier cannot be read: {s}; generate it again (bay generate), or release with a newer bay where its preflight is newer", .{ proof.workflow, problem.what }),
-    };
-    if (tier == null) return null;
-    return .{ .repository = repository };
+    return if (planned.named(proof.release_tier) == null) null else .{ .repository = repository };
+}
+
+/// The package's plan as its tree holds it; null where it has none.
+fn planHere(c: Context) !?plan_file.Parsed {
+    return try plan_file.parse(c.a, try read(c, plan_file.path) orelse return null);
+}
+
+/// The package's plan as it is at the commit `sha`; null where that holds none.
+fn planAt(c: Context, sha: []const u8) !?plan_file.Parsed {
+    const shown = try git(c, &.{ "show", try c.a.print("{s}:./{s}", .{ sha, plan_file.path }) });
+    return if (shown.ok) try plan_file.parse(c.a, shown.out) else null;
 }
 
 /// How long the runs bay dispatches wait between two looks at GitHub: BAY_POLL_SECONDS, else 30.
@@ -957,7 +958,7 @@ fn pollInterval(c: Context) Io.Duration {
 
 /// The annotated tag object of a release, written into the repository and not yet named by any
 /// ref: the version as its message and, where GitHub's runs proved it, a `Proved-by:` line for
-/// each run, in ci.yml's order of their tiers. The tagger is the committer git names.
+/// each run, in the plan's order of their tiers. The tagger is the committer git names.
 fn annotate(c: Context, tag: Tag, commit: []const u8) ![]const u8 {
     const tagger = try must(c, &.{ "var", "GIT_COMMITTER_IDENT" });
     var message: std.ArrayList(u8) = .empty;
@@ -1000,11 +1001,13 @@ test "a tag's Proved-by lines name its runs in order, and a tag without one name
 
 /// `bay audit releases`: whether each release tag of the package's repository on GitHub is one
 /// `bay release` made. A release made so is an annotated tag whose `Proved-by:` lines name runs
-/// on GitHub of one commit, each green and each with the proof preflight uploads for its tier,
-/// that between them ran every job of the release tier as ci.yml is at that commit, the commit
-/// the tagged one or in its history; and a GitHub Release whose notes name the same runs. The tags before the first release proved so came
-/// before the rule: they are named once, as history. Each later tag that falls short is named
-/// with what it lacks. True when none does.
+/// on GitHub of one commit, each green and each with the artifact the plan at that commit says a
+/// tier's green run leaves, that between them ran every job of its release tier, the commit the
+/// tagged one or in its history; and a GitHub Release whose notes name the same runs. The tags
+/// before the first release proved so came before the rule: they are named once, as history. A
+/// later one whose runs' commit holds no plan is named once too, as one whose jobs are not read,
+/// and falls short by the rest alone. Each that does is named with what it lacks. True when none
+/// does.
 pub fn audit(c: Context) !bool {
     const remote = try auditedRemote(c);
     const url = try must(c, &.{ "remote", "get-url", remote });
@@ -1029,14 +1032,20 @@ pub fn audit(c: Context) !bool {
     const base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = try githubToken(c) };
     var short: usize = 0;
+    var unread: std.ArrayList([]const u8) = .empty;
     for (releases[start..]) |one| {
-        const lacks = try lacking(c, api, repository, one);
-        if (lacks.len == 0) continue;
+        const found = try lacking(c, api, repository, one);
+        if (!found.planned) try unread.append(c.a, one.name);
+        if (found.lacks.len == 0) continue;
         short += 1;
-        try say.out(c.io, "{s}: {s}\n", .{ one.name, try std.mem.join(c.a, "; ", lacks) });
+        try say.out(c.io, "{s}: {s}\n", .{ one.name, try std.mem.join(c.a, "; ", found.lacks) });
     }
     const under = releases.len - start;
-    if (short == 0)
+    if (unread.items.len != 0)
+        try say.out(c.io, "{s}: cut from a head that holds no {s}, so the jobs its runs ran are not read\n", .{ try listed(c.a, unread.items), plan_file.path });
+    if (short == 0 and unread.items.len != 0)
+        try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag that names green runs on GitHub of the head it was cut from, with the GitHub Release bay made; every job of the release tier is read green for {d}\n", .{ repository, under, if (under == 1) "" else "s", under - unread.items.len })
+    else if (short == 0)
         try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag cut from a head on which every job of its release tier ran green on GitHub, with the GitHub Release bay made\n", .{ repository, under, if (under == 1) "" else "s" })
     else
         try say.out(c.io, "{s}: {d} of {d} releases since are not as bay release makes them\n", .{ repository, short, under });
@@ -1119,8 +1128,13 @@ fn tagMessage(c: Context, remote: []const u8, tag: ReleaseTag) ![]const u8 {
     return must(c, &.{ "cat-file", "tag", tag.object });
 }
 
-/// What a release tag under the rule lacks, each said; empty where it has all.
-fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag) ![]const []const u8 {
+/// What an audit finds of a release tag under the rule: each thing it lacks, said, and whether the
+/// commit its runs ran on holds a plan, by which their jobs are read (true of a tag with no run to
+/// read, which lacks that).
+const Audited = struct { lacks: []const []const u8, planned: bool };
+
+/// What a release tag under the rule lacks (`Audited`); nothing where it has all.
+fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag) !Audited {
     var lacks: std.ArrayList([]const u8) = .empty;
     var problem: github.Problem = .{};
     if (!tag.annotated) {
@@ -1128,7 +1142,9 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
     } else if (tag.runs.len == 0) try lacks.append(c.a, "no Proved-by line, where a release names the runs of the head it is cut from that ran every job of its release tier");
     const runs_at = try c.a.print("https://github.com/{s}/actions/runs/", .{repository});
     var ran_on: ?[]const u8 = null;
-    var tiers: std.ArrayList([]const u8) = .empty;
+    // The plan at the commit the first run ran on, which every other is held to.
+    var at_runs: ?plan_file.Parsed = null;
+    var tiers: std.ArrayList(proof.Tier) = .empty;
     for (tag.runs) |page| {
         const id = if (std.mem.startsWith(u8, page, runs_at)) std.fmt.parseInt(u64, page[runs_at.len..], 10) catch null else null;
         const run_id = id orelse {
@@ -1153,7 +1169,15 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
                 counts = false;
                 try lacks.append(c.a, try c.a.print("its run {s} ran on {s}, not on {s} as the runs before it", .{ page, abbreviated(ran.head_sha), abbreviated(sha) }));
             }
-        } else ran_on = ran.head_sha;
+        } else {
+            ran_on = ran.head_sha;
+            at_runs = try planAt(c, ran.head_sha);
+        }
+        // With no plan bay can read, no artifact's name says what the run passed.
+        const planned = switch (at_runs orelse continue) {
+            .plan => |plan| plan,
+            .invalid => continue,
+        };
         const uploaded = github.runArtifacts(api, repository, run_id, &problem) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.GitHub => {
@@ -1161,31 +1185,33 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
                 continue;
             },
         };
-        // The tier whose gate the run passed: the one preflight's proof job named its artifact for,
-        // where the run is of the repository's own code.
-        const suffix = try c.a.print("-{s}", .{ran.head_sha});
+        // The tier whose gate the run passed: the one whose artifact it holds, where the run is of
+        // the repository's own code.
         var foreign = false;
         const tier = for (uploaded) |artifact| {
-            const rest = std.mem.cutPrefix(u8, artifact.name, "preflight-") orelse continue;
-            if (!std.mem.endsWith(u8, rest, suffix) or rest.len == suffix.len) continue;
-            if (artifact.ownRun(null)) break rest[0 .. rest.len - suffix.len];
+            const passed = try planned.provenBy(c.a, artifact.name, ran.head_sha) orelse continue;
+            if (artifact.ownRun(null)) break passed;
             foreign = true;
         } else {
+            const wanted = try planned.artifact(c.a, "<tier>", abbreviated(ran.head_sha));
             try lacks.append(c.a, if (foreign)
-                try c.a.print("its run {s} is not of {s}'s own code, so its preflight-<tier>-{s} proves nothing", .{ page, repository, abbreviated(ran.head_sha) })
+                try c.a.print("its run {s} is not of {s}'s own code, so its {s} proves nothing", .{ page, repository, wanted })
             else
-                try c.a.print("its run {s} holds no preflight-<tier>-{s}: no tier's gate passed in it", .{ page, abbreviated(ran.head_sha) }));
+                try c.a.print("its run {s} holds no {s}: no tier's gate passed in it", .{ page, wanted }));
             continue;
         };
-        if (counts) try tiers.append(c.a, tier);
+        if (counts) try tiers.append(c.a, .{ .name = tier.name, .jobs = tier.jobs, .seen = .{ .green = page } });
     }
     if (ran_on) |sha| {
         if (!std.mem.eql(u8, sha, tag.commit) and !(try git(c, &.{ "merge-base", "--is-ancestor", sha, tag.commit })).ok)
             try lacks.append(c.a, try c.a.print("its runs ran on {s}, which is not in the history of the tagged {s}", .{ abbreviated(sha), abbreviated(tag.commit) }));
-        var unread: github.Problem = .{};
-        if (try heldJobs(c, sha, tiers.items, &unread)) |unheld| {
-            if (unheld.len != 0) try lacks.append(c.a, try c.a.print("its runs ran not every job of the release tier at {s}: {s} in none of them", .{ abbreviated(sha), try std.mem.join(c.a, ", ", unheld) }));
-        } else try lacks.append(c.a, try c.a.print("{s} holds no .github/workflows/{s} whose release tier its runs could be read against{s}{s}", .{ abbreviated(sha), proof.workflow, if (unread.what.len == 0) "" else ": ", unread.what }));
+        if (at_runs) |parsed| switch (parsed) {
+            .plan => |plan| if (proof.requiredOf(plan)) |required| {
+                const unheld = (try proof.cover(c.a, required, tiers.items)).missing;
+                if (unheld.len != 0) try lacks.append(c.a, try c.a.print("its runs ran not every job of the release tier at {s}: {s} in none of them", .{ abbreviated(sha), try std.mem.join(c.a, ", ", unheld) }));
+            } else try lacks.append(c.a, try c.a.print("{s} at {s} names no job of its {s} tier for its runs to be read against", .{ plan_file.path, abbreviated(sha), proof.release_tier })),
+            .invalid => |why| try lacks.append(c.a, try c.a.print("{s} at {s} is not as bay reads it: {s}", .{ plan_file.path, abbreviated(sha), why })),
+        };
     }
     if (github.releaseNotes(api, repository, tag.name, &problem)) |found| {
         if (found == null) {
@@ -1198,24 +1224,7 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try lacks.append(c.a, try c.a.print("its GitHub Release could not be read: {s}", .{problem.what})),
     }
-    return lacks.items;
-}
-
-/// The jobs of the release tier, as ci.yml is at `sha`, that none of `tiers` runs, by name; null
-/// where `sha` holds no ci.yml, or one bay cannot read, said in `problem`.
-fn heldJobs(c: Context, sha: []const u8, tiers: []const []const u8, problem: *github.Problem) !?[]const []const u8 {
-    const shown = try git(c, &.{ "show", try c.a.print("{s}:.github/workflows/{s}", .{ sha, proof.workflow }) });
-    if (!shown.ok) return null;
-    const required = proof.requiredOf(c.a, shown.out, problem) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Unreadable => return null,
-    };
-    const ran = try c.a.alloc(proof.Tier, tiers.len);
-    for (ran, tiers) |*one, name| one.* = .{ .name = name, .jobs = proof.jobsOf(c.a, shown.out, name, problem) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Unreadable => return null,
-    }, .seen = .{ .green = "" } };
-    return (try proof.cover(c.a, required, ran)).missing;
+    return .{ .lacks = lacks.items, .planned = ran_on == null or at_runs != null };
 }
 
 /// A commit's first twelve characters, as bay names one.
@@ -2083,6 +2092,8 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
 pub fn train(c: Context, options: Options) !u8 {
     const directories = try workspace.all(c.io, c.a, c.package) orelse try say.fail(c.io, "no {s} here or in any directory above", .{workspace.file_name});
     const cars = try each.train(c.io, c.a, directories);
+    // Read before anything moves: a file bay cannot read is refused in the plan and the run.
+    const account = try runners.load(c.io, c.a, c.environ);
     if (options.dry_run) return trainPlan(c, cars, options.jobs);
     // One train in a workspace at a time: a second would land the same members at once.
     var held = try lock.hold(c.io, c.a, c.environ, .train, (try workspace.fileOf(c.io, c.a, c.package)).?); // safe: `all` found it above
@@ -2136,7 +2147,7 @@ pub fn train(c: Context, options: Options) !u8 {
             if (again == .failed or outcome.* != .released) outcome.* = again;
         }
     }
-    try warmMoved(c, cars, done);
+    try warmMoved(c, cars, done, account);
     var failed = false;
     for (cars, done, landed) |car, outcome, one| {
         switch (outcome) {

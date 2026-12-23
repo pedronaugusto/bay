@@ -21,6 +21,14 @@
 - A train reads no `"policy"` in its members' `ci/preflight.json`: members that name none, or different ones, are released
   together, each proved by its own gate and runs.
 - `HEAVY_CORES` is not read: `BAY_JOBS`, or `--jobs`, says how many jobs a train's builds share.
+- `bay release`, a train and `bay audit releases` read a package's tiers from its `ci/plan.json`, which preflight 0.25's
+  `generate` writes, and nothing of its `ci.yml`. A package on GitHub is proved by its runs there where that plan has a
+  release tier, the default branch's head holding one too; one with no plan is gated here, which `bay release` says.
+  Generate the plan and land it before the next release. The audit names once the tags cut from a head with no plan, as
+  ones whose jobs it does not read, and holds them to the rest.
+- The counts of one GitHub plan (20 jobs at once, 5 on macOS, 6 and 2 of them kept for landings) are not built in: name
+  the account's runners in `runners.zon`. With no such file a train dispatches each member's ci run once the jobs of
+  those before it have started.
 
 ### Added
 
@@ -40,6 +48,11 @@
 - `bay release` holds a tool's pin to a version tag, at the commit and the hash it has there, never to a bare commit. A
   release and a train build every tool from its pin and move none; `bay pin <tool> <version>` moves one, named in the
   CHANGELOG as `- Developed with <tool> <version>.`
+- `runners.zon`, beside `machines.zon` in bay's configuration directory: the runners the GitHub account has at once and
+  what a batch keeps free, `.{ .jobs = 20, .macos = 5, .keep = .{ .jobs = 6, .macos = 2 } }`. One bay cannot read is
+  refused before a train moves anything.
+- Any CI that writes a `ci/plan.json` can prove a release: the format is versioned, and preflight's docs/plan.md
+  describes it. A plan of another `schema_version` is refused, naming it and the one bay reads.
 - `BAY_JOBS` is what `--jobs` is for `bay --workspace <command>` and a train where it is not given, in place of one per
   CPU. A value that is no count is refused, naming the variable. Another count builds nothing of a train again.
 
@@ -48,6 +61,8 @@
 - A prebuilt's archive and a NuGet root are on the disk before they are kept by their digest: each was renamed unsynced,
   and a machine that lost power could keep an empty file under it. Two bays that fetch one root at once each write a file
   of their own.
+- A run that warms a member's caches and never lists a job, as one GitHub refused to start, is let go after 40 looks, and
+  said: the train waited on it for good where its plan left no room for the next.
 - An artifact proves a release only where the run that made it is of the repository's own code: `bay release` counts no
   other for a tier and refuses a `release-<file>` of another, and `bay audit releases` names a tag whose run is not.
 - `bay outdated` names a package whose repository or newest release could not be read among those it did not check, and `bay audit` names it and fails, as what it retracts is not known; `bay add` and `bay install` of a repository's URL whose tags could not be listed are refused. Each took a repository that could not be read for one with no release: nothing was retracted, everything was at its newest, and the default branch was fetched.

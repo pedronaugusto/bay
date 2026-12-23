@@ -535,8 +535,8 @@ fn trainRoutes(a: std.mem.Allocator, repository: []const u8, first: u64, ran: [3
     const main = try std.fs.path.join(a, &.{ std.fs.path.dirname(std.fs.path.dirname(std.fs.path.dirname(base).?).?).?, "refs", "heads", "main" });
     const Reply = FakeGitHub.Reply;
     const warming = try a.dupe(FakeGitHub.Route, &.{
-        // The account's other runs, read before a run with macOS jobs goes: no repository of its
-        // own holds any.
+        // The account's other runs, read before a run with macOS jobs goes where the account's
+        // runners are named: no repository of its own holds any.
         .{ .target = "/user/repos", .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = "[]" }}) },
         .{ .target = "/users/o/repos", .replies = try a.dupe(Reply, &.{.{ .status = .ok, .body = "[]" }}) },
         .{ .target = try a.print("{s}/actions/workflows/ci.yml/dispatches", .{at}), .replies = try a.dupe(Reply, &.{.{ .status = .no_content, .body = "" }}) },
@@ -573,6 +573,17 @@ test "a train releases each member on the green runs of the head it is cut from;
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
     const home = try w.path("ssh-home");
     const core_base = try w.head("core");
+    // The account's runners in a file bay cannot read: refused, dry or not, before anything moves.
+    const config = fixture.config_dir;
+    try w.f.tmp.dir.createDirPath(w.f.io, config);
+    try w.f.write(config, "runners.zon", ".{ .jobs = 20, .macos = 5, .keep = .{ .jobs = 20 } }\n");
+    for ([_][]const []const u8{ &.{ "--workspace", "release", "--dry-run" }, &.{ "--workspace", "release" } }) |train| {
+        const unread = try w.f.bay(".", train);
+        try std.testing.expect(refused(unread));
+        try expectContains(unread.stderr, "runners.zon: it keeps 20 of 20 runners, which leaves a batch none");
+    }
+    try std.testing.expectEqualStrings(core_base, try w.head("core"));
+    try w.f.write(config, "runners.zon", ".{ .jobs = 20, .macos = 5, .keep = .{ .jobs = 6, .macos = 2 } }\n");
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     const run = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
@@ -595,7 +606,14 @@ test "a train releases each member on the green runs of the head it is cut from;
     for (fake.seen.items) |seen| if (std.mem.endsWith(u8, seen.target, "/dispatches")) try std.testing.expectEqualStrings("{\"ref\":\"main\",\"inputs\":{\"tier\":\"ci\"}}", seen.body);
     try std.testing.expect(try warmed(&fake, a, "b"));
     try std.testing.expect(!try warmed(&fake, a, "core"));
-    try expectContains(run.stderr, "b on main: its ci run (ci tier");
+    // As its plan holds, three jobs at once, one of them on macOS, and one more: the account's other
+    // runs were read for that one, whose runners are named.
+    try expectContains(run.stderr, "b on main: its ci run (ci tier, 4 jobs, 1 on macOS) dispatched at ");
+    var read_account = false;
+    for (fake.seen.items) |seen| if (std.mem.startsWith(u8, seen.target, "/user/repos?")) {
+        read_account = true;
+    };
+    try std.testing.expect(read_account);
 }
 
 test "a train's member moves its pin of a batch member from the head that member was cut from onto its version commit, and is released on its own base's runs; a pin of another commit of it is refused, the member put back" {
@@ -609,9 +627,9 @@ test "a train's member moves its pin of a batch member from the head that member
     const bare_core = try onGitHub(&w, "core");
     try w.package("b", "0.1.0", "");
     const bare_b = try onGitHub(&w, "b");
-    // b's workflow offers no ci tier to dispatch: no ci run warms its caches.
-    try w.f.write("b", ".github/workflows/ci.yml", try std.mem.replaceOwned(u8, a, release_world.hosted_workflow, "options: [ci, release, nightly, fuzz]", "options: [release, nightly, fuzz]"));
-    try w.git("b", &.{ "commit", "--quiet", "-am", "No ci tier" });
+    // b's workflow runs its ci tier on no dispatch: no ci run warms its caches.
+    try w.f.write("b", "ci/plan.json", try std.mem.replaceOwned(u8, a, release_world.hosted_plan, "\"name\": \"ci\", \"dispatch\": true", "\"name\": \"ci\", \"dispatch\": false"));
+    try w.git("b", &.{ "commit", "--quiet", "-am", "No ci run by hand" });
     try w.change("core", "### Fixed\n\n- A fix.\n");
     try w.git("core", &.{ "push", "--quiet", "origin", "main" });
     const core_url = try std.mem.replaceOwned(u8, a, bare_core, "\\", "/");
@@ -642,6 +660,9 @@ test "a train's member moves its pin of a batch member from the head that member
     const core_released = try w.head("core");
     try std.testing.expectEqualStrings(core_base, try w.out("core", &.{ "rev-parse", "HEAD~1" }));
     try std.testing.expectEqualStrings(core_released, try w.remoteAt("core", "refs/tags/v0.1.1"));
+    // Warmed with no runners named: there is no count for its macOS job to fit in, and none is read.
+    try std.testing.expect(try warmed(&fake, a, "core"));
+    for (fake.seen.items) |seen| try std.testing.expect(!std.mem.startsWith(u8, seen.target, "/user"));
     try expectContains(first.stderr, try a.print("it moves core's pin from {s} onto {s}, which is not that commit cut: it adds lib.zig", .{ core_older[0..12], core_released[0..12] }));
     try std.testing.expectEqualStrings(b_start, try w.head("b"));
     try std.testing.expectEqualStrings(b_start, try w.remoteAt("b", "refs/heads/main"));
@@ -669,6 +690,6 @@ test "a train's member moves its pin of a batch member from the head that member
     try expectContains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_released}));
     try expectContains(try w.read("b", "CHANGELOG.md"), try a.print("## [0.1.1] - {s}\n\n### Changed\n\n- Pins core 0.1.1.\n", .{try today(a)}));
     try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/31\nProved-by: https://github.com/o/b/actions/runs/33", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
-    // b, whose workflow offers no ci tier to dispatch, is not warmed.
+    // b, whose ci tier no dispatch runs, is not warmed.
     try std.testing.expect(!try warmed(&fake, a, "b"));
 }

@@ -6,33 +6,33 @@
 //! same but the manifest's `.version`, the CHANGELOG's `[Unreleased]` section become the
 //! version's, and, in a train, each pin of a workspace member moved from a commit onto that
 //! commit cut. So no run is made for a release: what its runs ran is what it tags, as Go and
-//! Rust release a commit their CI ran green. Each tier's runs at a commit are found by the artifact
-//! preflight's `proof` job uploads once its gate is green, `preflight-<tier>-<commit>`, and each
-//! such run must be of the repository's own code and have ended green (`seen`).
+//! Rust release a commit their CI ran green. The tiers, their jobs and the artifact a tier's green
+//! run leaves are the plan's (`ci/plan.json`, `plan.zig`) as it is at the base, and a run counts
+//! where it is of the repository's own code and ended green (`seen`).
 //!
 //! The runs bay dispatches itself warm a train's members' caches (`warm`), paced to the
-//! account's runners. GitHub Free runs 20 jobs at once, 5 of them on macOS, and a job left
-//! queued past its runner's wait is cancelled unrun (almanac 44324896023): a run is dispatched
-//! only while the jobs its plan holds fit beside the jobs the runs already going still hold, its
-//! plan read from the matrices ci.yml carries. What a run going holds is read from GitHub at each
-//! look, its jobs queued or in progress, so the next run starts as the last ones' tails leave
-//! room; a run dispatched and not yet shown, or between its phases with no job listed, holds its
-//! plan. A run whose plan alone is past the budget starts when the batch holds no runner. Of the
-//! account's runners the batch takes 14 jobs, 3 of them on macOS (`releases`): the rest are kept
-//! for the account's landings, whose ci runs never wait behind a batch's.
+//! account's runners, as a job left queued past its runner's wait is cancelled unrun (almanac
+//! 44324896023). With the account's runners named (`runners.zig`) a run is dispatched only while
+//! what its plan holds at once fits beside the jobs the runs already going still hold, within what
+//! a batch may take of them. What a run going holds is read from GitHub at each look, its jobs
+//! queued or in progress, so the next run starts as the last ones' tails leave room; a run
+//! dispatched and not yet shown, or between its phases with no job listed, holds its plan. A run
+//! whose plan alone is past the batch's share starts when the batch holds no runner. The rest are
+//! kept for the account's landings, whose ci runs never wait behind a batch's.
 //!
-//! The account's runners are shared with every other run of the account. Its 5 macOS runners
-//! are the ones that run out: a landing's ci, a nightly and a hand dispatch each hold some, and
-//! a macOS job left waiting past its runner's wait is cancelled unrun. A run with macOS jobs is
-//! dispatched only while they fit beside every macOS job the account's runs hold, the batch's and
-//! every other's, read from the runs going in each of the owner's repositories (`Account`). That
-//! reading costs two requests a repository with runs, so it is made only for a macOS run about to
-//! go, and at most once in `account_looks` looks (five minutes at the 30 seconds between looks).
-//! GitHub's own pace the batch still does not see: a run going that has a job queued at two looks
-//! in a row waits for a runner the account does not have, whoever holds them, and nothing more is
-//! dispatched until its jobs start.
+//! The account's runners are shared with every other run of the account, and its macOS runners
+//! are the ones that run out: a landing's ci, a nightly and a hand dispatch each hold some. A run
+//! with macOS jobs is dispatched only while they fit beside every macOS job the account's runs
+//! hold, the batch's and every other's, read from the runs going in each of the owner's
+//! repositories (`Account`). That reading costs two requests a repository with runs, so it is made
+//! only for a macOS run about to go, and at most once in `account_looks` looks (five minutes at the
+//! 30 seconds between looks). GitHub's own pace the batch still does not see: a run going that has
+//! a job queued at two looks in a row waits for a runner the account does not have, whoever holds
+//! them, and nothing more is dispatched until its jobs start.
+//!
+//! With no runners named, only what the batch's own runs are given says how full the account is:
+//! a run goes once each one before it shows its jobs and none of them is queued.
 const std = @import("std");
-const strand = @import("strand");
 const aegis = @import("aegis");
 const almanac = @import("almanac");
 const Io = std.Io;
@@ -41,23 +41,15 @@ const say = @import("say.zig");
 const changelog = @import("changelog.zig");
 const manifest = @import("manifest.zig");
 const git_source = @import("git.zig");
+const plan_file = @import("plan.zig");
+const runners = @import("runners.zig");
 
-/// The workflow file a run is dispatched in, as preflight generates it.
-pub const workflow = "ci.yml";
+/// The tier whose jobs prove a release, each of them green in any run.
+pub const release_tier = "release";
 
-/// What a batch's runs may hold at once.
-pub const Budget = struct { jobs: u32, macos: u32 };
-
-/// GitHub Free's runners for an account: 20 jobs at once, 5 on macOS.
-pub const account: Budget = .{ .jobs = 20, .macos = 5 };
-
-/// The runners a batch leaves free for the account's landings: their ci runs never wait behind
-/// a release's in GitHub's queue, where a landing that waited an hour or more behind releases
-/// held up every session that needed it.
-pub const landings: Budget = .{ .jobs = 6, .macos = 2 };
-
-/// What a batch's runs hold at most: the account's runners but those kept for landings.
-pub const releases: Budget = .{ .jobs = account.jobs - landings.jobs, .macos = account.macos - landings.macos };
+/// The tier a landing runs, which `warm` dispatches: its runs on the default branch save the
+/// caches every landing restores.
+pub const landing_tier = "ci";
 
 /// The jobs a run holds at its most at once, and how many of them are on macOS.
 pub const Demand = struct {
@@ -65,26 +57,39 @@ pub const Demand = struct {
     macos: u32 = 0,
 
     /// As much of `budget` as the run takes: all of it, where its plan is larger.
-    fn within(demand: Demand, budget: Budget) Demand {
+    fn within(demand: Demand, budget: runners.Count) Demand {
         return .{ .jobs = @min(demand.jobs, budget.jobs), .macos = @min(demand.macos, budget.macos) };
     }
 
     /// Whether a run of this plan may start beside `busy`: its jobs fit beside them, or the
     /// batch holds no runner at all.
-    fn fits(demand: Demand, busy: Demand, budget: Budget) bool {
+    fn fits(demand: Demand, busy: Demand, budget: runners.Count) bool {
         if (busy.jobs == 0) return true;
         const takes = demand.within(budget);
-        return busy.jobs + takes.jobs <= budget.jobs and busy.macos + takes.macos <= budget.macos;
+        return busy.jobs +| takes.jobs <= budget.jobs and busy.macos +| takes.macos <= budget.macos;
     }
 
-    /// Whether the run's macOS jobs fit in the account's macOS runners beside those the batch
+    /// Whether the run's macOS jobs fit in the account's `macos` runners beside those the batch
     /// holds (`busy`) and those the account's other runs hold (`others`): all of them at once
     /// where its plan has no more than the account runs, else with none held.
-    fn macosFits(demand: Demand, busy: Demand, others: u32) bool {
+    fn macosFits(demand: Demand, busy: Demand, others: u32, macos: u32) bool {
         if (demand.macos == 0) return true;
-        return busy.macos + others + @min(demand.macos, account.macos) <= account.macos;
+        return busy.macos +| others +| @min(demand.macos, macos) <= macos;
     }
 };
+
+/// What a run of `tier` asks of the runners at its most: what its plan holds at once, and one job
+/// more for the short ones the workflow runs before and after those, which the plan leaves out.
+pub fn demandOf(tier: plan_file.Tier) Demand {
+    return .{ .jobs = tier.at_once.jobs +| 1, .macos = tier.at_once.macos };
+}
+
+test "a run's demand is what its plan holds at once and one job more, not the count of its jobs" {
+    const jobs: []const Job = &.{ .{ .name = "compile", .work = "c" }, .{ .name = "test", .work = "t" }, .{ .name = "lint", .work = "l" } };
+    const demand = demandOf(.{ .name = "ci", .dispatch = true, .at_once = .{ .jobs = 2, .macos = 1 }, .jobs = jobs });
+    try std.testing.expectEqual(Demand{ .jobs = 3, .macos = 1 }, demand);
+    try std.testing.expectEqual(20, (Demand{ .jobs = 37, .macos = 1 }).within(.{ .jobs = 20, .macos = 5 }).jobs);
+}
 
 /// How many looks a reading of the account's other runs stands before it is made again: five
 /// minutes at the 30 seconds between looks, where each reading costs two requests a repository.
@@ -117,10 +122,11 @@ fn batchRun(states: []const State, heads: []const Head, repository: []const u8, 
     return false;
 }
 
-/// Reads what the account's runs outside the batch hold of its macOS runners: the jobs queued or
-/// in progress of every run going in each of the owner's repositories, but the batch's. A
-/// reading GitHub refuses is said and stands as the last, to be made again `account_looks` looks on.
-fn readAccount(io: Io, a: std.mem.Allocator, api: github.Api, held: *Account, looks: u64, states: []const State, heads: []const Head) !void {
+/// Reads what the account's runs outside the batch hold of its `limit` macOS runners: the jobs
+/// queued or in progress of every run going in each of the owner's repositories, but the batch's.
+/// A reading GitHub refuses is said and stands as the last, to be made again `account_looks`
+/// looks on.
+fn readAccount(io: Io, a: std.mem.Allocator, api: github.Api, held: *Account, limit: u32, looks: u64, states: []const State, heads: []const Head) !void {
     held.read_at = looks;
     var problem: github.Problem = .{};
     const macos = count: {
@@ -143,7 +149,7 @@ fn readAccount(io: Io, a: std.mem.Allocator, api: github.Api, held: *Account, lo
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => return say.note(io, "{s}'s other runs could not be read, so their macOS jobs stand at the last reading's {d}: {s}", .{ held.owner, held.macos, problem.what }),
     };
-    if (macos != held.macos) try say.note(io, "{s}'s other runs hold {d} of its {d} macOS runners", .{ held.owner, macos, account.macos });
+    if (macos != held.macos) try say.note(io, "{s}'s other runs hold {d} of its {d} macOS runners", .{ held.owner, macos, limit });
     held.macos = macos;
 }
 
@@ -158,21 +164,45 @@ fn heldBy(job_list: []const github.Job) ?Demand {
     return if (held.jobs == 0) null else held;
 }
 
-/// One look at a run going, as its jobs stand: what it holds, and how many looks in a row a
-/// job of it has been queued.
-fn look(running: *Running, job_list: []const github.Job) void {
+/// Where a run stands at a look: some job of it not ended, every job it lists ended, or none
+/// listed in as many looks as a dispatched run is looked for.
+const Stand = enum { going, ended, unlisted };
+
+/// One look at a run going, as its jobs stand: what it holds, how many looks in a row a job of
+/// it has been queued, and how many it has listed none.
+fn look(running: *Running, job_list: []const github.Job) Stand {
     running.holds = heldBy(job_list);
     const queued = for (job_list) |job| {
         if (std.mem.eql(u8, job.status, "queued")) break true;
     } else false;
     running.queued_looks = if (queued) running.queued_looks + 1 else 0;
+    if (job_list.len != 0) {
+        running.unlisted_looks = 0;
+        return if (running.holds == null) .ended else .going;
+    }
+    running.unlisted_looks += 1;
+    return if (running.unlisted_looks == looks_for_run) .unlisted else .going;
 }
 
-/// The head to dispatch now, if any: none while a run going has had a job queued past one look
-/// (the account is full, whoever fills it); else the first one pending whose plan fits beside
-/// what the runs going hold, its macOS jobs beside those of its owner's other runs as last read
-/// (`accounts`; an owner not read holds none).
-fn next(states: []const State, heads: []const Head, budget: Budget, accounts: []const Account) ?usize {
+test "a run that lists no job is let go after as many looks as a dispatched run is looked for, and one whose jobs all ended at once" {
+    var running: Running = .{ .id = 1 };
+    const going: []const github.Job = &.{.{ .name = "a", .status = "in_progress" }};
+    for (1..looks_for_run) |_| try std.testing.expectEqual(.going, look(&running, &.{}));
+    // One that lists a job again is counted anew.
+    try std.testing.expectEqual(.going, look(&running, going));
+    for (1..looks_for_run) |_| try std.testing.expectEqual(.going, look(&running, &.{}));
+    try std.testing.expectEqual(.unlisted, look(&running, &.{}));
+    try std.testing.expectEqual(.ended, look(&running, &.{.{ .name = "a", .status = "completed" }}));
+}
+
+/// The head to dispatch now, if any. With the account's runners `held` named: none while a run
+/// going has had a job queued past one look (the account is full, whoever fills it); else the
+/// first one pending whose plan fits beside what the runs going hold, its macOS jobs beside those
+/// of its owner's other runs as last read (`accounts`; an owner not read holds none). With none
+/// named: the first one pending, once every run before it lists its jobs and none is queued.
+fn next(states: []const State, heads: []const Head, held: ?runners.Runners, accounts: []const Account) ?usize {
+    const limits = held orelse return nextUnpaced(states);
+    const budget = limits.batch();
     var busy: Demand = .{};
     for (states, heads) |state, head| {
         const holds = switch (state) {
@@ -183,29 +213,43 @@ fn next(states: []const State, heads: []const Head, budget: Budget, accounts: []
             },
             .pending, .done => continue,
         };
-        busy.jobs += holds.jobs;
-        busy.macos += holds.macos;
+        busy.jobs +|= holds.jobs;
+        busy.macos +|= holds.macos;
     }
     for (states, heads, 0..) |state, head, index| {
         if (state != .pending or !head.demand.fits(busy, budget)) continue;
-        const others = for (accounts) |held| {
-            if (std.mem.eql(u8, held.owner, ownerOf(head.repository))) break held.macos;
+        const others = for (accounts) |account| {
+            if (std.mem.eql(u8, account.owner, ownerOf(head.repository))) break account.macos;
         } else 0;
-        if (head.demand.macosFits(busy, others)) return index;
+        if (head.demand.macosFits(busy, others, limits.macos)) return index;
     }
     return null;
 }
 
+/// `next` where nothing says how many runners the account has: what the runs going are given does.
+fn nextUnpaced(states: []const State) ?usize {
+    var first: ?usize = null;
+    for (states, 0..) |state, index| switch (state) {
+        .looking => return null,
+        .running => |running| if (running.holds == null or running.queued_looks != 0) return null,
+        .pending => if (first == null) {
+            first = index;
+        },
+        .done => {},
+    };
+    return first;
+}
+
 /// The account of `owner` among `accounts`, added where it is not there yet.
 fn accountOf(a: std.mem.Allocator, accounts: *std.ArrayList(Account), owner: []const u8) !*Account {
-    for (accounts.items) |*held| if (std.mem.eql(u8, held.owner, owner)) return held;
+    for (accounts.items) |*account| if (std.mem.eql(u8, account.owner, owner)) return account;
     try accounts.append(a, .{ .owner = owner });
     return &accounts.items[accounts.items.len - 1];
 }
 
-/// Whether the reading of `held` has stood `account_looks` looks by look `looks`, or was never made.
-fn stale(held: Account, looks: u64) bool {
-    const at = held.read_at orelse return true;
+/// Whether the reading of `account` has stood `account_looks` looks by look `looks`, or was never made.
+fn stale(account: Account, looks: u64) bool {
+    const at = account.read_at orelse return true;
     return looks - at >= account_looks;
 }
 
@@ -214,16 +258,20 @@ fn stale(held: Account, looks: u64) bool {
 const Turn = union(enum) { dispatch: usize, read: *Account, wait };
 
 /// The turn at look `looks`: the head that would go next (`next`), or, where that has macOS jobs
-/// and its owner's other runs were never read or have stood their time, those. A reading
-/// that has stood its time holds no head back, so it is made again.
-fn turn(a: std.mem.Allocator, states: []const State, heads: []const Head, budget: Budget, accounts: *std.ArrayList(Account), looks: u64) !Turn {
+/// to fit in the runners `held` names, and its owner's other runs were never read or have stood
+/// their time, those. A reading that has stood its time holds no head back, so it is made again.
+fn turn(a: std.mem.Allocator, states: []const State, heads: []const Head, held: ?runners.Runners, accounts: *std.ArrayList(Account), looks: u64) !Turn {
     var read: std.ArrayList(Account) = .empty;
-    for (accounts.items) |held| if (!stale(held, looks)) try read.append(a, held);
-    const index = next(states, heads, budget, read.items) orelse return .wait;
-    if (heads[index].demand.macos == 0) return .{ .dispatch = index };
-    const held = try accountOf(a, accounts, ownerOf(heads[index].repository));
-    return if (stale(held.*, looks)) .{ .read = held } else .{ .dispatch = index };
+    for (accounts.items) |account| if (!stale(account, looks)) try read.append(a, account);
+    const index = next(states, heads, held, read.items) orelse return .wait;
+    if (held == null or heads[index].demand.macos == 0) return .{ .dispatch = index };
+    const account = try accountOf(a, accounts, ownerOf(heads[index].repository));
+    return if (stale(account.*, looks)) .{ .read = account } else .{ .dispatch = index };
 }
+
+/// Runners as the tests pace by them: an account's whole, and with some kept for its landings.
+const whole: runners.Runners = .{ .jobs = 20, .macos = 5 };
+const shared: runners.Runners = .{ .jobs = 20, .macos = 5, .keep = .{ .jobs = 6, .macos = 2 } };
 
 test "a head with macOS jobs goes only once its owner's other runs are read, whatever goes before it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -231,30 +279,37 @@ test "a head with macOS jobs goes only once its owner's other runs are read, wha
     const a = arena.allocator();
     const sha = "0000000000000000000000000000000000000000";
     const heads = [_]Head{
-        .{ .name = "l", .repository = "o/l", .ref = "main", .sha = sha, .tier = "ci", .demand = .{ .jobs = 4 } },
-        .{ .name = "m", .repository = "o/m", .ref = "main", .sha = sha, .tier = "ci", .demand = .{ .jobs = 4, .macos = 1 } },
+        .{ .name = "l", .repository = "o/l", .workflow = "ci.yml", .ref = "main", .sha = sha, .tier = "ci", .demand = .{ .jobs = 4 } },
+        .{ .name = "m", .repository = "o/m", .workflow = "ci.yml", .ref = "main", .sha = sha, .tier = "ci", .demand = .{ .jobs = 4, .macos = 1 } },
     };
     var states = [_]State{ .pending, .pending };
     var accounts: std.ArrayList(Account) = .empty;
     // The first asks nothing of the macOS runners, and goes with nothing read.
-    try std.testing.expectEqual(0, (try turn(a, &states, &heads, releases, &accounts, 0)).dispatch);
+    try std.testing.expectEqual(0, (try turn(a, &states, &heads, shared, &accounts, 0)).dispatch);
     states[0] = .{ .looking = .{ .since = "" } };
     // The second waits for the reading, which finds the account's five all held.
-    const held = (try turn(a, &states, &heads, releases, &accounts, 0)).read;
+    const held = (try turn(a, &states, &heads, shared, &accounts, 0)).read;
     try std.testing.expectEqualStrings("o", held.owner);
     held.macos = 5;
     held.read_at = 0;
-    try std.testing.expect(try turn(a, &states, &heads, releases, &accounts, 0) == .wait);
-    try std.testing.expect(try turn(a, &states, &heads, releases, &accounts, account_looks - 1) == .wait);
+    try std.testing.expect(try turn(a, &states, &heads, shared, &accounts, 0) == .wait);
+    try std.testing.expect(try turn(a, &states, &heads, shared, &accounts, account_looks - 1) == .wait);
+    // With no runners named there is no count to fit in, and nothing is read: it waits for the first
+    // to show its jobs, and goes.
+    var none_read: std.ArrayList(Account) = .empty;
+    try std.testing.expect(try turn(a, &states, &heads, null, &none_read, 0) == .wait);
+    const started = [_]State{ .{ .running = .{ .id = 1, .holds = .{ .jobs = 4 } } }, .pending };
+    try std.testing.expectEqual(1, (try turn(a, &started, &heads, null, &none_read, 0)).dispatch);
+    try std.testing.expectEqual(0, none_read.items.len);
     // Read again once the reading has stood its time, and it goes when they are free.
-    const again = (try turn(a, &states, &heads, releases, &accounts, account_looks)).read;
+    const again = (try turn(a, &states, &heads, shared, &accounts, account_looks)).read;
     again.macos = 0;
     again.read_at = account_looks;
-    try std.testing.expectEqual(1, (try turn(a, &states, &heads, releases, &accounts, account_looks)).dispatch);
+    try std.testing.expectEqual(1, (try turn(a, &states, &heads, shared, &accounts, account_looks)).dispatch);
 }
 
 test "a run going with a job queued past one look holds back the batch's dispatches, whoever fills the account" {
-    const head: Head = .{ .name = "a", .repository = "o/a", .ref = "release/v0.1.1", .sha = "0000000000000000000000000000000000000000", .tier = "release", .demand = .{ .jobs = 3, .macos = 1 } };
+    const head: Head = .{ .name = "a", .repository = "o/a", .workflow = "ci.yml", .ref = "release/v0.1.1", .sha = "0000000000000000000000000000000000000000", .tier = "release", .demand = .{ .jobs = 3, .macos = 1 } };
     const heads = [_]Head{ head, head };
     var running: Running = .{ .id = 1 };
     const waiting = [_]github.Job{
@@ -266,16 +321,16 @@ test "a run going with a job queued past one look holds back the batch's dispatc
         .{ .name = "macos", .status = "in_progress", .labels = &.{"macos-latest"} },
     };
     // Queued at one look: a job GitHub has not started yet, which says nothing of the account.
-    look(&running, &waiting);
-    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, account, &.{}).?);
+    _ = look(&running, &waiting);
+    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, whole, &.{}).?);
     // Queued at the next look too: the account has no runner for it, and nothing is dispatched.
-    look(&running, &waiting);
-    try std.testing.expect(next(&.{ .{ .running = running }, .pending }, &heads, account, &.{}) == null);
+    _ = look(&running, &waiting);
+    try std.testing.expect(next(&.{ .{ .running = running }, .pending }, &heads, whole, &.{}) == null);
     // Its jobs started: room again.
-    look(&running, &started);
-    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, account, &.{}).?);
+    _ = look(&running, &started);
+    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, whole, &.{}).?);
     // Room by the plan matters still: a plan past what is left waits.
-    try std.testing.expect(next(&.{ .{ .running = running }, .pending }, &.{ head, .{ .name = "b", .repository = "o/b", .ref = "release/v0.2.0", .sha = "1111111111111111111111111111111111111111", .tier = "release", .demand = .{ .jobs = 19 } } }, account, &.{}) == null);
+    try std.testing.expect(next(&.{ .{ .running = running }, .pending }, &.{ head, .{ .name = "b", .repository = "o/b", .workflow = "ci.yml", .ref = "release/v0.2.0", .sha = "1111111111111111111111111111111111111111", .tier = "release", .demand = .{ .jobs = 19 } } }, whole, &.{}) == null);
 }
 
 test "a run going holds its jobs queued or in progress, and the next starts once they leave room" {
@@ -290,51 +345,66 @@ test "a run going holds its jobs queued or in progress, and the next starts once
     try std.testing.expectEqual(1, held.macos);
     try std.testing.expect(heldBy(tail[0..2]) == null);
     // Beside a tail of 2: a plan of 18 fits, 19 does not; one past the budget waits for none held.
-    try std.testing.expect((Demand{ .jobs = 18, .macos = 4 }).fits(held, account));
-    try std.testing.expect(!(Demand{ .jobs = 19 }).fits(held, account));
-    try std.testing.expect(!(Demand{ .jobs = 3, .macos = 5 }).fits(held, account));
-    try std.testing.expect(!(Demand{ .jobs = 41, .macos = 9 }).fits(held, account));
-    try std.testing.expect((Demand{ .jobs = 41, .macos = 9 }).fits(.{}, account));
+    try std.testing.expect((Demand{ .jobs = 18, .macos = 4 }).fits(held, whole.batch()));
+    try std.testing.expect(!(Demand{ .jobs = 19 }).fits(held, whole.batch()));
+    try std.testing.expect(!(Demand{ .jobs = 3, .macos = 5 }).fits(held, whole.batch()));
+    try std.testing.expect(!(Demand{ .jobs = 41, .macos = 9 }).fits(held, whole.batch()));
+    try std.testing.expect((Demand{ .jobs = 41, .macos = 9 }).fits(.{}, whole.batch()));
 }
 
-test "a batch leaves 6 jobs and 2 macOS jobs of the account's runners to its landings" {
-    try std.testing.expectEqual(14, releases.jobs);
-    try std.testing.expectEqual(3, releases.macos);
+test "a batch holds no more than the account's runners but those kept for its landings" {
     const held: Demand = .{ .jobs = 5, .macos = 1 };
-    // Beside 5 held: a plan of 9 fits the releases' 14, 10 does not, though the account has room for 15.
-    try std.testing.expect((Demand{ .jobs = 9, .macos = 2 }).fits(held, releases));
-    try std.testing.expect(!(Demand{ .jobs = 10 }).fits(held, releases));
-    try std.testing.expect((Demand{ .jobs = 10 }).fits(held, account));
-    try std.testing.expect(!(Demand{ .jobs = 2, .macos = 3 }).fits(held, releases));
+    // Beside 5 held: a plan of 9 fits the batch's 14, 10 does not, though the account has room for 15.
+    try std.testing.expect((Demand{ .jobs = 9, .macos = 2 }).fits(held, shared.batch()));
+    try std.testing.expect(!(Demand{ .jobs = 10 }).fits(held, shared.batch()));
+    try std.testing.expect((Demand{ .jobs = 10 }).fits(held, whole.batch()));
+    try std.testing.expect(!(Demand{ .jobs = 2, .macos = 3 }).fits(held, shared.batch()));
+}
+
+test "with no runners named, a run goes once every run before it lists its jobs and none of them is queued" {
+    const sha = "0000000000000000000000000000000000000000";
+    const wide: Head = .{ .name = "w", .repository = "o/w", .workflow = "ci.yml", .ref = "main", .sha = sha, .tier = "ci", .demand = .{ .jobs = 200, .macos = 50 } };
+    const heads = [_]Head{ wide, wide };
+    // Whatever its plan holds, the first goes; the second waits for it to show, then for its jobs.
+    try std.testing.expectEqual(0, next(&.{ .pending, .pending }, &heads, null, &.{}).?);
+    try std.testing.expectEqual(null, next(&.{ .{ .looking = .{ .since = "" } }, .pending }, &heads, null, &.{}));
+    var running: Running = .{ .id = 1 };
+    try std.testing.expectEqual(null, next(&.{ .{ .running = running }, .pending }, &heads, null, &.{}));
+    _ = look(&running, &.{ .{ .name = "a", .status = "in_progress" }, .{ .name = "b", .status = "queued" } });
+    try std.testing.expectEqual(null, next(&.{ .{ .running = running }, .pending }, &heads, null, &.{}));
+    _ = look(&running, &.{ .{ .name = "a", .status = "completed" }, .{ .name = "b", .status = "in_progress" } });
+    try std.testing.expectEqual(1, next(&.{ .{ .running = running }, .pending }, &heads, null, &.{}).?);
+    // One that ended holds nothing back.
+    try std.testing.expectEqual(1, next(&.{ .done, .pending }, &heads, null, &.{}).?);
 }
 
 test "a run with macOS jobs waits while its owner's other runs hold the account's macOS runners" {
     const sha = "0000000000000000000000000000000000000000";
-    const mac: Head = .{ .name = "m", .repository = "o/m", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4, .macos = 2 } };
-    const linux: Head = .{ .name = "l", .repository = "o/l", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4 } };
-    const elsewhere: Head = .{ .name = "e", .repository = "p/e", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4, .macos = 2 } };
+    const mac: Head = .{ .name = "m", .repository = "o/m", .workflow = "ci.yml", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4, .macos = 2 } };
+    const linux: Head = .{ .name = "l", .repository = "o/l", .workflow = "ci.yml", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4 } };
+    const elsewhere: Head = .{ .name = "e", .repository = "p/e", .workflow = "ci.yml", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 4, .macos = 2 } };
     const pending = [_]State{.pending};
     // Nothing else going: it goes. Four of five held by landings and a nightly: its two wait.
-    try std.testing.expectEqual(0, next(&pending, &.{mac}, releases, &.{.{ .owner = "o", .macos = 3 }}).?);
-    try std.testing.expectEqual(null, next(&pending, &.{mac}, releases, &.{.{ .owner = "o", .macos = 4 }}));
+    try std.testing.expectEqual(0, next(&pending, &.{mac}, shared, &.{.{ .owner = "o", .macos = 3 }}).?);
+    try std.testing.expectEqual(null, next(&pending, &.{mac}, shared, &.{.{ .owner = "o", .macos = 4 }}));
     // A run with no macOS job goes beside them, and another owner's run is held to its own account.
-    try std.testing.expectEqual(0, next(&pending, &.{linux}, releases, &.{.{ .owner = "o", .macos = 5 }}).?);
-    try std.testing.expectEqual(0, next(&pending, &.{elsewhere}, releases, &.{.{ .owner = "o", .macos = 5 }}).?);
+    try std.testing.expectEqual(0, next(&pending, &.{linux}, shared, &.{.{ .owner = "o", .macos = 5 }}).?);
+    try std.testing.expectEqual(0, next(&pending, &.{elsewhere}, shared, &.{.{ .owner = "o", .macos = 5 }}).?);
     // The batch's own macOS jobs count beside the others': one going with two, two others, a third waits.
     const states = [_]State{ .{ .looking = .{ .since = "" } }, .pending };
-    try std.testing.expectEqual(null, next(&states, &.{ mac, mac }, account, &.{.{ .owner = "o", .macos = 2 }}));
-    try std.testing.expectEqual(1, next(&states, &.{ mac, mac }, account, &.{.{ .owner = "o", .macos = 1 }}).?);
+    try std.testing.expectEqual(null, next(&states, &.{ mac, mac }, whole, &.{.{ .owner = "o", .macos = 2 }}));
+    try std.testing.expectEqual(1, next(&states, &.{ mac, mac }, whole, &.{.{ .owner = "o", .macos = 1 }}).?);
     // A plan of more macOS jobs than the account runs takes all five: it waits for every one.
-    const wide: Head = .{ .name = "w", .repository = "o/w", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 9, .macos = 7 } };
-    try std.testing.expectEqual(null, next(&pending, &.{wide}, account, &.{.{ .owner = "o", .macos = 1 }}));
-    try std.testing.expectEqual(0, next(&pending, &.{wide}, account, &.{.{ .owner = "o", .macos = 0 }}).?);
+    const wide: Head = .{ .name = "w", .repository = "o/w", .workflow = "ci.yml", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 9, .macos = 7 } };
+    try std.testing.expectEqual(null, next(&pending, &.{wide}, whole, &.{.{ .owner = "o", .macos = 1 }}));
+    try std.testing.expectEqual(0, next(&pending, &.{wide}, whole, &.{.{ .owner = "o", .macos = 0 }}).?);
 }
 
 test "the account's other runs leave out the batch's, found or dispatched and not yet found" {
     const sha = "0000000000000000000000000000000000000000";
     const heads = [_]Head{
-        .{ .name = "a", .repository = "o/a", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } },
-        .{ .name = "b", .repository = "o/b", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } },
+        .{ .name = "a", .repository = "o/a", .workflow = "ci.yml", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } },
+        .{ .name = "b", .repository = "o/b", .workflow = "ci.yml", .ref = "release/v1.0.0", .sha = sha, .tier = "release", .demand = .{ .jobs = 1 } },
     };
     const states = [_]State{ .{ .running = .{ .id = 7 } }, .{ .looking = .{ .since = "" } } };
     try std.testing.expect(batchRun(&states, &heads, "o/a", .{ .id = 7, .head_sha = "1111111111111111111111111111111111111111" }));
@@ -344,337 +414,34 @@ test "the account's other runs leave out the batch's, found or dispatched and no
     try std.testing.expectEqualStrings("o", ownerOf("o/a"));
 }
 
-/// The tier ci.yml's dispatch offers for the full matrix, `release` as preflight generates it.
-/// Null where its dispatch does not offer it: the package runs no full tier on GitHub. Read from
-/// the generated workflow, never assumed: one that carries the tier's matrix and lists no tiers
-/// where bay looks for them is unreadable, said in `problem`.
-pub fn tierOf(ci: []const u8, problem: *github.Problem) error{Unreadable}!?[]const u8 {
-    // A workflow with none of preflight's matrices is another's: its `release` is no tier of preflight's.
-    if (std.mem.find(u8, ci, "-matrix: >-") == null) return null;
-    if (offers(ci, "release")) return "release";
-    if (std.mem.find(u8, ci, "release-matrix: >-") != null and std.mem.find(u8, ci, options_key) == null) {
-        problem.what = "it carries release-matrix, and its dispatch lists no tiers (`" ++ options_key ++ "...]`)";
-        return error.Unreadable;
-    }
-    return null;
+/// A job of a tier: its name, and the work it does, the same in every tier that runs it.
+pub const Job = plan_file.Job;
+
+/// The jobs of the plan's release tier, each of which must be green for a release; null where the
+/// plan names none, by which no run could be asked for.
+pub fn requiredOf(plan: plan_file.Plan) ?[]const Job {
+    const tier = plan.named(release_tier) orelse return null;
+    return if (tier.jobs.len == 0) null else tier.jobs;
 }
 
-/// Whether ci.yml's dispatch offers `tier` among its tiers.
-pub fn offers(ci: []const u8, tier: []const u8) bool {
-    var names = options(ci);
-    while (names.next()) |name| if (std.mem.eql(u8, name, tier)) return true;
-    return false;
+test "a plan whose release tier has no job, or that has no such tier, names nothing a release is proved by" {
+    const at_once: @FieldType(plan_file.Tier, "at_once") = .{ .jobs = 1, .macos = 0 };
+    const ci: plan_file.Tier = .{ .name = "ci", .dispatch = true, .at_once = at_once, .jobs = &.{.{ .name = "test", .work = "t" }} };
+    var plan: plan_file.Plan = .{ .workflow = "ci.yml", .proof = "p-{tier}-{commit}", .tiers = &.{ci} };
+    try std.testing.expect(requiredOf(plan) == null);
+    plan.tiers = &.{ ci, .{ .name = "release", .dispatch = true, .at_once = at_once, .jobs = &.{} } };
+    try std.testing.expect(requiredOf(plan) == null);
+    plan.tiers = &.{ ci, .{ .name = "release", .dispatch = false, .at_once = at_once, .jobs = ci.jobs } };
+    try std.testing.expectEqualStrings("test", requiredOf(plan).?[0].name);
 }
 
-/// What opens the list of the tiers ci.yml's dispatch offers, as preflight writes it.
-const options_key = "options: [";
-
-/// The tiers ci.yml's dispatch offers (`options: [...]`), in its order; none where it has no list.
-fn options(ci: []const u8) std.mem.TokenIterator(u8, .any) {
-    const at = std.mem.find(u8, ci, options_key) orelse return std.mem.tokenizeAny(u8, "", ", ");
-    const end = std.mem.findScalarPos(u8, ci, at, ']') orelse return std.mem.tokenizeAny(u8, "", ", ");
-    return std.mem.tokenizeAny(u8, ci[at + options_key.len .. end], ", ");
-}
-
-test "the full tier is release where ci.yml's dispatch offers it, and none where it does not" {
-    var problem: github.Problem = .{};
-    try std.testing.expectEqualStrings("release", (try tierOf("        options: [ci, release, nightly, fuzz]\n      release-matrix: >-\n        {\"include\":[]}\n", &problem)).?);
-    // Another's workflow with a `release` of its own: no tier of preflight's.
-    try std.testing.expect(try tierOf("        options: [ci, release]\n", &problem) == null);
-    try std.testing.expect(try tierOf("        options: [ci, full, fuzz]\n", &problem) == null);
-    try std.testing.expect(try tierOf("        options: [ci, fuzz]\n", &problem) == null);
-    try std.testing.expect(try tierOf("on: push\n", &problem) == null);
-    // The tier's matrix with its tiers listed another way: refused, never taken for no tier.
-    try std.testing.expectError(error.Unreadable, tierOf("        options:\n          - release\n      release-matrix: >-\n        {\"include\":[]}\n", &problem));
-    try std.testing.expectEqualStrings("it carries release-matrix, and its dispatch lists no tiers (`options: [...]`)", problem.what);
-    try std.testing.expect(offers("        options: [ci, release]\n", "ci"));
-    try std.testing.expect(!offers("        options: [release, fuzz]\n", "ci"));
-}
-
-/// What a run of `tier` asks of the runners at its most, from the matrices ci.yml hands
-/// preflight's workflow: the gate's jobs run beside the compile jobs, and then beside the jobs
-/// that run what those compiled, with one more job beside each (the toolchain's, then Zig
-/// master's). A matrix ci.yml does not carry holds no job; one bay cannot read is said in
-/// `problem`.
-pub fn demandOf(a: std.mem.Allocator, ci: []const u8, tier: []const u8, problem: *github.Problem) error{ OutOfMemory, Unreadable }!Demand {
-    const gate = try matrix(a, ci, tier, "matrix", problem);
-    const compile = try matrix(a, ci, tier, "compile-matrix", problem);
-    // One name or the other, as the preflight that wrote ci.yml has it (`kinds`).
-    const compiled = try matrix(a, ci, tier, "compiled-matrix", problem);
-    const run = try matrix(a, ci, tier, "run-matrix", problem);
-    return .{ .jobs = gate.jobs + @max(compile.jobs, compiled.jobs, run.jobs) + 1, .macos = gate.macos + @max(compile.macos, compiled.macos, run.macos) };
-}
-
-/// What `tier`'s matrix of `kind` in ci.yml asks of the runners; nothing where there is none.
-fn matrix(a: std.mem.Allocator, ci: []const u8, tier: []const u8, kind: []const u8, problem: *github.Problem) error{ OutOfMemory, Unreadable }!Demand {
-    const json = try matrixText(a, ci, tier, kind, problem) orelse return .{};
-    const Entry = struct { os: []const u8 };
-    const Listing = struct { include: []const Entry };
-    const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return notJobs(a, tier, kind, problem),
-    };
-    var demand: Demand = .{ .jobs = @intCast(listed.include.len) };
-    for (listed.include) |job| if (std.mem.startsWith(u8, job.os, "macos")) {
-        demand.macos += 1;
-    };
-    return demand;
-}
-
-/// Refuses `tier`'s matrix of `kind`, whose JSON is no list of jobs, by name.
-fn notJobs(a: std.mem.Allocator, tier: []const u8, kind: []const u8, problem: *github.Problem) error{ OutOfMemory, Unreadable } {
-    problem.what = try a.print("{s}-{s} is no list of jobs as preflight writes one", .{ tier, kind });
-    return error.Unreadable;
-}
-
-/// The matrices of a tier, as preflight hands them to its workflow (`<tier>-<kind>`): the gate's
-/// jobs and, of a suite compiled apart, its compile jobs and the jobs that take what those made
-/// and run it, each shard one. Those last are `run-matrix` in the ci.yml preflight 0.19.0 and
-/// before wrote, which a package still pinned there and the tags released then hold.
-const kinds = [_][]const u8{ "matrix", "compile-matrix", "compiled-matrix", "run-matrix" };
-
-/// A matrix of ci.yml: the tier and the kind its key names, and its JSON.
-const Matrix = struct { tier: []const u8, kind: []const u8, json: []const u8 };
-
-/// The matrices of ci.yml, in its order, each as preflight writes it: its key's line
-/// (`<tier>-<kind>: >-`), then its JSON on the next. A tier's name is one word, so all that
-/// follows the key's first hyphen is the kind. A matrix of a kind bay does not know, or written
-/// any other way, is unreadable, named in `problem`: passed over, its jobs would be left out of
-/// what a run holds and of what proves a release.
-const Matrices = struct {
-    lines: std.mem.SplitIterator(u8, .scalar),
-
-    fn of(ci: []const u8) Matrices {
-        return .{ .lines = std.mem.splitScalar(u8, ci, '\n') };
-    }
-
-    fn next(each: *Matrices, a: std.mem.Allocator, problem: *github.Problem) error{ OutOfMemory, Unreadable }!?Matrix {
-        while (each.lines.next()) |line| {
-            const trimmed = std.mem.trim(u8, line, " \r");
-            const key = trimmed[0 .. std.mem.findScalar(u8, trimmed, ':') orelse continue];
-            if (!std.mem.endsWith(u8, key, "-matrix") or std.mem.findAny(u8, key, " #") != null) continue;
-            const tier = key[0 .. std.mem.findScalar(u8, key, '-') orelse continue];
-            const kind = key[tier.len + 1 ..];
-            const known = for (kinds) |one| {
-                if (std.mem.eql(u8, one, kind)) break true;
-            } else false;
-            if (!known or tier.len == 0) {
-                problem.what = try a.print("{s} is no matrix bay knows", .{key});
-                return error.Unreadable;
-            }
-            const json = if (std.mem.eql(u8, trimmed[key.len..], ": >-")) each.lines.next() else null;
-            return .{ .tier = tier, .kind = kind, .json = std.mem.trim(u8, json orelse return notJobs(a, tier, kind, problem), " \r") };
-        }
-        return null;
-    }
-};
-
-/// The JSON of `tier`'s matrix of `kind` in ci.yml; null where ci.yml holds none. Every matrix of
-/// ci.yml is read, so one bay does not know is refused whichever is asked for.
-fn matrixText(a: std.mem.Allocator, ci: []const u8, tier: []const u8, kind: []const u8, problem: *github.Problem) error{ OutOfMemory, Unreadable }!?[]const u8 {
-    var found: ?[]const u8 = null;
-    var held: Matrices = .of(ci);
-    while (try held.next(a, problem)) |one| {
-        if (found == null and std.mem.eql(u8, one.tier, tier) and std.mem.eql(u8, one.kind, kind)) found = one.json;
-    }
-    return found;
-}
-
-test "a run's demand is its gate beside the larger of its compile and run matrices, and one job more" {
-    const a = std.testing.allocator;
-    var arena: std.heap.ArenaAllocator = .init(a);
-    defer arena.deinit();
-    const ci =
-        \\      ci-matrix: >-
-        \\        {"include":[{"os":"ubuntu-latest"}]}
-        \\      release-matrix: >-
-        \\        {"include":[{"os":"ubuntu-latest","name":"a"},{"os":"macos-latest"},{"os":"macos-15"},{"os":"windows-latest"}]}
-        \\      release-compile-matrix: >-
-        \\        {"include":[{"os":"windows-latest"},{"os":"windows-11-arm"}]}
-        \\      release-run-matrix: >-
-        \\        {"include":[{"os":"windows-latest"},{"os":"windows-11-arm"},{"os":"macos-latest"}]}
-        \\
-    ;
-    var problem: github.Problem = .{};
-    const demand = try demandOf(arena.allocator(), ci, "release", &problem);
-    try std.testing.expectEqual(4 + 3 + 1, demand.jobs);
-    try std.testing.expectEqual(2 + 1, demand.macos);
-    // No matrix of the tier: the one job beside them.
-    try std.testing.expectEqual(1, (try demandOf(arena.allocator(), ci, "nightly", &problem)).jobs);
-    try std.testing.expectError(error.Unreadable, demandOf(arena.allocator(), "      nightly-matrix: >-\n        {\"include\":[\n", "nightly", &problem));
-    try std.testing.expectEqualStrings("nightly-matrix is no list of jobs as preflight writes one", problem.what);
-    try std.testing.expectError(error.Unreadable, demandOf(arena.allocator(), "      nightly-matrix: >-\n        {}\n", "nightly", &problem));
-    try std.testing.expectEqual(20, (Demand{ .jobs = 37, .macos = 1 }).within(account).jobs);
-}
-
-/// relic's ci tier as preflight 0.23.1 wrote it in its ci.yml: a suite compiled apart, its
-/// Windows jobs two shards.
-const relic_ci =
-    \\      ci-matrix: >-
-    \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"-Dci-lint=false","shard":"","setup":false,"job_timeout":10,"cache_key":"832f24456fae6971","compile_key":"2e51d9573b70c82b","operation":"execute","targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"linux-zig-0.17.1","zig":"0.17.1"},{"os":"ubuntu-latest","name":"documented snippets","step":"snippets","args":"","shard":"","setup":false,"job_timeout":10,"cache_key":"f2f4079badd1e088","compile_key":"709e80c88487a241","operation":"execute","targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"linux-zig-0.17.1","zig":"0.17.1","then":[{"directory":"","step":"lint-types","args":"","setup":false}]},{"os":"ubuntu-latest","name":"options","step":"ci-options","args":"-Dci-lint=false -Dci-bench-smoke=false -Dci-options-tier=ci","shard":"","setup":true,"job_timeout":10,"cache_key":"bf097a7620f85919","compile_key":"aa3d35a6c815c2fd","operation":"execute","targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"linux-zig-0.17.1","zig":"0.17.1"}]}
-    \\      ci-compile-matrix: >-
-    \\        {"include":[{"os":"ubuntu-latest","name":"compile (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug -Dci-lint=false -Dref-formats=files -Dsuite=quick -Dcpu=x86_64_v3 -Dci-compile-only=true","shard":"","setup":false,"job_timeout":10,"cache_key":"154afbd99b291cd6","compile_key":"6bcbed7d09a6e1c7","operation":"compile","compiled":"compiled-ubuntu-latest-6bcbed7d09a6e1c7-fb691193-1","records":true,"targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"linux-zig-0.17.1","zig":"0.17.1"},{"os":"ubuntu-latest","name":"compile (macos-latest, Debug)","step":"ci-test","args":"-Doptimize=debug -Dci-lint=false -Dref-formats=files -Dsuite=quick -Dtarget=aarch64-macos -Dci-compile-only=true","shard":"","setup":false,"job_timeout":10,"cache_key":"7cae59195a74f8d2","compile_key":"761d494916c4e605","operation":"compile","compiled":"compiled-ubuntu-latest-761d494916c4e605-9684818a-1","records":true,"targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"target":"aarch64-macos","toolchain":"linux-zig-0.17.1","zig":"0.17.1"},{"os":"windows-latest","name":"compile (windows-latest, Debug)","step":"ci-test","args":"-Doptimize=debug -Dci-lint=false -Dref-formats=files -Dsuite=quick -Dcpu=x86_64_v3 -Dci-compile-only=true","shard":"","setup":false,"job_timeout":10,"cache_key":"f4242c3debd7ab87","compile_key":"6bcbed7d09a6e1c7","operation":"compile","compiled":"compiled-windows-latest-6bcbed7d09a6e1c7-fb691193-1","records":true,"targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"windows-zig-0.17.1","zig":"0.17.1"}]}
-    \\      ci-compiled-matrix: >-
-    \\        {"include":[{"os":"ubuntu-latest","name":"test (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug -Dci-lint=false -Dref-formats=files -Dsuite=quick -Dcpu=x86_64_v3","shard":"","setup":true,"job_timeout":10,"cache_key":"0e613370382b2de9","compile_key":"6bcbed7d09a6e1c7","operation":"execute","compiled":"compiled-ubuntu-latest-6bcbed7d09a6e1c7-fb691193-*","compiles":1,"replay":true,"targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"linux-zig-0.17.1","zig":"0.17.1"},{"os":"macos-latest","name":"test (macos-latest, Debug)","step":"ci-test","args":"-Doptimize=debug -Dci-lint=false -Dref-formats=files -Dsuite=quick -Dtarget=aarch64-macos","shard":"","setup":true,"job_timeout":10,"cache_key":"968445feedf523b8","compile_key":"761d494916c4e605","operation":"execute","compiled":"compiled-ubuntu-latest-761d494916c4e605-9684818a-*","compiles":1,"replay":true,"targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"target":"aarch64-macos","toolchain":"macos-zig-0.17.1","zig":"0.17.1"},{"os":"windows-latest","name":"test (windows-latest, Debug) shard 1/2","step":"ci-test","args":"-Doptimize=debug -Dci-lint=false -Dref-formats=files -Dsuite=quick -Dcpu=x86_64_v3","shard":"1/2","setup":true,"job_timeout":10,"cache_key":"f558b06fdaa4c0d7","compile_key":"6bcbed7d09a6e1c7","operation":"execute","compiled":"compiled-windows-latest-6bcbed7d09a6e1c7-fb691193-*","compiles":1,"replay":true,"targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"windows-zig-0.17.1","zig":"0.17.1"},{"os":"windows-latest","name":"test (windows-latest, Debug) shard 2/2","step":"ci-test","args":"-Doptimize=debug -Dci-lint=false -Dref-formats=files -Dsuite=quick -Dcpu=x86_64_v3","shard":"2/2","setup":true,"job_timeout":10,"cache_key":"f429df8a01f8405e","compile_key":"6bcbed7d09a6e1c7","operation":"execute","compiled":"compiled-windows-latest-6bcbed7d09a6e1c7-fb691193-*","compiles":1,"replay":true,"targets":"","directory":"","prepare":"","declared":false,"machine":"none","any_host":false,"toolchain":"windows-zig-0.17.1","zig":"0.17.1"}]}
-    \\
-;
-
-test "a suite compiled apart holds its compiled jobs, each shard one, as preflight writes relic's ci tier" {
+test "each shard of a suite and each compile apart is a job of the release tier a green run must hold, by name" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    var problem: github.Problem = .{};
-    // Three jobs in its gate beside three compiles, then beside the four that run them.
-    const demand = try demandOf(arena.allocator(), relic_ci, "ci", &problem);
-    try std.testing.expectEqual(3 + 4 + 1, demand.jobs);
-    try std.testing.expectEqual(1, demand.macos);
-}
-
-test "a ci.yml with a matrix bay does not know, or one written another way, is refused by its name, whichever tier is read" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    for ([_][2][]const u8{
-        .{ "      release-later-matrix: >-\n        {\"include\":[]}\n", "release-later-matrix is no matrix bay knows" },
-        .{ "      release-compiled-matrix: '{\"include\":[]}'\n", "release-compiled-matrix is no list of jobs as preflight writes one" },
-        .{ "      release-compiled-matrix: >-", "release-compiled-matrix is no list of jobs as preflight writes one" },
-    }) |case| {
-        const ci = try a.print("{s}{s}", .{ relic_ci, case[0] });
-        var problem: github.Problem = .{};
-        try std.testing.expectError(error.Unreadable, demandOf(a, ci, "ci", &problem));
-        try std.testing.expectEqualStrings(case[1], problem.what);
-        problem = .{};
-        try std.testing.expectError(error.Unreadable, jobsOf(a, ci, "ci", &problem));
-        try std.testing.expectEqualStrings(case[1], problem.what);
-        problem = .{};
-        try std.testing.expectError(error.Unreadable, tierNames(a, ci, &problem));
-        try std.testing.expectEqualStrings(case[1], problem.what);
-    }
-    // What is no matrix's key is none: a comment, a runners' list, a matrix's name in a sentence.
-    var problem: github.Problem = .{};
-    const beside = relic_ci ++ "      # release-later-matrix: >-\n      ci-runners: '[\"linux\"]'\n        description: the release-later-matrix: none\n";
-    try std.testing.expectEqual(1, (try tierNames(a, beside, &problem)).len);
-}
-
-/// A job of a tier: its name, and the work it does, the same in every tier that runs it (`jobsOf`).
-pub const Job = struct { name: []const u8, work: []const u8 };
-
-/// An object's member, as strand reads a JSON value.
-const Member = std.meta.Elem(@FieldType(strand.json.Value, "object"));
-
-/// The jobs of `tier` in ci.yml, each entry of its matrices in order. A job's work is its matrix
-/// and its entry less what names or bounds it (`name`, `job_timeout`, `cache_key`), as canonical
-/// JSON (RFC 8785), a number as its spelling: the ci tier's test job and the release tier's with the same step, arguments
-/// and machine are one job, and the release tier's source checks, which take `-Dci-release`, are
-/// not the ci tier's of the same name. A job named for a shard is that shard's alone, `shard` a
-/// part of its work. A tier ci.yml holds no matrix of has no job; a matrix bay cannot read is said
-/// in `problem`.
-pub fn jobsOf(a: std.mem.Allocator, ci: []const u8, tier: []const u8, problem: *github.Problem) error{ OutOfMemory, Unreadable }![]const Job {
-    var jobs: std.ArrayList(Job) = .empty;
-    for (kinds) |kind| {
-        const json = try matrixText(a, ci, tier, kind, problem) orelse continue;
-        const Listing = struct { include: []const strand.json.Value };
-        const listed = strand.json.parseLeaky(Listing, a, json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return notJobs(a, tier, kind, problem),
-        };
-        for (listed.include) |entry| {
-            const members = switch (entry) {
-                .object => |object| object,
-                else => return notJobs(a, tier, kind, problem),
-            };
-            var kept: std.ArrayList(Member) = .empty;
-            var name: []const u8 = "";
-            for (members) |member| {
-                if (std.mem.eql(u8, member.key, "name")) name = switch (member.value) {
-                    .string => |text| text,
-                    else => return notJobs(a, tier, kind, problem),
-                } else if (!std.mem.eql(u8, member.key, "job_timeout") and !std.mem.eql(u8, member.key, "cache_key")) try kept.append(a, .{
-                    .key = member.key,
-                    .value = switch (member.value) {
-                        // Canonical JSON writes no number as it is spelled, and to tell two jobs apart the spelling is all it takes.
-                        .number => |spelling| .{ .string = spelling },
-                        else => |value| value,
-                    },
-                });
-            }
-            var work: Io.Writer.Allocating = .init(a);
-            work.writer.print("{s} ", .{kind}) catch return error.OutOfMemory;
-            strand.json.jcs.write(a, &work.writer, strand.json.Value{ .object = kept.items }, .{}) catch |err| switch (err) {
-                error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
-                else => return notJobs(a, tier, kind, problem),
-            };
-            try jobs.append(a, .{ .name = if (name.len == 0) work.written() else name, .work = work.written() });
-        }
-    }
-    return jobs.items;
-}
-
-/// The jobs of ci.yml's release tier, each of which must be green for a release: a ci.yml that
-/// names none is unreadable, as no run would be asked for.
-pub fn requiredOf(a: std.mem.Allocator, ci: []const u8, problem: *github.Problem) error{ OutOfMemory, Unreadable }![]const Job {
-    const required = try jobsOf(a, ci, "release", problem);
-    if (required.len != 0) return required;
-    problem.what = "it names no job of its release tier";
-    return error.Unreadable;
-}
-
-test "a job is its work: the same step, arguments and machine in two tiers is one job, whatever its name and bounds; other arguments or another matrix are another" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const ci =
-        \\      ci-matrix: >-
-        \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"","job_timeout":10,"cache_key":"a"},{"os":"ubuntu-latest","name":"test (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug","job_timeout":10,"cache_key":"b"}]}
-        \\      release-matrix: >-
-        \\        {"include":[{"cache_key":"c","job_timeout":20,"name":"test (ubuntu-latest, Debug)","args":"-Doptimize=debug","step":"ci-test","os":"ubuntu-latest"},{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"-Dci-release","job_timeout":20,"cache_key":"d"}]}
-        \\      release-run-matrix: >-
-        \\        {"include":[{"os":"ubuntu-latest","name":"run (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug"}]}
-        \\
-    ;
-    var problem: github.Problem = .{};
-    const in_ci = try jobsOf(a, ci, "ci", &problem);
-    const in_release = try jobsOf(a, ci, "release", &problem);
-    try std.testing.expectEqual(2, in_ci.len);
-    try std.testing.expectEqual(3, in_release.len);
-    try std.testing.expectEqualStrings("test (ubuntu-latest, Debug)", in_release[0].name);
-    try std.testing.expectEqualStrings(in_ci[1].work, in_release[0].work);
-    try std.testing.expectEqualStrings("source checks", in_release[1].name);
-    try std.testing.expect(!std.mem.eql(u8, in_ci[0].work, in_release[1].work));
-    // The same entry in the run matrix is a job of its own.
-    try std.testing.expect(!std.mem.eql(u8, in_release[0].work, in_release[2].work));
-    // A number is part of the work, as any other of its members.
-    const counted = try jobsOf(a, "      ci-matrix: >-\n        {\"include\":[{\"name\":\"one\",\"compiles\":1},{\"name\":\"another\",\"compiles\":1},{\"name\":\"two\",\"compiles\":2}]}\n", "ci", &problem);
-    try std.testing.expectEqualStrings(counted[0].work, counted[1].work);
-    try std.testing.expect(!std.mem.eql(u8, counted[0].work, counted[2].work));
-    try std.testing.expectEqual(0, (try jobsOf(a, ci, "nightly", &problem)).len);
-    try std.testing.expectError(error.Unreadable, jobsOf(a, "      ci-matrix: >-\n        {\"include\":[1]}\n", "ci", &problem));
-}
-
-test "a release tier compiled apart is proved by its compiled jobs too, each shard by name, and one that names no job proves nothing" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var problem: github.Problem = .{};
-    // relic's ci tier again as its release tier.
-    const release = try std.mem.replaceOwned(u8, a, relic_ci, "      ci-", "      release-");
-    const required = try requiredOf(a, try a.print("{s}{s}", .{ relic_ci, release }), &problem);
-    try std.testing.expectEqual(3 + 3 + 4, required.len);
-    try std.testing.expectEqualStrings("test (windows-latest, Debug) shard 1/2", required[8].name);
-    try std.testing.expectEqualStrings("test (windows-latest, Debug) shard 2/2", required[9].name);
-    try std.testing.expect(!std.mem.eql(u8, required[8].work, required[9].work));
-    const whole = [_]Tier{.{ .name = "ci", .jobs = try jobsOf(a, relic_ci, "ci", &problem), .seen = .{ .green = "c" } }};
-    try std.testing.expectEqual(0, (try cover(a, required, &whole)).missing.len);
-    // A ci tier with no compiled jobs green: the four are missing.
-    const uncompiled = relic_ci[0..std.mem.find(u8, relic_ci, "      ci-compiled-matrix").?];
-    const part = [_]Tier{.{ .name = "ci", .jobs = try jobsOf(a, uncompiled, "ci", &problem), .seen = .{ .green = "c" } }};
-    const lacking = (try cover(a, required, &part)).missing;
-    try std.testing.expectEqual(4, lacking.len);
-    try std.testing.expectEqualStrings("test (ubuntu-latest, Debug)", lacking[0]);
-    try std.testing.expectEqualStrings("test (windows-latest, Debug) shard 2/2", lacking[3]);
-    try std.testing.expectError(error.Unreadable, requiredOf(a, relic_ci, &problem));
-    try std.testing.expectEqualStrings("it names no job of its release tier", problem.what);
-    // The tier's matrix with no job in it names none either.
-    try std.testing.expectError(error.Unreadable, requiredOf(a, "      release-matrix: >-\n        {\"include\":[]}\n", &problem));
+    const required = [_]Job{ .{ .name = "compile (windows-latest, Debug)", .work = "c" }, .{ .name = "test (windows-latest, Debug) shard 1/2", .work = "1" }, .{ .name = "test (windows-latest, Debug) shard 2/2", .work = "2" } };
+    const lacking = (try cover(arena.allocator(), &required, &.{.{ .name = "ci", .jobs = required[0..2], .seen = .{ .green = "c" } }})).missing;
+    try std.testing.expectEqual(1, lacking.len);
+    try std.testing.expectEqualStrings("test (windows-latest, Debug) shard 2/2", lacking[0]);
 }
 
 /// What the runs of one tier at a commit show: one ended green (its page); one whose gate is
@@ -697,13 +464,13 @@ pub const Seen = union(enum) {
     }
 };
 
-/// The best run of `tier` at `sha` in `repository`: a run counts once preflight's `proof` job has
-/// uploaded `preflight-<tier>-<sha>`, which it does only when the tier's gate is green, and only
-/// where it is a run of the repository's own code (`github.Artifact.ownRun`), and then by how the
-/// run ended. GitHub keeps an artifact 90 days: a release's base is a head landed since.
-pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, tier: []const u8, problem: *github.Problem) github.Error!Seen {
+/// The best run of a tier at `sha` in `repository`, whose green run leaves the artifact `name`
+/// there (`plan.Plan.artifact`): a run counts once it has uploaded that, which it does only when
+/// the tier's gate is green, and only where it is a run of the repository's own code
+/// (`github.Artifact.ownRun`), and then by how the run ended. GitHub keeps an artifact 90 days: a
+/// release's base is a head landed since.
+pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, name: []const u8, problem: *github.Problem) github.Error!Seen {
     var best: Seen = .none;
-    const name = try api.a.print("preflight-{s}-{s}", .{ tier, sha });
     for (try github.artifactsNamed(api, repository, name, problem)) |artifact| {
         const made = artifact.workflow_run orelse continue;
         if (!artifact.ownRun(sha) or !std.mem.eql(u8, artifact.name, name)) continue;
@@ -777,8 +544,8 @@ test "a tier's proof is a run of the repository's own code: another repository's
     const api: github.Api = .{ .client = &client, .a = a, .base = try a.print("http://127.0.0.1:{d}", .{fake.server.socket.address.getPort()}), .token = "t" };
     const thread = try std.Thread.spawn(.{}, Fake.serve, .{&fake});
     var problem: github.Problem = .{};
-    const beside = seen(api, "o/r", sha, "ci", &problem);
-    const alone = seen(api, "o/r", sha, "release", &problem);
+    const beside = seen(api, "o/r", sha, "preflight-ci-" ++ sha, &problem);
+    const alone = seen(api, "o/r", sha, "preflight-release-" ++ sha, &problem);
     // The connection that ends `serve`, where it waits for a request bay does not make.
     fake.stopping.store(true, .release);
     const wake = try fake.server.socket.address.connect(io, .{ .mode = .stream });
@@ -789,19 +556,20 @@ test "a tier's proof is a run of the repository's own code: another repository's
     try std.testing.expect(try alone == .none);
 }
 
-/// A tier as a release's proof reads it at a commit: its jobs, and what its runs there show.
-pub const Tier = struct { name: []const u8, jobs: []const Job, seen: Seen = .none };
+/// A tier as a release's proof reads it at a commit: its jobs, whether a dispatch of the workflow
+/// runs it, and what its runs there show.
+pub const Tier = struct { name: []const u8, jobs: []const Job, dispatch: bool = false, seen: Seen = .none };
 
 /// What proves a release cut from a commit: every job of its release tier green there, in any
 /// run.
 pub const Cover = struct {
     tiers: []const Tier,
-    /// The tiers whose green runs together hold every job of the release tier, in ci.yml's
+    /// The tiers whose green runs together hold every job of the release tier, in the plan's
     /// order: each chosen as the one that holds most of what the ones before it left.
     proving: []const usize,
     /// The jobs of the release tier no green run holds, by name; empty where it is proved.
     missing: []const []const u8,
-    /// The tiers that hold every missing job, in ci.yml's order: the runs that would prove it.
+    /// The tiers that hold every missing job, in the plan's order: the runs that would prove it.
     holding: []const usize,
 };
 
@@ -886,64 +654,24 @@ test "a release is proved by every job of its release tier green in any run: the
     try std.testing.expectEqual(3, none.missing.len);
 }
 
-/// Whether a release cut from `sha` in `repository` is proved, from ci.yml as it is at `sha`: the
-/// release tier's jobs, and the runs at `sha` of each tier ci.yml holds a matrix of that runs one
-/// (a push runs the ci tier, whether or not the dispatch offers it). The `proof` job whose
-/// artifact `seen` finds waits on the jobs of all of its tier's matrices, so a tier's green run is
-/// each of its jobs' (`jobsOf`), and no job is looked for by name in the run.
-pub fn proving(api: github.Api, repository: []const u8, sha: []const u8, ci: []const u8, problem: *github.Problem) (github.Error || error{Unreadable})!Cover {
+/// Whether a release cut from `sha` in `repository` is proved, by the package's `plan` as it is at
+/// `sha`: every one of `required`, its release tier's jobs (`requiredOf`), and the runs at `sha` of
+/// each tier that runs one, whether or not a dispatch does. The artifact `seen` finds is uploaded
+/// once every job of the tier is green, so a tier's green run is each of its jobs', and no job is
+/// looked for by name in the run.
+pub fn proving(api: github.Api, repository: []const u8, sha: []const u8, plan: plan_file.Plan, required: []const Job, problem: *github.Problem) github.Error!Cover {
     const a = api.a;
-    const required = try requiredOf(a, ci, problem);
     var tiers: std.ArrayList(Tier) = .empty;
-    for (try tierNames(a, ci, problem)) |name| {
-        const tier: Tier = .{ .name = name, .jobs = try jobsOf(a, ci, name, problem) };
+    for (plan.tiers) |planned| {
+        var tier: Tier = .{ .name = planned.name, .jobs = planned.jobs, .dispatch = planned.dispatch };
         const any = for (required) |job| {
             if (runs(tier, job)) break true;
         } else false;
         if (!any) continue;
-        try tiers.append(a, .{ .name = name, .jobs = tier.jobs, .seen = try seen(api, repository, sha, name, problem) });
+        tier.seen = try seen(api, repository, sha, try plan.artifact(a, planned.name, sha), problem);
+        try tiers.append(a, tier);
     }
     return cover(a, required, tiers.items);
-}
-
-test "a ci.yml with no job in its release tier proves no release, whatever its dispatch offers" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    // Refused before any request is made.
-    const api: github.Api = .{ .client = undefined, .a = arena.allocator(), .base = "", .token = "" };
-    for ([_][]const u8{
-        "on:\n  workflow_dispatch:\n    inputs:\n      build:\n        options: [debug, release]\n",
-        "        options: [ci, release]\n      ci-matrix: >-\n        {\"include\":[{\"os\":\"ubuntu-latest\",\"name\":\"test\"}]}\n",
-        "        options: [ci, release]\n      release-matrix: >-\n        {\"include\":[]}\n",
-    }) |ci| {
-        var problem: github.Problem = .{};
-        try std.testing.expectError(error.Unreadable, proving(api, "o/p", "0000000000000000000000000000000000000000", ci, &problem));
-        try std.testing.expectEqualStrings("it names no job of its release tier", problem.what);
-    }
-}
-
-/// The tiers ci.yml holds a matrix of, whatever its kind (`kinds`), each once, in its order.
-fn tierNames(a: std.mem.Allocator, ci: []const u8, problem: *github.Problem) error{ OutOfMemory, Unreadable }![]const []const u8 {
-    var names: std.ArrayList([]const u8) = .empty;
-    var held: Matrices = .of(ci);
-    while (try held.next(a, problem)) |one| {
-        const known = for (names.items) |name| {
-            if (std.mem.eql(u8, name, one.tier)) break true;
-        } else false;
-        if (!known) try names.append(a, one.tier);
-    }
-    return names.items;
-}
-
-test "the tiers a release reads are the ones ci.yml holds a matrix of, each once" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var problem: github.Problem = .{};
-    const names = try tierNames(arena.allocator(), "      ci-matrix: >-\n        {}\n      release-matrix: >-\n        {}\n      release-run-matrix: >-\n        {}\n      release-compiled-matrix: >-\n        {}\n      nightly-compiled-matrix: >-\n        {}\n      fuzz-minutes: x\n", &problem);
-    try std.testing.expectEqual(3, names.len);
-    try std.testing.expectEqualStrings("ci", names[0]);
-    try std.testing.expectEqualStrings("release", names[1]);
-    try std.testing.expectEqualStrings("nightly", names[2]);
 }
 
 /// A file the version commit changes from its base: its path from the top of the repository,
@@ -1164,10 +892,12 @@ test "a version commit that moves, adds or drops a tool is not its base cut, tho
 }
 
 /// A head whose run a batch dispatches: the member it is of (for what is said), its
-/// repository, the ref and commit the run goes on, the tier, and what its run asks of the runners.
+/// repository, the workflow, the ref and commit the run goes on, the tier, and what its run asks
+/// of the runners.
 pub const Head = struct {
     name: []const u8,
     repository: []const u8,
+    workflow: []const u8,
     ref: []const u8,
     sha: []const u8,
     tier: []const u8,
@@ -1194,6 +924,8 @@ const Running = struct {
     holds: ?Demand = null,
     /// How many looks in a row a job of it was queued (`look`).
     queued_looks: u32 = 0,
+    /// How many looks in a row it listed no job (`look`).
+    unlisted_looks: u32 = 0,
 };
 
 const State = union(enum) {
@@ -1204,11 +936,11 @@ const State = union(enum) {
 };
 
 /// Warms the caches of each of `heads`' default branch: its ci run dispatched there, paced to
-/// `budget`, so the runs going leave room for each before it goes. The runs are not waited on:
-/// once the last is dispatched, the batch is done, and a run GitHub refuses to dispatch is said,
-/// never a failure. preflight's ci tier saves its caches only on the default branch, where no
+/// the account's runners `held` where they are named, and else to what the runs going are given
+/// (`next`). The runs are not waited on: once the last is dispatched, the batch is done, and a
+/// run GitHub refuses to dispatch is said, never a failure. preflight's ci tier saves its caches only on the default branch, where no
 /// push runs it: these runs keep a landing after a train from compiling cold.
-pub fn warm(io: Io, a: std.mem.Allocator, api: github.Api, heads: []const Head, budget: Budget, poll: Io.Duration) !void {
+pub fn warm(io: Io, a: std.mem.Allocator, api: github.Api, heads: []const Head, held: ?runners.Runners, poll: Io.Duration) !void {
     const states = try a.alloc(State, heads.len);
     @memset(states, .pending);
     var accounts: std.ArrayList(Account) = .empty;
@@ -1216,10 +948,10 @@ pub fn warm(io: Io, a: std.mem.Allocator, api: github.Api, heads: []const Head, 
     while (true) : (looks += 1) {
         // Dispatched while the runs going leave room (`turn`), each taking its plan until it shows.
         while (true) {
-            const index = switch (try turn(a, states, heads, budget, &accounts, looks)) {
+            const index = switch (try turn(a, states, heads, held, &accounts, looks)) {
                 .dispatch => |index| index,
-                .read => |held| {
-                    try readAccount(io, a, api, held, looks, states, heads);
+                .read => |account| {
+                    try readAccount(io, a, api, account, held.?.macos, looks, states, heads); // safe: `turn` reads none without them
                     continue;
                 },
                 .wait => break,
@@ -1228,7 +960,7 @@ pub fn warm(io: Io, a: std.mem.Allocator, api: github.Api, heads: []const Head, 
             const since = try dispatchedSince(io, a);
             var problem: github.Problem = .{};
             const inputs = try a.print("{{\"tier\":\"{s}\"}}", .{head.tier});
-            github.dispatch(api, head.repository, workflow, head.ref, inputs, &problem) catch |err| {
+            github.dispatch(api, head.repository, head.workflow, head.ref, inputs, &problem) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 try say.note(io, "{s}: its ci run could not be dispatched: {s}", .{ head.name, problem.what });
                 states[index] = .done;
@@ -1260,7 +992,7 @@ fn step(io: Io, api: github.Api, head: Head, state: *State) !void {
             const found = shown orelse {
                 looking.looks += 1;
                 if (looking.looks == looks_for_run) {
-                    try say.note(io, "{s}: GitHub shows no run of {s} on {s} at {s} after {d} looks", .{ head.name, workflow, head.ref, head.sha[0..12], looks_for_run });
+                    try say.note(io, "{s}: GitHub shows no run of {s} on {s} at {s} after {d} looks", .{ head.name, head.workflow, head.ref, head.sha[0..12], looks_for_run });
                     state.* = .done;
                 }
                 return;
@@ -1273,35 +1005,37 @@ fn step(io: Io, api: github.Api, head: Head, state: *State) !void {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 return say.note(io, "{s}: {s}; looking again", .{ head.name, problem.what });
             };
-            look(running, job_list);
-            const ended = job_list.len != 0 and for (job_list) |job| {
-                if (job.active()) break false;
-            } else true;
-            if (ended) state.* = .done;
+            switch (look(running, job_list)) {
+                .going => {},
+                .ended => state.* = .done,
+                .unlisted => {
+                    try say.note(io, "{s}: GitHub lists no job of its ci run after {d} looks", .{ head.name, looks_for_run });
+                    state.* = .done;
+                },
+            }
         },
         .pending, .done => {},
     }
 }
 
-test "heads are dispatched within the release budget, queued until they fit" {
+test "heads are dispatched within the batch's share of the account, queued until they fit" {
     const linux: Demand = .{ .jobs = 6, .macos = 1 };
     const sha = "0000000000000000000000000000000000000000";
-    const one: Head = .{ .name = "a", .repository = "o/a", .ref = "main", .sha = sha, .tier = "ci", .demand = linux };
-    const heads = [_]Head{ one, one, .{ .name = "b", .repository = "o/b", .ref = "main", .sha = sha, .tier = "ci", .demand = linux } };
+    const one: Head = .{ .name = "a", .repository = "o/a", .workflow = "ci.yml", .ref = "main", .sha = sha, .tier = "ci", .demand = linux };
+    const heads = [_]Head{ one, one, .{ .name = "b", .repository = "o/b", .workflow = "ci.yml", .ref = "main", .sha = sha, .tier = "ci", .demand = linux } };
     var states = [_]State{ .pending, .pending, .pending };
     // Two fit beside each other (12 of 14 jobs); a third waits.
-    try std.testing.expectEqual(0, next(&states, &heads, releases, &.{}).?);
+    try std.testing.expectEqual(0, next(&states, &heads, shared, &.{}).?);
     states[0] = .{ .looking = .{ .since = "" } };
-    try std.testing.expectEqual(1, next(&states, &heads, releases, &.{}).?);
+    try std.testing.expectEqual(1, next(&states, &heads, shared, &.{}).?);
     states[1] = .{ .looking = .{ .since = "" } };
-    try std.testing.expectEqual(null, next(&states, &heads, releases, &.{}));
+    try std.testing.expectEqual(null, next(&states, &heads, shared, &.{}));
     // One ends: the third goes.
     states[0] = .done;
-    try std.testing.expectEqual(2, next(&states, &heads, releases, &.{}).?);
+    try std.testing.expectEqual(2, next(&states, &heads, shared, &.{}).?);
     // macOS is held to its own share: two runs of two macOS jobs each never go at once.
     const mac: Demand = .{ .jobs = 2, .macos = 2 };
-    const pair = [_]Head{ .{ .name = "m", .repository = "o/m", .ref = "main", .sha = sha, .tier = "ci", .demand = mac }, .{ .name = "n", .repository = "o/n", .ref = "main", .sha = sha, .tier = "ci", .demand = mac } };
+    const pair = [_]Head{ .{ .name = "m", .repository = "o/m", .workflow = "ci.yml", .ref = "main", .sha = sha, .tier = "ci", .demand = mac }, .{ .name = "n", .repository = "o/n", .workflow = "ci.yml", .ref = "main", .sha = sha, .tier = "ci", .demand = mac } };
     var pair_states = [_]State{ .{ .looking = .{ .since = "" } }, .pending };
-    try std.testing.expectEqual(null, next(&pair_states, &pair, releases, &.{}));
-    try std.testing.expect(releases.jobs <= 14 and releases.macos <= 3);
+    try std.testing.expectEqual(null, next(&pair_states, &pair, shared, &.{}));
 }

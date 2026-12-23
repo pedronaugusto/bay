@@ -439,7 +439,7 @@ test "a red gate tags nothing, pushes nothing, and puts the branch back" {
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
 }
 
-test "a package on GitHub whose ci.yml offers a release of its own and holds none of preflight's matrices is gated here" {
+test "a package on GitHub with a workflow of its own and no ci/plan.json is gated here, and said to be" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -461,6 +461,7 @@ test "a package on GitHub whose ci.yml offers a release of its own and holds non
     defer fake.server.deinit(w.f.io);
     const result = try fake.release(&w, "p", "t", &.{});
     try std.testing.expect(refused(result));
+    try expectContains(result.stderr, "v1.1.0 is gated here: no ci/plan.json with a release tier says which runs on GitHub would prove it");
     try expectContains(result.stderr, "the gate is red here (its output: ");
     try std.testing.expectEqualStrings("v1.0.0", try w.out("p", &.{ "tag", "--list" }));
     try expectLacks(try w.out("p", &.{ "ls-remote", "origin" }), "v1.1.0");
@@ -860,13 +861,13 @@ test "a release on GitHub is proved by every job of its release tier green on th
     // Its ci run green, no release run, its nightly red: the release tier's jobs beyond the ci
     // tier's ran green in no run, refused before anything is made, each named, with the tiers
     // that run them and how to dispatch those on main. The ci tier's source checks are not the
-    // release tier's, which take -Dci-release.
+    // release tier's, whose work is another.
     const short = try fake.routed(&w, "h", &.{"release"}, "t", try release_world.baseRuns(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "failure" } }, main_ref, &.{}));
     try std.testing.expect(refused(short));
     try expectContains(short.stderr, try a.print("v1.1.0 would be cut from origin/main at {s}, and 2 jobs of its release tier ran green in no run there: source checks, test (macos-latest, ReleaseSafe); its nightly run https://github.com/o/h/actions/runs/13 ended failure. A release is proved by every job of its release tier green on the head it is cut from, in any run, so run release or nightly green there (gh workflow run ci.yml --ref main -f tier=release, or -f tier=nightly) and release again; nothing was made", .{base[0..12]}));
     try std.testing.expectEqualStrings(base, try w.head("h"));
     try std.testing.expectEqualStrings("", try w.out("h", &.{ "status", "--porcelain" }));
-    // Each tier's proof looked up at the base, by the name preflight's proof job uploads it with.
+    // Each tier's proof looked up at the base, by the name its plan gives it.
     try std.testing.expectEqualStrings(try a.print("/repos/o/h/actions/artifacts?name=preflight-ci-{s}&per_page=100", .{base}), fake.seen.items[0].target);
     try std.testing.expectEqualStrings("Bearer t", fake.seen.items[0].authorization);
 
@@ -879,26 +880,36 @@ test "a release on GitHub is proved by every job of its release tier green on th
 
     // A nightly that runs not every release-only job: its ci and nightly runs green, the job
     // neither runs is named, and only the release tier runs it.
-    const full_nightly = try w.read("h", ".github/workflows/ci.yml");
-    const safe_job = "{\"os\":\"macos-latest\",\"name\":\"test (macos-latest, ReleaseSafe)\",\"step\":\"ci-test\",\"args\":\"-Doptimize=safe\",\"job_timeout\":20,\"cache_key\":\"7\"},";
-    try w.f.write("h", ".github/workflows/ci.yml", try std.mem.replaceOwned(u8, a, full_nightly, safe_job, ""));
+    try w.f.write("h", "ci/plan.json", try std.mem.replaceOwned(u8, a, release_world.hosted_plan, release_world.nightly_safe_job, ""));
     try w.git("h", &.{ "commit", "--quiet", "-am", "The nightly runs no ReleaseSafe test" });
     try w.git("h", &.{ "push", "--quiet", "origin", "main" });
     const thin = try fake.routed(&w, "h", &.{"release"}, "t", try release_world.baseRuns(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, main_ref, &.{}));
     try std.testing.expect(refused(thin));
     try expectContains(thin.stderr, try a.print("at {s}, and a job of its release tier ran green in no run there: test (macos-latest, ReleaseSafe). A release is proved by every job of its release tier green on the head it is cut from, in any run, so run release green there (gh workflow run ci.yml --ref main -f tier=release) and release", .{(try w.head("h"))[0..12]}));
 
-    // A matrix of its release tier bay does not know: named, and no run asked for.
-    try w.f.write("h", ".github/workflows/ci.yml", try a.print("{s}      release-later-matrix: >-\n        {{\"include\":[]}}\n", .{full_nightly}));
-    try w.git("h", &.{ "commit", "--quiet", "-am", "The release tier has a matrix bay does not know" });
+    // A plan of a version bay does not read: said, and no run asked for.
+    try w.f.write("h", "ci/plan.json", try std.mem.replaceOwned(u8, a, release_world.hosted_plan, "\"schema_version\": 1", "\"schema_version\": 2"));
+    try w.git("h", &.{ "commit", "--quiet", "-am", "Another version of the plan" });
     try w.git("h", &.{ "push", "--quiet", "origin", "main" });
-    const unknown = try fake.routed(&w, "h", &.{"release"}, "t", &.{});
-    try std.testing.expect(refused(unknown));
-    try expectContains(unknown.stderr, try a.print("the matrices of .github/workflows/ci.yml at {s} are not as bay reads them: release-later-matrix is no matrix bay knows; generate it again (bay generate)", .{(try w.head("h"))[0..12]}));
+    const unread = try fake.routed(&w, "h", &.{"release"}, "t", &.{});
+    try std.testing.expect(refused(unread));
+    try expectContains(unread.stderr, "ci/plan.json is not as bay reads it: its schema_version is 2, and this bay reads 1; generate it again (bay generate)");
     try std.testing.expectEqual(0, fake.seen.items.len);
 
-    try w.f.write("h", ".github/workflows/ci.yml", full_nightly);
-    try w.git("h", &.{ "commit", "--quiet", "-am", "The nightly runs the ReleaseSafe test" });
+    // The plan is the base's, never the tree's: a landed head without one proves nothing, whatever
+    // a commit not landed says.
+    try w.git("h", &.{ "rm", "--quiet", "ci/plan.json" });
+    try w.git("h", &.{ "commit", "--quiet", "-m", "No plan" });
+    try w.git("h", &.{ "push", "--quiet", "origin", "main" });
+    const planless = try w.head("h");
+    try w.f.tmp.dir.createDirPath(w.f.io, "h/ci");
+    try w.f.write("h", "ci/plan.json", release_world.hosted_plan);
+    try w.git("h", &.{ "add", "." });
+    try w.git("h", &.{ "commit", "--quiet", "-m", "The nightly runs the ReleaseSafe test" });
+    const unplanned = try fake.routed(&w, "h", &.{"release"}, "t", &.{});
+    try std.testing.expect(refused(unplanned));
+    try expectContains(unplanned.stderr, try a.print("origin/main at {s} holds no ci/plan.json, which names the jobs that prove a release and the runs that ran them: write it (bay generate), land it, and release once its runs there are green; nothing was made", .{planless[0..12]}));
+    try std.testing.expectEqual(0, fake.seen.items.len);
     try w.git("h", &.{ "push", "--quiet", "origin", "main" });
     base = try w.head("h");
 
@@ -1086,8 +1097,8 @@ test "bay audit releases names each tag since the first proved release that bay 
     // job, and a GitHub Release made by hand; v1.4.0 naming four runs, cut from v1.3.0's commit,
     // which fall short, one a nightly of another repository's code.
     try w.package("h", "1.0.0", "");
-    try w.f.tmp.dir.createDirPath(w.f.io, "h/.github/workflows");
-    try w.f.write("h", ".github/workflows/ci.yml", release_world.hosted_workflow);
+    try w.f.tmp.dir.createDirPath(w.f.io, "h/ci");
+    try w.f.write("h", "ci/plan.json", release_world.hosted_plan);
     try w.git("h", &.{ "add", "." });
     try w.git("h", &.{ "commit", "--quiet", "-m", "Run preflight's tiers" });
     const home = try w.path("ssh-home");
@@ -1165,6 +1176,62 @@ test "bay audit releases names each tag since the first proved release that bay 
     const off = try w.f.bay("elsewhere", &.{ "audit", "releases" });
     try std.testing.expect(refused(off));
     try expectContains(off.stderr, "no repository on github.com");
+}
+
+test "bay audit releases names once the tags cut from a head that holds no ci/plan.json, whose jobs it does not read, and holds them to the rest" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    try w.package("h", "1.0.0", "");
+    const home = try w.path("ssh-home");
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "h.git" }) });
+    try w.f.env.put("SSH_HOME", home);
+    try w.git("h", &.{ "remote", "set-url", "origin", "git@github.com:o/h.git" });
+    // v1.1.0 and v1.2.0, each cut from a head with no plan, v1.2.0's run red; then the plan, and
+    // v1.3.0, its ci and nightly runs green.
+    const page = "https://github.com/o/h/actions/runs/";
+    var commits: [3][]const u8 = undefined;
+    const proved = [_][]const []const u8{ &.{"11"}, &.{"21"}, &.{ "31", "33" } };
+    for ([_][]const u8{ "v1.1.0", "v1.2.0", "v1.3.0" }, proved, &commits, 0..) |tag, ids, *commit, n| {
+        try w.change("h", "### Fixed\n\n- A fix.\n");
+        if (n == 2) {
+            try w.f.tmp.dir.createDirPath(w.f.io, "h/ci");
+            try w.f.write("h", "ci/plan.json", release_world.hosted_plan);
+            try w.git("h", &.{ "add", "." });
+            try w.git("h", &.{ "commit", "--quiet", "-m", "Plan the runs on GitHub" });
+        }
+        commit.* = try w.head("h");
+        var message: std.ArrayList(u8) = .empty;
+        try message.print(a, "{s}\n\n", .{tag});
+        for (ids) |id| try message.print(a, "Proved-by: {s}{s}\n", .{ page, id });
+        try w.git("h", &.{ "tag", "--annotate", tag, "--message", message.items });
+    }
+    try w.git("h", &.{ "push", "--quiet", "--set-upstream", "origin", "main", "--tags" });
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    var routes: std.ArrayList(FakeGitHub.Route) = .empty;
+    for ([_]struct { id: []const u8, on: []const u8, conclusion: []const u8 }{
+        .{ .id = "11", .on = commits[0], .conclusion = "success" },
+        .{ .id = "21", .on = commits[1], .conclusion = "failure" },
+        .{ .id = "31", .on = commits[2], .conclusion = "success" },
+        .{ .id = "33", .on = commits[2], .conclusion = "success" },
+    }) |run| try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}", .{run.id}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"id\":{s},\"head_sha\":\"{s}\",\"status\":\"completed\",\"conclusion\":\"{s}\"}}", .{ run.id, run.on, run.conclusion }) }}) });
+    for ([_][2][]const u8{ .{ "31", "ci" }, .{ "33", "nightly" } }) |made| try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}/artifacts", .{made[0]}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"artifacts\":[{{\"name\":\"preflight-{s}-{s}\",\"workflow_run\":{{\"id\":{s},\"repository_id\":1,\"head_repository_id\":1}}}}]}}", .{ made[1], commits[2], made[0] }) }}) });
+    for ([_][2][]const u8{ .{ "v1.1.0", page ++ "11" }, .{ "v1.2.0", page ++ "21" }, .{ "v1.3.0", page ++ "31, " ++ page ++ "33" } }) |note|
+        try routes.append(a, .{ .target = try a.print("/repos/o/h/releases/tags/{s}", .{note[0]}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"body\":\"{s}\"}}", .{note[1]}) }}) });
+    const audited = try fake.routed(&w, "h", &.{ "audit", "releases" }, "t", routes.items);
+    try std.testing.expect(refused(audited));
+    // The red run falls short as any does; the jobs of neither are read, and no artifact is asked for.
+    try std.testing.expectEqualStrings("history: v1.0.0 came before the first release proved on GitHub, v1.1.0\n" ++
+        "v1.2.0: its run " ++ page ++ "21 ended failure, not green\n" ++
+        "v1.1.0 and v1.2.0: cut from a head that holds no ci/plan.json, so the jobs its runs ran are not read\n" ++
+        "o/h: 1 of 3 releases since are not as bay release makes them\n", audited.stdout);
+    for (fake.seen.items) |seen| {
+        try expectLacks(seen.target, "/runs/11/artifacts");
+        try expectLacks(seen.target, "/runs/21/artifacts");
+    }
 }
 
 test "bay pin moves a package onto a dependency's release: pushed with no tag alone, released with the entries before it" {

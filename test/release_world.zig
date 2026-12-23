@@ -569,29 +569,41 @@ pub fn zipOfOne(a: std.mem.Allocator, name: []const u8, data: []const u8) ![]con
 pub const dist_build = gate_build[0 .. gate_build.len - "}\n".len] ++
     "    b.step(\"dist\", \"Build the release programs\").dependOn(&b.addInstallFile(b.path(\"lib.zig\"), \"dist/p-program\").step);\n}\n";
 
-/// A workflow as preflight generates one: dispatched with a tier, each tier's matrix. Its nightly
-/// runs every job the release tier runs beyond the ci tier's (the source checks with
-/// `-Dci-release`, which are not the ci tier's of that name, and the ReleaseSafe test), so the ci
-/// and nightly runs hold the release tier's jobs between them.
-pub const hosted_workflow =
-    \\name: CI
-    \\on:
-    \\  push:
-    \\  workflow_dispatch:
-    \\    inputs:
-    \\      tier:
-    \\        type: choice
-    \\        options: [ci, release, nightly, fuzz]
-    \\jobs:
-    \\  gate:
-    \\    with:
-    \\      ci-matrix: >-
-    \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"","job_timeout":10,"cache_key":"1"},{"os":"ubuntu-latest","name":"test (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug","job_timeout":10,"cache_key":"2"}]}
-    \\      release-matrix: >-
-    \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"-Dci-release","job_timeout":20,"cache_key":"3"},{"os":"ubuntu-latest","name":"test (ubuntu-latest, Debug)","step":"ci-test","args":"-Doptimize=debug","job_timeout":20,"cache_key":"4"},{"os":"macos-latest","name":"test (macos-latest, ReleaseSafe)","step":"ci-test","args":"-Doptimize=safe","job_timeout":20,"cache_key":"5"}]}
-    \\      nightly-matrix: >-
-    \\        {"include":[{"os":"ubuntu-latest","name":"source checks","step":"lint","args":"-Dci-release","job_timeout":20,"cache_key":"6"},{"os":"macos-latest","name":"test (macos-latest, ReleaseSafe)","step":"ci-test","args":"-Doptimize=safe","job_timeout":20,"cache_key":"7"},{"os":"ubuntu-latest","name":"hardened-tsan","step":"hardened-tsan","args":"","job_timeout":20,"cache_key":"8"},{"os":"ubuntu-latest","name":"fuzz","step":"ci-fuzz","args":"","job_timeout":20,"cache_key":"9"}]}
+/// A plan as preflight writes one (`ci/plan.json`): each tier a dispatch runs, its jobs and what
+/// each does. Its nightly runs every job the release tier runs beyond the ci tier's (the source
+/// checks at the release bar, which are not the ci tier's of that name, and the ReleaseSafe test),
+/// so the ci and nightly runs hold the release tier's jobs between them.
+pub const hosted_plan =
+    \\{
+    \\  "schema_version": 1,
+    \\  "workflow": "ci.yml",
+    \\  "proof": "preflight-{tier}-{commit}",
+    \\  "tiers": [
+    \\    {"name": "ci", "dispatch": true, "at_once": {"jobs": 3, "macos": 1}, "jobs": [
+    \\      {"name": "source checks", "os": "ubuntu-latest", "work": "961f787b0cd3443fbc7c456886ecd25749c0485c4ae9a02f10599b17dad9f944"},
+    \\      {"name": "test (ubuntu-latest, Debug)", "os": "ubuntu-latest", "work": "0b8e9e995d8d77f1e4770f0f79665aee6f3f70247b3735422daba73df4c3096f"},
+    \\      {"name": "test (macos-latest, Debug)", "os": "macos-latest", "work": "56af9e7ca9ebb14492e73910e3abf5d376eb2d130426a3c4393c4a921ef9f5fc"}
+    \\    ]},
+    \\    {"name": "release", "dispatch": true, "at_once": {"jobs": 3, "macos": 1}, "jobs": [
+    \\      {"name": "source checks", "os": "ubuntu-latest", "work": "0b5b1d65423b947efd88cac1eac28cba5099bb18dd0e8912411135ed7b5b6fb0"},
+    \\      {"name": "test (ubuntu-latest, Debug)", "os": "ubuntu-latest", "work": "0b8e9e995d8d77f1e4770f0f79665aee6f3f70247b3735422daba73df4c3096f"},
+    \\      {"name": "test (macos-latest, ReleaseSafe)", "os": "macos-latest", "work": "8b3369944dd2a3fab39e32d1aeb1f763946a458ae3e6368a46432adc8f3a0860"}
+    \\    ]},
+    \\    {"name": "nightly", "dispatch": true, "at_once": {"jobs": 4, "macos": 1}, "jobs": [
+    \\      {"name": "source checks", "os": "ubuntu-latest", "work": "0b5b1d65423b947efd88cac1eac28cba5099bb18dd0e8912411135ed7b5b6fb0"},
+    \\      {"name": "test (macos-latest, ReleaseSafe)", "os": "macos-latest", "work": "8b3369944dd2a3fab39e32d1aeb1f763946a458ae3e6368a46432adc8f3a0860"},
+    \\      {"name": "hardened-tsan", "os": "ubuntu-latest", "work": "750004ee23240dc5dbeba65d2ca20178757666094ea52457c26f8eddf846cab9"},
+    \\      {"name": "fuzz", "os": "ubuntu-latest", "work": "93850b707585e404e4951a3ddc1f05a34b3d4f5fc081d616f46d8a2e8f1c8e68"}
+    \\    ]}
+    \\  ]
+    \\}
     \\
+;
+
+/// The nightly's ReleaseSafe test in `hosted_plan`, with the comma after it: the release tier's, its
+/// last job, has none.
+pub const nightly_safe_job =
+    \\      {"name": "test (macos-latest, ReleaseSafe)", "os": "macos-latest", "work": "8b3369944dd2a3fab39e32d1aeb1f763946a458ae3e6368a46432adc8f3a0860"},
 ;
 
 /// A package on GitHub's build: `gate_build`, its `generate` step writing only the lines of the
@@ -626,18 +638,18 @@ pub const pins_program =
 ;
 
 /// `dir` on a remote named as GitHub names it (`git@github.com:o/<dir>.git`), which the ssh
-// stand-in reaches under its home, with `hosted_workflow` committed and `hosted_build` its build:
+/// stand-in reaches under its home, with `hosted_plan` committed and `hosted_build` its build:
 /// the bare repository.
 pub fn onGitHub(w: *World, dir: []const u8) ![]const u8 {
     const a = w.f.a;
-    try w.f.tmp.dir.createDirPath(w.f.io, try a.print("{s}/.github/workflows", .{dir}));
-    try w.f.write(dir, ".github/workflows/ci.yml", hosted_workflow);
+    try w.f.tmp.dir.createDirPath(w.f.io, try a.print("{s}/ci", .{dir}));
+    try w.f.write(dir, "ci/plan.json", hosted_plan);
     try w.f.write(dir, "build.zig", hosted_build);
     try w.f.write(dir, "pins.zig", pins_program);
     // What its generate step makes of its pins, which name none yet.
     try w.f.write(dir, "pins.txt", "");
     try w.git(dir, &.{ "add", "." });
-    try w.git(dir, &.{ "commit", "--quiet", "-m", "A workflow" });
+    try w.git(dir, &.{ "commit", "--quiet", "-m", "Plan the runs on GitHub" });
     const home = try w.path("ssh-home");
     const bare = try std.fs.path.join(a, &.{ home, "o", try a.print("{s}.git", .{dir}) });
     try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", bare });

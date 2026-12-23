@@ -154,15 +154,15 @@ else reads them, and `bay audit releases` checks that it was so.
   or the maintenance branch of the line the version is on (`line/0.8`, `line/2`: made from the line's last tag, it
   takes that line's patches only, and its release is tagged there and is not GitHub's latest), a push URL that is not SSH, a version already tagged, or a pin at no release. Write
   `## [X.Y.Z] - date` and `.version`, commit `Release vX.Y.Z`: the version commit.
-- **The proof: the green runs of the head the release is cut from.** A package on github.com whose `ci.yml`
-  (preflight's) dispatches the `release` tier (read from the generated workflow, never assumed) is proved by the runs
-  of its base, the remote's default-branch head the release starts on: every job of its release tier, as `ci.yml` is
-  at that commit, must have run green there, in any run. A job is its work: its matrix and its entry less its name,
-  timeout and cache key, so the ci tier's test job is the release tier's, and the release tier's source checks, which
-  take `-Dci-release`, are not the ci tier's of that name. The jobs of a suite compiled apart, its compiles and each
-  shard that runs them, are jobs of the tier as any other; a matrix of a kind bay does not know, or a release tier
-  that names no job, makes the `ci.yml` unreadable and the release refused, naming it. A tier's runs at that commit
-  are found by the artifact preflight's `proof` job uploads once the tier's gate is green
+- **The proof: the green runs of the head the release is cut from.** A package on github.com whose `ci/plan.json`
+  has a `release` tier is proved by the runs of its base, the remote's default-branch head the release starts on: every
+  job of its release tier, as the plan is at that commit, must have run green there, in any run. The plan is a
+  versioned file (`src/plan.zig`) that preflight's `generate` writes with the workflow and its lint holds to it, so bay
+  parses no workflow, and what it does not know it refuses: another `schema_version`, a name or a work that is not as
+  the format says, a base with no plan, a release tier that names no job. A job is its `work`, one text for the same
+  step, arguments and machine in whichever tier, so the ci tier's test job is the release tier's, and the release
+  tier's source checks, at a higher bar, are not the ci tier's of that name; bay compares works and makes none. A
+  tier's runs at that commit are found by the artifact the plan's `proof` names, uploaded once the tier's gate is green
   (`preflight-<tier>-<commit>`, kept 90 days), counted only where the run that made it is of the repository's own code
   (its `head_repository_id` is its `repository_id`, both given): GitHub lists beside them the artifacts of runs that
   another repository's pull request started, named as that code likes. They are then read for how they ended, through
@@ -183,7 +183,7 @@ else reads them, and `bay audit releases` checks that it was so.
 - **The tag goes on the version commit.** An annotated tag, its message the version and a `Proved-by:` line for each
   of those runs, pushed atomically with the branch and read back with `git ls-remote`, and only then the local
   tag. A GitHub Release follows, its notes the CHANGELOG section and the runs, and for programs, binaries and
-  `SHA256SUMS`. A package with no such tiers on GitHub is gated here
+  `SHA256SUMS`. A package with no plan, or no release tier in it, is gated here
   instead, through its own `gate` step (the preflight its manifest pins: run, never linked, which would make bay judge
   every package with its own preflight and close a ring), here and on each machine in `machines.zon` (a name, the
   command that runs bay there, a directory), sent as a git bundle, all at once, each line of output named; then landed
@@ -205,19 +205,23 @@ else reads them, and `bay audit releases` checks that it was so.
   made, as one release is, and tagged at once, so the tags the members after it pin exist at exactly those commits.
   A failed member stops its dependents only; every other member goes on. Once the train is done, each member it
   moved on its default branch has its ci run dispatched there (preflight saves caches only from the default branch),
-  paced to the account's runners (GitHub Free: 20 jobs at once, 5 on macOS, of which the batch takes 14, 3 on macOS,
-  leaving the rest to landings): a run goes only while the jobs its plan holds, read from the matrices `ci.yml`
-  carries, fit beside the jobs the runs going still have queued or in progress; one train at a time on the machine
+  paced to the account's runners. What a plan may ask is the repository's choice, in its `ci/plan.json`; what an account
+  has is the person's, in `runners.zon` (`src/runners.zig`: its runners, its Macs, and what a batch keeps free for
+  landings), so neither writes the other's numbers. A run goes only while what its plan holds at once, and one job more
+  for the short ones the plan leaves out, fits beside the jobs the runs going still have queued or in progress. With no
+  `runners.zon` there is no count to hold it to, and dispatching all at once would queue jobs GitHub later cancels
+  unrun: each run waits until those before it list their jobs and none is queued. One train at a time on the machine
   takes the `release_queue` lock.
 - **One package onto one release**, `bay pin <dependency> <version>`: pinned at the tag and tidied, the re-pin named
   and committed as the train does, then released when the section held entries before it; a re-pin alone is checked
   and pushed untagged, its entry waiting for the next release. The refusals of a release come first.
 - **The audit**, `bay audit releases`: every `v*` tag of the package's repository on GitHub, from the first release
   proved there on, must be an annotated tag whose `Proved-by` lines name runs of one commit, the tagged one or in
-  its history, each of the repository's own code, green and holding its tier's proof, that between them ran every job of the release tier as
-  `ci.yml` is at that commit, with a GitHub Release whose
-  notes name the runs. Each tag that falls short is named with what it lacks, and the run fails; the tags before that first
-  release are named once, as history.
+  its history, each of the repository's own code, green and holding its tier's proof, that between them ran every job of
+  the release tier as the plan is at that commit, with a GitHub Release whose notes name the runs. Each tag that falls
+  short is named with what it lacks, and the run fails; the tags before that first release are named once, as history. A
+  tag cut from a head with no plan is held to all but its jobs and artifacts, which nothing there says how to read, and
+  is named once as such.
 - `--dry-run` prints the version, the section and the plan, and writes nothing.
 
 ## Prebuilt pins

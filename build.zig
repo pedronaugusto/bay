@@ -67,7 +67,7 @@ const release_halves_list = [2][]const Share{
             "a dry run makes the release commit in a copy at its version and builds it, refusing one that does not build there",
             "a machine gates the release beside this one, and its red stops it",
             "a dry run builds the version commit of a package that holds a link",
-            "a package on GitHub whose ci.yml offers a release of its own and holds none of preflight's matrices is gated here",
+            "a package on GitHub with a workflow of its own and no ci/plan.json is gated here, and said to be",
             "the version is the section's largest change, and a dry run changes nothing",
             "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
             "a release's GitHub Release is finished at its tag wherever the default branch stands, the latest only where no later version is tagged",
@@ -127,6 +127,7 @@ const release_halves_list = [2][]const Share{
             "a release whose version commit cannot be made leaves the tree as it was, and what it wrote in a git tree it names",
             "a release's gate builds with the Zig the manifest names, never the shell's ZIG",
             "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once",
+            "bay audit releases names once the tags cut from a head that holds no ci/plan.json, whose jobs it does not read, and holds them to the rest",
             "a release whose git fails to reach its remote twice, as a network briefly not there, is released at the third try",
         } },
         .{ .root = "test/train.zig", .tests = &.{
