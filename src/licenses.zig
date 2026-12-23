@@ -75,12 +75,13 @@ fn contained(r: resolve.Resolution, pins: []const select.Pin, seen: *std.array_h
     var pending: std.ArrayList(select.Pin) = .empty;
     try pending.appendSlice(a, pins);
     while (pending.pop()) |pin| {
+        // What a dependency is only developed with (a workspace's member names its tools) no build
+        // of this package contains.
+        if (pin.dev) continue;
         const revision = r.graph.resolve(pin.place) orelse continue;
         if ((try followed.getOrPut(a, revision.place.key())).found_existing) continue;
         try put(r, pin, revision, seen);
-        // What a dependency is only developed with (a workspace's member names its tools) no build
-        // of this package contains.
-        for (revision.pins) |child| if (!child.dev) try pending.append(a, child);
+        try pending.appendSlice(a, revision.pins);
     }
 }
 

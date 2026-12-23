@@ -1,6 +1,6 @@
 //! bay end to end over a workspace: a member whose pins are behind built from a copy with
 //! them rewritten, a member reached by path or by directory, coexisting lines, a member
-//! checked out twice, a train's dependent landed from a scratch checkout, one graph whose
+//! checked out twice, a tool that is a member and one that is not, a train's dependent landed from a scratch checkout, one graph whose
 //! tidy settles in one pass, and diamonds on packages nested by path. Each test works in
 //! a directory of its own, as resolution.zig's do.
 const std = @import("std");
@@ -240,6 +240,41 @@ test "a workspace's train: a dependent landed from a scratch checkout pins its d
     try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app/.git/landing"), "?ref=v0.1.1#") != null);
     // And it builds against the release it now pins.
     try std.testing.expect(std.mem.find(u8, (try f.bay("app/.git/landing", &.{ "build", "run" })).stderr, "lib 0.1.1") != null);
+}
+
+test "a tool that is a member of the workspace is built from its tree, on the members' trees, and one that is no member as it was released" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.package("c", "c", "0.1.0", "", &.{}, "pub const version = \"0.1.0\"; " ++ shared);
+    const c = try f.pin("c", "c");
+    try resolution_world.gate(&f, "gate", "0.1.0", c);
+    const pin = try f.pin("gate", "gate");
+    // The application and the library c are each developed with the gate, which ships c.
+    try f.application("app", c, &.{"c"}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"the package holds c {s}\n\", .{@import(\"c\").version}); }");
+    const tools = try f.a.print(".tools = .{{ {s} }}", .{pin});
+    try resolution_world.develop(&f, "app", tools, resolution_world.both);
+    try resolution_world.develop(&f, "c", tools, "    b.step(\"both\", \"Run the gate\").dependOn(tools.gate.addGate(b));\n");
+    // Both trees changed since their releases.
+    try f.write("c", "src/root.zig", "pub const version = \"0.1.0 edited\"; " ++ shared);
+    try f.write("gate", "src/main.zig", "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"the edited gate holds c {s}\n\", .{@import(\"c\").version}); }");
+    for ([_][2][]const u8{
+        .{ ".{ .members = .{ \"app\", \"c\", \"gate\" } }\n", "the edited gate holds c 0.1.0 edited\n" },
+        .{ ".{ .members = .{ \"app\", \"c\" } }\n", "the gate holds c 0.1.0\n" },
+    }) |case| {
+        try f.write(".", "bay.work", case[0]);
+        for ([_][]const u8{ "app", "c" }) |dir| {
+            const ran = try f.bay(dir, &.{"both"});
+            try std.testing.expect(succeeded(ran));
+            if (std.mem.find(u8, ran.stderr, case[1]) == null) {
+                std.debug.print("{s}: \"{s}\" is not in:\n{s}\n", .{ dir, case[1], ran.stderr });
+                return error.TestUnexpectedResult;
+            }
+            // The package itself is on the member's tree either way.
+            if (std.mem.eql(u8, dir, "app")) try std.testing.expect(std.mem.find(u8, ran.stderr, "the package holds c 0.1.0 edited\n") != null);
+        }
+    }
 }
 
 test "a package that is a directory in one place and pinned in another is refused, and an override makes it one" {

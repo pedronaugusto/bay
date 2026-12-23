@@ -5,6 +5,7 @@ const Io = std.Io;
 const manifest = @import("manifest.zig");
 const resolve = @import("resolve.zig");
 const store = @import("store.zig");
+const workspace = @import("workspace.zig");
 
 pub const Packages = struct {
     a: std.mem.Allocator,
@@ -19,7 +20,10 @@ pub const Packages = struct {
         const io = std.testing.io;
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
-        return .{ .a = a, .io = io, .tmp = tmp, .environ = try std.testing.environ.createMap(a), .top = try tmp.dir.realPathFileAlloc(io, ".", a) };
+        var environ = try std.testing.environ.createMap(a);
+        // The tests may run in a train's gate, which is not the train a test means.
+        _ = environ.swapRemove(workspace.pinned_variable);
+        return .{ .a = a, .io = io, .tmp = tmp, .environ = environ, .top = try tmp.dir.realPathFileAlloc(io, ".", a) };
     }
 
     pub fn deinit(p: *Packages) void {

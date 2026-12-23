@@ -79,6 +79,8 @@ pub const Fixture = struct {
         const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
         var env = try std.testing.environ.createMap(a);
         try env.put("ZIG", options.zig);
+        // The tests may run in a train's gate, which is not the train a test runs.
+        _ = env.swapRemove("BAY_TRAIN_PINNED");
         // A cache of the fixture's own, apart from the person's and from every other test's:
         // tests take packages out of it (a vendored build's, Zig's copy of a git package), and
         // the test binaries run side by side, so a cache they shared lost a package one test

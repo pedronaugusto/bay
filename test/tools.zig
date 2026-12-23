@@ -10,48 +10,9 @@ const refused = fixture.refused;
 const succeeded = fixture.succeeded;
 const resolution_world = @import("resolution_world.zig");
 
-/// What the package's `dev` calls: a step that runs the tool's program, added by the tool's own
-/// build script, as a package of checks adds them.
-const gate_build =
-    \\const std = @import("std");
-    \\pub fn build(b: *std.Build) void {
-    \\    const c = b.dependency("c", .{}).module("c");
-    \\    const m = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = b.graph.host, .imports = &.{.{ .name = "c", .module = c }} });
-    \\    b.installArtifact(b.addExecutable(.{ .name = "gate", .root_module = m }));
-    \\}
-    \\pub fn addGate(b: *std.Build) *std.Build.Step {
-    \\    return &b.addRunArtifact(b.dependencyFromBuildZig(@This(), .{}).artifact("gate")).step;
-    \\}
-    \\
-;
-
-const gate_main = "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"the gate holds c {s}\\n\", .{@import(\"c\").version}); }";
-
-/// The tool `gate` in the fixture's directory `dir`: a program that prints the version of `c` it was
-/// compiled with, `pins` its dependencies.
-fn gate(f: *Fixture, dir: []const u8, version: []const u8, pins: []const u8) !void {
-    try f.package(dir, "gate", version, pins, &.{}, "");
-    try f.write(dir, "build.zig", gate_build);
-    try f.write(dir, "src/main.zig", gate_main);
-}
-
-/// Adds `lists`, fields of a manifest, to the manifest of the package in `dir`, and `dev`, the body
-/// of its `dev` function, to its build script.
-fn develop(f: *Fixture, dir: []const u8, lists: []const u8, dev: []const u8) !void {
-    const manifest = try resolution_world.manifestOf(f, dir);
-    const close = std.mem.findLast(u8, manifest, "}").?; // safe: the fixture's manifest ends in a brace
-    try f.write(dir, "build.zig.zon", try f.a.print("{s}, {s} }}\n", .{ std.mem.trimEnd(u8, manifest[0..close], " "), lists }));
-    const build = try f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ dir, "build.zig" }), f.a, .limited(1 << 20));
-    try f.write(dir, "build.zig", try f.a.print("{s}pub fn dev(b: *std.Build, tools: type) void {{\n{s}}}\n", .{ build, dev }));
-}
-
-/// The development of the application `app`: `both` runs its program and the gate.
-const both =
-    \\    const step = b.step("both", "Run the program and the gate");
-    \\    step.dependOn(&b.addRunArtifact(b.dependency("app", .{}).artifact("app")).step);
-    \\    step.dependOn(tools.gate.addGate(b));
-    \\
-;
+const gate = resolution_world.gate;
+const develop = resolution_world.develop;
+const both = resolution_world.both;
 
 const app_main = "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"the package holds c {s}\\n\", .{@import(\"c\").version}); }";
 

@@ -38,6 +38,13 @@ pub fn building(io: Io, a: std.mem.Allocator, environ: *const std.process.Enviro
     return membersBut(io, a, package, environ.get(pinned_variable) orelse "");
 }
 
+/// Whether bay runs for a train, which names in `pinned_variable` the members it builds at a
+/// member's pins, and sets it empty where there are none. A train builds what a release publishes,
+/// so in one a member's tool is its pin, whatever the trees beside it.
+pub fn inTrain(environ: *const std.process.Environ.Map) bool {
+    return environ.get(pinned_variable) != null;
+}
+
 fn membersBut(io: Io, a: std.mem.Allocator, package: []const u8, pinned: []const u8) ![]const []const u8 {
     const every = try all(io, a, package) orelse return &.{};
     const own = try identity(io, a, package);

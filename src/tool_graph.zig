@@ -1,6 +1,8 @@
 //! A tool's graph: a package of `.tools` is resolved as `bay install` resolves it, itself the
 //! root, so nothing the package under development pins reaches the tool, and nothing the tool
-//! pins reaches the package.
+//! pins reaches the package. A tool developed beside the package, a member of its workspace, is
+//! resolved as bay resolves it in its own directory: from its tree, the other members, this
+//! package among them, from theirs. In a train it is its pin, as in a release.
 //!
 //! The development build reaches a tool by path, in copies of every package it is built from.
 //! Zig matches a fork by a package's name and the low half of its fingerprint, whatever its
@@ -17,6 +19,7 @@ const root_directory = @import("root.zig").directory;
 const say = @import("say.zig");
 const select = @import("select.zig");
 const store = @import("store.zig");
+const workspace = @import("workspace.zig");
 
 /// Where the copies are written, under the package: a directory for each tool and graph, in it
 /// one for each package. It is in the development root, which reaches the copies by path.
@@ -29,12 +32,12 @@ const from_root = "tools";
 pub const Tool = struct {
     /// Its entry in `.tools`.
     entry: manifest.Dependency,
-    /// Where the entry says it is.
+    /// Where it is built from: where the entry says, or the workspace member it is.
     place: select.Place,
     /// Its graph: the tool is the root, the package the one bay writes in.
     resolution: resolve.Resolution,
 
-    /// The tool's own revision, at the place its entry says: its graph has it by its directory.
+    /// The tool's own revision, at the place it is built from: its graph has it by its directory.
     pub fn revision(tool: Tool) select.Revision {
         const resolution = tool.resolution;
         var own = resolution.graph.read.get(resolution.input.root).?; // safe: the root is a main module, read first
@@ -63,8 +66,8 @@ pub const Tool = struct {
 pub fn resolveAll(input: resolve.Input, packages: *const store.Store) ![]const Tool {
     const tools = try input.a.alloc(Tool, input.parsed.tools.len);
     for (tools, input.parsed.tools) |*tool, entry| tool.* = resolveOne(input, packages, entry) catch |err| {
-        // What stopped it names packages of the tool's graph, none of which the package pins.
-        if (err == error.Reported) try say.note(input.io, "that is in the graph of {s}, a tool: it resolves as bay install resolves it, apart from this package's pins", .{entry.name});
+        // What stopped it names packages of the tool's graph, which the package may not pin.
+        if (err == error.Reported) try say.note(input.io, "that is in the graph of {s}, a tool, which is resolved apart from this package's own", .{entry.name});
         return err;
     };
     return tools;
@@ -93,18 +96,45 @@ fn resolveOne(input: resolve.Input, packages: *const store.Store, entry: manifes
         .directory => |path| path,
     };
     const parsed = try store.manifestAt(input.io, a, own) orelse try say.fail(input.io, none, .{entry.name});
+    const developed = try memberOf(input, parsed);
     var root = input;
-    root.root = own;
-    root.parsed = parsed;
+    if (developed) |member| {
+        root.root = member.directory;
+        root.parsed = member.parsed;
+        root.members = member.others;
+    } else {
+        root.root = own;
+        root.parsed = parsed;
+        root = root.installed();
+    }
     const tool: Tool = .{
         .entry = entry,
-        .place = place,
-        .resolution = try resolve.resolveFrom(root.installed(), try packages.under(try nuget_signature.chosen(a, parsed, own))),
+        .place = if (developed) |member| .{ .directory = member.directory } else place,
+        .resolution = try resolve.resolveFrom(root, try packages.under(try nuget_signature.chosen(a, root.parsed, root.root))),
     };
-    for ((try builtBy(tool)).values()) |built| {
+    // A member's graph takes this package from its tree, as the member's own directory builds it.
+    if (developed == null) for ((try builtBy(tool)).values()) |built| {
         if (std.mem.eql(u8, built.directory, input.package)) try say.fail(input.io, "{s} is built from this package's own directory: it shares the package's types, so it is a dev dependency, not a tool", .{entry.name});
-    }
+    };
     return tool;
+}
+
+/// A workspace member a tool is: its directory, its manifest, and the members beside it, the
+/// package bay runs in among them.
+const Member = struct { directory: []const u8, parsed: manifest.Manifest, others: []const []const u8 };
+
+/// The member of the package's workspace that is the package `named` describes, by its name and
+/// fingerprint as a pin of a member is told; null for a package that is no member, and in a train.
+fn memberOf(input: resolve.Input, named: manifest.Manifest) !?Member {
+    if (workspace.inTrain(input.environ)) return null;
+    for (input.members, 0..) |member, index| {
+        const parsed = try store.manifestAt(input.io, input.a, member) orelse continue;
+        if (parsed.fingerprint != named.fingerprint or !std.mem.eql(u8, parsed.name, named.name)) continue;
+        const others = try input.a.dupe([]const u8, input.members);
+        others[index] = input.package;
+        return .{ .directory = member, .parsed = parsed, .others = others };
+    }
+    return null;
 }
 
 /// A package a tool is built from.
@@ -460,6 +490,67 @@ test "a tool's graph is the one its install selects, its overrides in it and its
     try std.testing.expectEqual(installed.graph.read.count(), tool.resolution.graph.read.count());
     for (installed.graph.read.keys()) |key| try std.testing.expect(tool.resolution.graph.read.contains(key));
     try std.testing.expectEqualStrings("../c-0.1.1", (try copied(&p, try tool.write())).normal[0].source.path);
+}
+
+test "a tool that is a member of the workspace is its tree, on the members' trees and the package's own, and in a train it is its pin" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: Packages = try .init(a);
+    defer p.deinit();
+    const c = try p.pinned("c", "0.1.0", 'A', "");
+    const app = try p.pinned("app", "0.1.0", 'A', "");
+    const developed = try p.pinned("d", "0.1.0", 'A', "");
+    const shipped = try a.print(".dependencies = .{{ {s}{s} }}", .{ c, app });
+    const gate = try p.pinned("gate", "0.1.0", 'A', shipped);
+    try p.write("app", "app", "0.1.0", try a.print(".tools = .{{ {s} }}", .{gate}));
+    try p.write("c", "c", "0.1.0", "");
+    try p.write("gate", "gate", "0.2.0", try a.print("{s}, .dev_dependencies = .{{ {s} }}", .{ shipped, developed }));
+    for ([_][]const u8{ "app", "c", "gate" }) |member| try p.tmp.dir.writeFile(p.io, .{ .sub_path = try a.print("{s}/src/root.zig", .{member}), .data = "// the tree's\n" });
+    var input = try p.input("app");
+    input.members = &.{ try p.path("c"), try p.path("gate") };
+
+    const tool = (try resolveAll(input, try p.stored()))[0];
+    try std.testing.expectEqualStrings(try p.path("gate"), tool.place.directory);
+    // Its graph is the one its own directory has in the workspace, its development in it.
+    var own = try p.input("gate");
+    own.members = &.{ try p.path("c"), try p.path("app") };
+    const there = try resolve.resolveFrom(own, try p.stored());
+    try std.testing.expectEqual(there.graph.read.count(), tool.resolution.graph.read.count());
+    for (there.graph.read.keys()) |key| try std.testing.expect(tool.resolution.graph.read.contains(key));
+    const path = try tool.write();
+    try std.testing.expectEqualStrings("gate-0.2.0", std.Io.Dir.path.basename(path));
+    const copies = std.Io.Dir.path.dirname(path).?; // safe: a tool's copy is in its graph's directory
+    for ([_][]const u8{ "gate-0.2.0", "c-0.1.0", "app-0.1.0" }) |name| {
+        try std.testing.expectEqualStrings("// the tree's\n", try p.tmp.dir.readFileAlloc(p.io, try a.print("app/{s}/{s}/{s}/src/root.zig", .{ directory, copies, name }), a, .limited(1 << 16)));
+    }
+    // What it is only developed with it is not built from.
+    try std.testing.expectError(error.FileNotFound, p.tmp.dir.access(p.io, try a.print("app/{s}/{s}/d-0.1.0", .{ directory, copies }), .{}));
+
+    // A train that builds every member from its tree names none, and the tool is its pin still.
+    try p.environ.put(workspace.pinned_variable, "");
+    const released = try (try resolveAll(input, try p.stored()))[0].write();
+    try std.testing.expectEqualStrings("gate-0.1.0", std.Io.Dir.path.basename(released));
+    for ([_][]const u8{ "gate", "c", "app" }) |name| {
+        const root_file = try a.print("app/{s}/{s}/{s}-0.1.0/src/root.zig", .{ directory, std.Io.Dir.path.dirname(released).?, name }); // safe: as above
+        try std.testing.expectEqualStrings("pub const version = \"0.1.0\";\n", try p.tmp.dir.readFileAlloc(p.io, root_file, a, .limited(1 << 16)));
+    }
+}
+
+test "a tool that is no member is as it was released, whatever members its graph names" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: Packages = try .init(a);
+    defer p.deinit();
+    const c = try p.pinned("c", "0.1.0", 'A', "");
+    const gate = try p.pinned("gate", "0.1.0", 'A', try a.print(".dependencies = .{{ {s} }}", .{c}));
+    try p.write("app", "app", "0.1.0", try a.print(".tools = .{{ {s} }}", .{gate}));
+    try p.write("c", "c", "0.1.1", "");
+    var input = try p.input("app");
+    input.members = &.{try p.path("c")};
+    const path = try (try resolveAll(input, try p.stored()))[0].write();
+    try std.testing.expectEqualStrings("../c-0.1.0", (try copied(&p, path)).normal[0].source.path);
 }
 
 test "a package nested in a tool stays where it is in the tool's copy, its manifest naming the copies" {

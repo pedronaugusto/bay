@@ -49,7 +49,8 @@ pub fn tree(r: resolve.Resolution, tools: []const tool_graph.Tool, options: Tree
         const title = try a.print("{s}{s}", .{ r.input.parsed.name, try titled(a, tool) });
         if (options.why == null or std.mem.eql(u8, options.why.?, own.identity.name)) try say.out(r.input.io, "{s}\n", .{title});
         shown.clearRetainingCapacity();
-        for (own.pins) |pin| try branch(tool.resolution, title, pin, 1, &shown, &path, options.why);
+        // A workspace member's own revision holds what it is only developed with too.
+        for (own.pins) |pin| if (!pin.dev) try branch(tool.resolution, title, pin, 1, &shown, &path, options.why);
     }
 }
 

@@ -75,6 +75,7 @@ const release_halves_list = [2][]const Share{
             "a workspace's train releases its members in order, each pinned at the release before it",
             "a train's member moves its pin of a batch member from the head that member was cut from onto its version commit, and is released on its own base's runs; a pin of another commit of it is refused, the member put back",
             "a train builds a member pinned below a released member at the pins it writes, before anything moves",
+            "a train builds a member's tool from its pin, a member released before it as well, and moves the pin of none",
             "a train's member whose version commit the remote took keeps it where the remote cannot be read back, and the next train takes it up",
             "a train lands each release commit built where its plan built it, so its landing compiles nothing its plan compiled",
         } },
@@ -105,6 +106,7 @@ const release_halves_list = [2][]const Share{
             "with no Zig named and none on the PATH, a new package is made by the Zig bay was built with",
             "a member reached by its directory and pinned by hash in one build is refused",
             "bays run at once in one package each build, the forks made once between them",
+            "a tool that is a member of the workspace is built from its tree, on the members' trees, and one that is no member as it was released",
         } },
     },
     &.{

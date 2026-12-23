@@ -2,7 +2,7 @@
 //! pinned at the release before it; a development pin the member's origin does not hold
 //! refused; each member built on the pins the train moved it to, before anything moves and
 //! only again when its inputs changed; a member's maintenance line released from its
-//! line's branch; and each member released on the green runs of the head it is cut from,
+//! line's branch; a member's tool built from its pin; and each member released on the green runs of the head it is cut from,
 //! a pin it moves moved onto a commit cut from the one it pinned.
 const std = @import("std");
 const fixture = @import("fixture.zig");
@@ -155,6 +155,50 @@ test "a workspace's train releases its members in order, each pinned at the rele
     try std.testing.expectEqual(1, std.mem.count(u8, try w.read("a", "build.zig.zon"), "?ref=v0.1.1#"));
     try std.testing.expectEqual(1, try w.gated(try w.head("a")));
     try std.testing.expectEqualStrings("", try w.gatedPinned(try w.head("a")));
+}
+
+test "a train builds a member's tool from its pin, a member released before it as well, and moves the pin of none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    // tool is released with a declaration its tree has dropped, and user's development needs it.
+    try w.package("tool", "0.1.0", "");
+    const released = "pub const released = true;\n";
+    try w.f.write("tool", "build.zig", release_world.gate_build ++ released);
+    try w.change("tool", "### Added\n\n- A declaration.\n");
+    try std.testing.expect(succeeded(try w.releaseIn("tool", &.{})));
+    try w.package("user", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--tool", try a.print("{s}#v0.1.1", .{try w.pinUrl("tool")}) })));
+    const dev = "_: type) void {\n";
+    try w.f.write("user", "build.zig", try std.mem.replaceOwned(u8, a, release_world.gate_build, dev, "tools: type) void {\n    if (!@hasDecl(tools.tool, \"released\")) @compileError(\"the tool is its tree\");\n"));
+    try w.git("user", &.{ "add", "." });
+    try w.git("user", &.{ "commit", "--quiet", "-m", "Develop with tool" });
+    try w.git("user", &.{ "push", "--quiet", "origin", "main" });
+    try w.f.write("tool", "build.zig", release_world.gate_build);
+    for ([_][]const u8{ "tool", "user" }) |dir| {
+        try w.change(dir, "### Fixed\n\n- A fix.\n");
+        try setPolicy(&w, dir, "shared");
+    }
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"tool\", \"user\" } }\n");
+    // Outside a train the member is its tree.
+    const built = try w.f.bay("user", &.{"check"});
+    try std.testing.expect(refused(built));
+    try expectContains(built.stderr, "the tool is its tree");
+    const train = try w.f.bay(".", &.{ "--workspace", "release" });
+    if (!succeeded(train)) {
+        std.debug.print("the train refused:\n{s}\n", .{train.stderr});
+        return error.TestUnexpectedResult;
+    }
+    try std.testing.expectEqualStrings(try w.head("tool"), try w.remoteAt("tool", "refs/tags/v0.1.2"));
+    try std.testing.expectEqualStrings(try w.head("user"), try w.remoteAt("user", "refs/tags/v0.1.1"));
+    // tool went first, so user was planned and built with its tree at a release, and kept its pin.
+    try std.testing.expect(std.mem.find(u8, train.stderr, "released tool v0.1.2").? < std.mem.find(u8, train.stderr, "released user v0.1.1").?);
+    const zon = try w.read("user", "build.zig.zon");
+    try expectContains(zon, "?ref=v0.1.1#");
+    try expectLacks(zon, "?ref=v0.1.2#");
+    try expectLacks(try w.read("user", "CHANGELOG.md"), "tool");
 }
 
 test "a train's member whose version commit the remote took keeps it where the remote cannot be read back, and the next train takes it up" {

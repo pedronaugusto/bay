@@ -1,7 +1,7 @@
 //! `bay --workspace [--jobs <n>] <command> [arguments]`: the command in every
 //! member of the workspace, each after the members it ships with (its normal
-//! dependencies) and the members it is developed with (a tool its gate runs,
-//! such as a linter released in the same train), and members with nothing
+//! dependencies) and the members it is developed with (its `.dev_dependencies`,
+//! a linter released in the same train), and members with nothing
 //! between them at once, as `go test ./...` runs packages. A member that fails skips the members that depend on
 //! it, and the rest go on. Each member's output is printed whole when it ends.
 const std = @import("std");
@@ -198,7 +198,9 @@ fn order(io: Io, a: std.mem.Allocator, directories: []const []const u8) ![]Membe
 /// taken first: its own development pins have no allowance, so it goes after
 /// the members it develops with, which develop with its unreleased head at a
 /// commit. The rest are taken in member and manifest order, so the same
-/// workspace is always ordered the same way.
+/// workspace is always ordered the same way. A member named in `.tools` is
+/// waited for by none: a build copies its tree as it stands, and a train
+/// builds it from its pin, which no train moves.
 fn needs(a: std.mem.Allocator, manifests: []const manifest.Manifest, directories: []const []const u8) ![]const []const usize {
     const lists = try a.alloc(std.ArrayList(usize), manifests.len);
     for (lists) |*list| list.* = .empty;
@@ -457,6 +459,26 @@ test "a member waits for the tools it is developed with, unless that closes a ri
     try std.testing.expectEqualSlices(usize, &.{1}, all[2]);
     // ensign lands after preflight, the tool its gate runs.
     try std.testing.expectEqualSlices(usize, &.{ 0, 2 }, all[3]);
+}
+
+test "a member waits for no member that is its tool" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Each is the other's tool, one by a pin and one by its directory.
+    const texts = [_][:0]const u8{
+        \\.{ .name = .strand, .version = "0.1.0", .fingerprint = 0x1, .paths = .{""},
+        \\  .tools = .{ .preflight = .{ .url = "https://example.invalid/p.tar.gz", .hash = "preflight-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } } }
+        ,
+        \\.{ .name = .preflight, .version = "0.1.0", .fingerprint = 0x2, .paths = .{""},
+        \\  .tools = .{ .strand = .{ .path = "../strand" } } }
+        ,
+    };
+    var manifests: [texts.len]manifest.Manifest = undefined;
+    for (&manifests, texts) |*m, text| m.* = try manifest.parse(a, text);
+    var directories: [texts.len][]const u8 = undefined;
+    for (&directories, [_][]const u8{ "strand", "preflight" }) |*d, name| d.* = try std.Io.Dir.path.resolveAlloc(a, &.{ "w", name });
+    for (try needs(a, &manifests, &directories)) |waits| try std.testing.expectEqualSlices(usize, &.{}, waits);
 }
 
 test "tasks run each once the tasks it needs ended ok, skip one whose need failed, and run the independent ones" {
