@@ -1309,7 +1309,7 @@ test "a release's notes past what a GitHub Release holds are one line linking it
 const offered = "release-";
 
 /// The files the runs that prove a release (`runs`, its tag's `Proved-by:` pages) offer it,
-/// each `release-<file>` artifact one of them keeps, as `<file>`: the one GitHub serves as a
+/// each `release-<file>` artifact GitHub still keeps of one (`github.runArtifacts`), as `<file>`: the one GitHub serves as a
 /// zip of that file alone. A name two runs offer is taken from the first; one a run not of the
 /// repository's own code offers is refused.
 fn provedFiles(c: Context, api: github.Api, repository: []const u8, runs: []const []const u8, problem: *github.Problem) ![]const github.Asset {
@@ -1323,7 +1323,7 @@ fn provedFiles(c: Context, api: github.Api, repository: []const u8, runs: []cons
             error.GitHub => try say.fail(c.io, "the files run {s} offers its release could not be read: {s}", .{ page, problem.what }),
         };
         for (artifacts) |artifact| {
-            if (artifact.expired or !std.mem.startsWith(u8, artifact.name, offered)) continue;
+            if (!std.mem.startsWith(u8, artifact.name, offered)) continue;
             const name = artifact.name[offered.len..];
             if (name.len == 0) continue;
             const taken = for (files.items) |file| {
