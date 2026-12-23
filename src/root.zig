@@ -1,6 +1,6 @@
 //! The development root: a package bay writes under `.zig-cache/bay`, whose
-//! dependencies are the package itself, its dependencies and its dev dependencies, and whose
-//! build runs the package's `pub fn dev(b: *std.Build, tools: type) void`.
+//! dependencies are the package itself, its dependencies, its dev dependencies and its tools,
+//! and whose build runs the package's `pub fn dev(b: *std.Build, tools: type) void`.
 //! Zig fetches, hashes and caches it like any other package.
 const std = @import("std");
 const warp = @import("warp");
@@ -18,8 +18,9 @@ const root_name = "bay_development";
 /// The root's `build.zig.zon`.
 /// The package is a path dependency of the root, or, when something in the graph pins
 /// it, that hash (`pinned`), which a fork turns into the working tree: a package
-/// appears under one hash only.
-pub fn manifestText(a: std.mem.Allocator, package: manifest.Manifest, pinned: ?select.Place.Remote) ![]u8 {
+/// appears under one hash only. `tools` are its tools as this root reaches them, each by the
+/// path of its copy from `directory` (`tool_graph.reached`).
+pub fn manifestText(a: std.mem.Allocator, package: manifest.Manifest, pinned: ?select.Place.Remote, tools: []const manifest.Dependency) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try w.print(
@@ -47,23 +48,26 @@ pub fn manifestText(a: std.mem.Allocator, package: manifest.Manifest, pinned: ?s
             if (!sameSource(dev.source, dependency.source)) return error.PinnedTwiceDifferently;
             continue;
         }
-        try entry(w, dependency);
+        try entry(w, dependency, package_from_root);
     }
-    for (package.dev) |dependency| {
-        if (std.mem.eql(u8, dependency.name, package.name)) return error.DevDependencyNamedAsPackage;
-        try entry(w, dependency);
-    }
+    for ([_][]const manifest.Dependency{ package.dev, tools }, [_][]const u8{ package_from_root, "" }) |dependencies, from_root| for (dependencies) |dependency| {
+        if (std.mem.eql(u8, dependency.name, package.name)) return error.NamedAsPackage;
+        try entry(w, dependency, from_root);
+    };
     try w.writeAll("    },\n}\n");
     return out.toOwnedSlice();
 }
 
-fn entry(w: *std.Io.Writer, dependency: manifest.Dependency) !void {
+/// The way from the root to the package, two directories above it.
+const package_from_root = "../../";
+
+/// Writes one entry of the root's dependencies; a path is relative to the directory at
+/// `from_root`, itself relative to the root (`manifest.parse` refuses an absolute one, as Zig does).
+fn entry(w: *std.Io.Writer, dependency: manifest.Dependency, from_root: []const u8) !void {
     const lazy = if (dependency.lazy) ", .lazy = true" else "";
     switch (dependency.source) {
         .remote => |remote| try w.print("        .{f} = .{{ .url = \"{f}\", .hash = \"{f}\"{s} }},\n", .{ std.zig.fmtId(dependency.name), std.zig.fmtString(remote.url), std.zig.fmtString(remote.hash), lazy }),
-        // A path is relative to the package (`manifest.parse` refuses an absolute one, as Zig
-        // does); the root sits two directories below it.
-        .path => |path| try w.print("        .{f} = .{{ .path = \"../../{f}\"{s} }},\n", .{ std.zig.fmtId(dependency.name), manifest.portable(path), lazy }),
+        .path => |path| try w.print("        .{f} = .{{ .path = \"{s}{f}\"{s} }},\n", .{ std.zig.fmtId(dependency.name), from_root, manifest.portable(path), lazy }),
     }
 }
 
@@ -79,9 +83,9 @@ fn sameSource(x: manifest.Source, y: manifest.Source) bool {
     };
 }
 
-/// The root's `build.zig`: each dev dependency's build script as a declaration
-/// of the `tools` it passes (analyzed only where `dev` uses it), then the call.
-pub fn buildText(a: std.mem.Allocator, package: manifest.Manifest) ![]u8 {
+/// The root's `build.zig`: the build script of each dev dependency and each of `tools` as a
+/// declaration of the `tools` it passes (analyzed only where `dev` uses it), then the call.
+pub fn buildText(a: std.mem.Allocator, package: manifest.Manifest, tools: []const manifest.Dependency) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
     try w.writeAll(
@@ -89,12 +93,14 @@ pub fn buildText(a: std.mem.Allocator, package: manifest.Manifest) ![]u8 {
         \\const std = @import("std");
         \\
     );
-    for (package.dev) |dependency| try w.print("pub const {f} = @import(\"{f}\");\n", .{ std.zig.fmtId(dependency.name), std.zig.fmtString(dependency.name) });
+    for ([_][]const manifest.Dependency{ package.dev, tools }) |dependencies| for (dependencies) |dependency| {
+        try w.print("pub const {f} = @import(\"{f}\");\n", .{ std.zig.fmtId(dependency.name), std.zig.fmtString(dependency.name) });
+    };
     try w.print(
         \\const package = @import("{f}");
         \\
         \\pub fn build(b: *std.Build) void {{
-        \\    if (!@hasDecl(package, "dev")) @compileError("build.zig has no `pub fn dev(b: *std.Build, tools: type) void`, which bay runs with the dev dependencies");
+        \\    if (!@hasDecl(package, "dev")) @compileError("build.zig has no `pub fn dev(b: *std.Build, tools: type) void`, which bay runs with the dev dependencies and the tools");
         \\    package.dev(b, @This());
         \\}}
         \\
@@ -119,12 +125,12 @@ fn fingerprint(name: []const u8, package: []const u8) u64 {
 
 /// Writes the root under `package_dir`, touching a file only when its text changes,
 /// so an unchanged manifest leaves Zig's configure cache warm.
-pub fn write(io: std.Io, a: std.mem.Allocator, package_dir: std.Io.Dir, package: manifest.Manifest, pinned: ?select.Place.Remote) !void {
+pub fn write(io: std.Io, a: std.mem.Allocator, package_dir: std.Io.Dir, package: manifest.Manifest, pinned: ?select.Place.Remote, tools: []const manifest.Dependency) !void {
     try package_dir.createDirPath(io, directory);
     var dir = try package_dir.openDir(io, directory, .{});
     defer dir.close(io);
-    try writeIfChanged(io, a, dir, "build.zig.zon", try manifestText(a, package, pinned));
-    try writeIfChanged(io, a, dir, "build.zig", try buildText(a, package));
+    try writeIfChanged(io, a, dir, "build.zig.zon", try manifestText(a, package, pinned, tools));
+    try writeIfChanged(io, a, dir, "build.zig", try buildText(a, package, tools));
 }
 
 fn writeIfChanged(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, name: []const u8, text: []const u8) !void {
@@ -146,13 +152,13 @@ test "the root depends on the package and each dev dependency" {
         .{ .name = "tool", .source = .{ .remote = .{ .url = "git+https://example.org/tool#v1", .hash = "tool-0.1.0-AAAA" } } },
         .{ .name = "local", .source = .{ .path = "../local" } },
     } };
-    const text = try manifestText(a, package, null);
+    const text = try manifestText(a, package, null, &.{});
     const parsed = try manifest.parse(a, try a.dupeSentinel(u8, text, 0));
     try std.testing.expectEqualStrings(root_name, parsed.name);
     try std.testing.expect(std.mem.find(u8, text, ".demo = .{ .path = \"../..\" }") != null);
     try std.testing.expect(std.mem.find(u8, text, ".local = .{ .path = \"../../../local\" }") != null);
     try std.testing.expect(std.mem.find(u8, text, ".hash = \"tool-0.1.0-AAAA\"") != null);
-    const build = try buildText(a, package);
+    const build = try buildText(a, package, &.{});
     try std.testing.expect(std.mem.find(u8, build, "pub const tool = @import(\"tool\");") != null);
     try std.testing.expect(std.mem.find(u8, build, "const package = @import(\"demo\");") != null);
 }
@@ -164,11 +170,38 @@ test "the fingerprint carries the checksum Zig checks" {
     try std.testing.expect(value != fingerprint(root_name, "other"));
 }
 
-test "a dev dependency cannot take the package's own name" {
+test "the root reaches each tool by the path of its copy, lazy as it was, and passes its build script" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const package: manifest.Manifest = .{ .name = "demo", .minimum_zig_version = null, .normal = &.{}, .dev = &.{.{ .name = "demo", .source = .{ .path = "x" } }} };
-    try std.testing.expectError(error.DevDependencyNamedAsPackage, manifestText(arena.allocator(), package, null));
+    const a = arena.allocator();
+    const package: manifest.Manifest = .{ .name = "demo", .minimum_zig_version = null, .normal = &.{}, .dev = &.{.{ .name = "lib", .source = .{ .path = "../lib" } }} };
+    const copy = "tools" ++ std.Io.Dir.path.sep_str ++ "gate-0123456789abcdef" ++ std.Io.Dir.path.sep_str ++ "gate-0.2.0";
+    const tools: []const manifest.Dependency = &.{
+        .{ .name = "gate", .source = .{ .path = copy } },
+        .{ .name = "fix-it", .source = .{ .path = "tools/fix/fix-0.1.0" }, .lazy = true },
+    };
+    const parsed = try manifest.parse(a, try a.dupeSentinel(u8, try manifestText(a, package, null, tools), 0));
+    try std.testing.expectEqual(4, parsed.normal.len);
+    try std.testing.expectEqualStrings("../../../lib", parsed.normal[1].source.path);
+    try std.testing.expectEqualStrings("gate", parsed.normal[2].name);
+    try std.testing.expectEqualStrings("tools/gate-0123456789abcdef/gate-0.2.0", parsed.normal[2].source.path);
+    try std.testing.expect(!parsed.normal[2].lazy);
+    try std.testing.expectEqualStrings("tools/fix/fix-0.1.0", parsed.normal[3].source.path);
+    try std.testing.expect(parsed.normal[3].lazy);
+    const build = try buildText(a, package, tools);
+    for ([_][]const u8{ "pub const lib = @import(\"lib\");", "pub const gate = @import(\"gate\");", "pub const @\"fix-it\" = @import(\"fix-it\");" }) |line| {
+        try std.testing.expect(std.mem.find(u8, build, line) != null);
+    }
+}
+
+test "neither a dev dependency nor a tool can take the package's own name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const named: []const manifest.Dependency = &.{.{ .name = "demo", .source = .{ .path = "x" } }};
+    const developed: manifest.Manifest = .{ .name = "demo", .minimum_zig_version = null, .normal = &.{}, .dev = named };
+    try std.testing.expectError(error.NamedAsPackage, manifestText(arena.allocator(), developed, null, &.{}));
+    const alone: manifest.Manifest = .{ .name = "demo", .minimum_zig_version = null, .normal = &.{}, .dev = &.{} };
+    try std.testing.expectError(error.NamedAsPackage, manifestText(arena.allocator(), alone, null, named));
 }
 
 test "the root carries the package's own dependencies, a name in both lists once" {
@@ -177,7 +210,7 @@ test "the root carries the package's own dependencies, a name in both lists once
     const a = arena.allocator();
     const shipped: manifest.Dependency = .{ .name = "fault", .source = .{ .remote = .{ .url = "git+https://example.org/fault#v1", .hash = "fault-0.1.0-AAAA" } }, .lazy = true };
     const package: manifest.Manifest = .{ .name = "demo", .minimum_zig_version = null, .normal = &.{ shipped, .{ .name = "core", .source = .{ .path = "../core" } } }, .dev = &.{shipped} };
-    const text = try manifestText(a, package, null);
+    const text = try manifestText(a, package, null, &.{});
     try std.testing.expectEqual(1, std.mem.count(u8, text, ".fault = "));
     try std.testing.expect(std.mem.find(u8, text, ".hash = \"fault-0.1.0-AAAA\", .lazy = true") != null);
     try std.testing.expect(std.mem.find(u8, text, ".core = .{ .path = \"../../../core\" }") != null);
@@ -186,7 +219,7 @@ test "the root carries the package's own dependencies, a name in both lists once
     // One name pinned two ways is two dependencies under one name: refused.
     const other: manifest.Dependency = .{ .name = "fault", .source = .{ .remote = .{ .url = "git+https://example.org/fault#v2", .hash = "fault-0.2.0-BBBB" } } };
     const split: manifest.Manifest = .{ .name = "demo", .minimum_zig_version = null, .normal = &.{shipped}, .dev = &.{other} };
-    try std.testing.expectError(error.PinnedTwiceDifferently, manifestText(a, split, null));
+    try std.testing.expectError(error.PinnedTwiceDifferently, manifestText(a, split, null, &.{}));
 }
 
 test "a lazy dev dependency stays lazy in the root, so Zig fetches it only when a build asks" {
@@ -195,7 +228,7 @@ test "a lazy dev dependency stays lazy in the root, so Zig fetches it only when 
     const a = arena.allocator();
     const emulator: manifest.Dependency = .{ .name = "emulator", .source = .{ .remote = .{ .url = "git+https://example.org/emulator#v1", .hash = "emulator-1.0.0-AAAA" } }, .lazy = true };
     const package: manifest.Manifest = .{ .name = "demo", .minimum_zig_version = null, .normal = &.{}, .dev = &.{emulator} };
-    const parsed = try manifest.parse(a, try a.dupeSentinel(u8, try manifestText(a, package, null), 0));
+    const parsed = try manifest.parse(a, try a.dupeSentinel(u8, try manifestText(a, package, null, &.{}), 0));
     for (parsed.normal) |dependency| if (std.mem.eql(u8, dependency.name, "emulator")) return std.testing.expect(dependency.lazy);
     return error.TestExpectedEqual;
 }

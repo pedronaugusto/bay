@@ -22,6 +22,7 @@ const licenses = @import("licenses.zig");
 const audit = @import("audit.zig");
 const say = @import("say.zig");
 const steps = @import("steps.zig");
+const tool_graph = @import("tool_graph.zig");
 const own = @import("own");
 const release = @import("release.zig");
 const tidying = @import("tidy.zig");
@@ -91,7 +92,7 @@ pub const Cli = struct {
             .init = .{ .help = "Make the package here one bay develops, adding only what is missing; zig init first where there is no package" },
             .version = .{ .help = "The version of bay" },
             .fix = .{ .help = "Rewrite the sources as the build's `fix` step does (preflight's: glint's fixes, the Zig release's deprecations among them), again until a pass changes nothing; the arguments go to zig build" },
-            .step = .{ .help = "The step from the package's build, or else from its development build, which has the dev dependencies; the arguments go to zig build" },
+            .step = .{ .help = "The step from the package's build, or else from its development build, which has the dev dependencies and the tools; the arguments go to zig build" },
         },
         .examples = &.{
             .{ .command = "bay add https://github.com/pedronaugusto/aegis", .help = "Pin a dependency at its newest release" },
@@ -520,26 +521,45 @@ const Where = enum { package, development };
 /// Runs zig build in the package, or in its development root, and returns its exit code.
 fn zigBuild(env: Env, where: Where, before: []const []const u8, after: []const []const u8) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    return built(env, parsed, try buildable(env, parsed), where, before, after);
+    var builds = try buildable(env, parsed);
+    return built(env, parsed, &builds, where, before, after);
 }
+
+/// What the package's builds are made of: its own graph, and for the development build the
+/// graph of each of its tools.
+const Builds = struct {
+    own: resolve.Resolution,
+    /// Its tools, once something asked for them.
+    known: ?[]const tool_graph.Tool = null,
+
+    /// The tools a build of `where` runs: the package's own build has none and resolves none,
+    /// so nothing about a tool can stop it.
+    fn tools(builds: *Builds, where: Where) ![]const tool_graph.Tool {
+        if (where == .package) return &.{};
+        if (builds.known) |resolved| return resolved;
+        const resolved = try tool_graph.resolveAll(builds.own.input, builds.own.store);
+        builds.known = resolved;
+        return resolved;
+    }
+};
 
 /// The package's graph resolved, and every package in it fetched, for a build;
 /// a build never writes the manifest, so one that disagrees with the selection
 /// is refused.
-fn buildable(env: Env, parsed: manifest.Manifest) !resolve.Resolution {
+fn buildable(env: Env, parsed: manifest.Manifest) !Builds {
     const resolution = try resolveHere(env, parsed);
     if (resolution.raises.len != 0) {
         for (resolution.raises) |raise| try say.note(env.io, "{s} is pinned below the selection: {s}", .{ raise.from.name, try tidying.describe(resolution, raise.to) });
         try say.fail(env.io, "build.zig.zon disagrees with the selection; bay tidy writes it", .{});
     }
-    return resolution;
+    return .{ .own = resolution };
 }
 
 /// Runs zig build over a resolved graph.
-fn built(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, where: Where, before: []const []const u8, after: []const []const u8) !u8 {
+fn built(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, before: []const []const u8, after: []const []const u8) !u8 {
     // The lazy prebuilts the build asks for are known only once it is listed with the same arguments.
-    if ((try bringPrebuilts(env, resolution, where)).count() != 0) _ = try listingOf(env, parsed, resolution, where, before, after);
-    const argv = try buildArgv(env, parsed, resolution, where, before, after);
+    if ((try bringPrebuilts(env, builds, where)).count() != 0) _ = try listingOf(env, parsed, builds, where, before, after);
+    const argv = try buildArgv(env, parsed, builds, where, before, after);
     var child = std.process.spawn(env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = env.environ }) catch |err|
         try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
     return say.exited(env.io, env.zig, try child.wait(env.io));
@@ -551,14 +571,23 @@ fn built(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, wh
 /// never running without it.
 const asks_lazy = "info: fetching lazy dependency ";
 
-/// The lazy prebuilts a build may ask for that Zig does not have, by hash.
-const Lazy = std.array_hash_map.String(select.Place.Remote);
+/// The lazy prebuilts a build may ask for that Zig does not have, by hash, each with the store
+/// that brings it: a tool's checks its NuGet pins with that tool's own cloak.
+const Lazy = std.array_hash_map.String(struct { remote: select.Place.Remote, packages: *store.Store });
 
 /// The prebuilts a build of `where` always takes, those not lazy, brought into Zig's cache
-/// before it configures, as Zig fetches none; the lazy ones not there yet are returned, for
-/// `listingOf` to bring as the build asks for them.
-fn bringPrebuilts(env: Env, resolution: resolve.Resolution, where: Where) !Lazy {
+/// before it configures, as Zig fetches none, its tools' among them; the lazy ones not there
+/// yet are returned, for `listingOf` to bring as the build asks for them.
+fn bringPrebuilts(env: Env, builds: *Builds, where: Where) !Lazy {
     var lazy: Lazy = .empty;
+    try bringGraph(env, builds.own, where, &lazy);
+    // A tool is built as it ships.
+    for (try builds.tools(where)) |tool| try bringGraph(env, tool.resolution, .package, &lazy);
+    return lazy;
+}
+
+/// `bringPrebuilts` of one graph; what it finds lazy goes in `lazy`.
+fn bringGraph(env: Env, resolution: resolve.Resolution, where: Where, lazy: *Lazy) !void {
     for ([_][]const select.Revision{ resolution.graph.mains.values(), resolution.graph.selected.values() }) |revisions| for (revisions) |revision| for (revision.pins) |pin| {
         const remote = switch (pin.place) {
             .remote => |remote| remote,
@@ -568,21 +597,20 @@ fn bringPrebuilts(env: Env, resolution: resolve.Resolution, where: Where) !Lazy 
         if (remote.prebuilt == null or (where == .package and pin.dev)) continue;
         if (!pin.lazy) {
             _ = try resolution.store.directoryOf(remote);
-        } else if (!try resolution.store.withZig(remote.hash)) try lazy.put(env.a, remote.hash, remote);
+        } else if (!try resolution.store.withZig(remote.hash)) try lazy.put(env.a, remote.hash, .{ .remote = remote, .packages = resolution.store });
     };
-    return lazy;
 }
 
 /// Brings the prebuilts of `lazy` that a build's `stderr` says it asked for, and takes them out
 /// of it; whether there was one.
-fn bringAsked(resolution: resolve.Resolution, lazy: *Lazy, stderr: []const u8) !bool {
+fn bringAsked(lazy: *Lazy, stderr: []const u8) !bool {
     var brought = false;
     var lines = std.mem.splitScalar(u8, stderr, '\n');
     while (lines.next()) |line| {
         const at = std.mem.find(u8, line, asks_lazy) orelse continue;
         const hash = std.mem.trim(u8, line[at + asks_lazy.len ..], " \r");
         const asked = lazy.fetchSwapRemove(hash) orelse continue;
-        _ = try resolution.store.directoryOf(asked.value);
+        _ = try asked.value.packages.directoryOf(asked.value.remote);
         brought = true;
     }
     return brought;
@@ -592,8 +620,8 @@ fn bringAsked(resolution: resolve.Resolution, lazy: *Lazy, stderr: []const u8) !
 /// build: `configured` false when the build does not configure, its error in `stderr`.
 const Listing = struct { configured: bool, term: std.process.Child.Term, stdout: []const u8, stderr: []const u8 };
 
-fn stepsOf(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, where: Where) !Listing {
-    return listingOf(env, parsed, resolution, where, &.{}, &.{});
+fn stepsOf(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where) !Listing {
+    return listingOf(env, parsed, builds, where, &.{}, &.{});
 }
 
 /// The listing of a build run with `before` and `after` (`buildArgv`), the prebuilts it takes
@@ -601,15 +629,15 @@ fn stepsOf(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, 
 /// prebuilt's URL, which it cannot fetch: each is brought and the build listed again, since a
 /// configuration may ask for another once it has the first. One nothing asks for is never
 /// fetched: another host's, or another option's.
-fn listingOf(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, where: Where, before: []const []const u8, after: []const []const u8) !Listing {
-    var lazy = try bringPrebuilts(env, resolution, where);
-    const argv = try buildArgv(env, parsed, resolution, where, try std.mem.concat(env.a, []const u8, &.{ before, &.{"-l"} }), after);
+fn listingOf(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, before: []const []const u8, after: []const []const u8) !Listing {
+    var lazy = try bringPrebuilts(env, builds, where);
+    const argv = try buildArgv(env, parsed, builds, where, try std.mem.concat(env.a, []const u8, &.{ before, &.{"-l"} }), after);
     while (true) {
         const listed = intake.run(env.a, env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = env.environ, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
             try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
         const stderr = listed.stderr.readForParse();
         // Each turn takes one from `lazy` or is the last.
-        if (try bringAsked(resolution, &lazy, stderr)) continue;
+        if (try bringAsked(&lazy, stderr)) continue;
         return .{ .configured = listed.term == .exited and listed.term.exited == 0, .term = listed.term, .stdout = listed.stdout.readForParse(), .stderr = stderr };
     }
 }
@@ -625,7 +653,7 @@ fn unconfigured(env: Env, listed: Listing) !u8 {
 
 /// The zig build command line over a resolved graph: `before` ahead of the
 /// development build's own arguments, `after` behind them.
-fn buildArgv(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution, where: Where, before: []const []const u8, after: []const []const u8) ![]const []const u8 {
+fn buildArgv(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, before: []const []const u8, after: []const []const u8) ![]const []const u8 {
     // Zig runs in the package's directory, as Cargo runs a crate's tests in its own:
     // what a build runs (a test, a tool) reads the package's files by their path in
     // it, as under plain `zig build`, whichever root builds it. The development root
@@ -633,13 +661,14 @@ fn buildArgv(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution
     const build_root = if (where == .development) try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory }) else env.package;
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(env.a, &.{ env.zig, "build" });
-    try argv.appendSlice(env.a, try resolution.forks(if (where == .development) .development else .package));
+    try argv.appendSlice(env.a, try builds.own.forks(if (where == .development) .development else .package));
     try argv.appendSlice(env.a, before);
     if (where == .development) {
+        const tools = try tool_graph.reached(env.a, try builds.tools(where));
         var dir = try env.dir();
         defer dir.deinit(env.io);
-        root.write(env.io, env.a, dir.borrow().*, parsed, resolution.packagePin()) catch |err| switch (err) {
-            error.DevDependencyNamedAsPackage => try say.fail(env.io, "a dev dependency is named {s}, the package's own name", .{parsed.name}),
+        root.write(env.io, env.a, dir.borrow().*, parsed, builds.own.packagePin(), tools) catch |err| switch (err) {
+            error.NamedAsPackage => try say.fail(env.io, "a dev dependency or a tool is named {s}, the package's own name", .{parsed.name}),
             error.PinnedTwiceDifferently => try say.fail(env.io, "a name is pinned differently in .dependencies and .dev_dependencies: one name is one dependency", .{}),
             else => |e| return e,
         };
@@ -719,7 +748,8 @@ fn vendorCommand(env: Env, all_hosts: bool) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
     const resolution = try resolveHere(env, parsed);
     try graph.vendor(resolution, if (all_hosts) .all_hosts else .this_host);
-    return configured(env, parsed, resolution);
+    var builds: Builds = .{ .own = resolution };
+    return configured(env, parsed, &builds);
 }
 
 /// Writes the package's manifest; `--locked` refuses, since it would change.
@@ -783,14 +813,14 @@ fn writeChanged(env: Env, text: []const u8) !bool {
 fn regenerate(env: Env) !void {
     if (env.locked) return;
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    const resolution = try buildable(env, parsed);
-    switch (try generator(env, parsed, resolution)) {
+    var builds = try buildable(env, parsed);
+    switch (try generator(env, parsed, &builds)) {
         .none => {},
         .unconfigured => |failed| {
             try say.relay(env.io, failed.listed.stderr);
             try say.note(env.io, "the {t} build does not configure with these pins, so what it makes from them (its `generate` step) is not made again: bay tidy makes it once it configures", .{failed.build});
         },
-        .step => |where| if (try built(env, parsed, resolution, where, &.{"generate"}, &.{}) != 0)
+        .step => |where| if (try built(env, parsed, &builds, where, &.{"generate"}, &.{}) != 0)
             try say.fail(env.io, "the pins are written, but `generate` failed: what the build makes from them is not", .{}),
     }
 }
@@ -803,10 +833,10 @@ const Generator = union(enum) { none, unconfigured: Unconfigured, step: Where };
 /// A build that did not configure, and Zig's listing of it: what it wrote and how it ended.
 const Unconfigured = struct { build: Where, listed: Listing };
 
-fn generator(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution) !Generator {
-    const builds: []const Where = if (parsed.dev.len == 0) &.{.package} else &.{ .package, .development };
-    for (builds) |build| {
-        const listed = try stepsOf(env, parsed, resolution, build);
+fn generator(env: Env, parsed: manifest.Manifest, builds: *Builds) !Generator {
+    const roots: []const Where = if (parsed.developed()) &.{ .package, .development } else &.{.package};
+    for (roots) |build| {
+        const listed = try stepsOf(env, parsed, builds, build);
         if (!listed.configured) return .{ .unconfigured = .{ .build = build, .listed = listed } };
         if (steps.listed(listed.stdout, "generate")) return .{ .step = build };
     }
@@ -838,12 +868,12 @@ fn planTidy(env: Env) !u8 {
     var planned = env;
     const copy = try tidiedCopy(env, tidied);
     planned.package = copy.package;
-    const resolution = try buildable(planned, parsed);
-    const generates = try generator(planned, parsed, resolution);
+    var builds = try buildable(planned, parsed);
+    const generates = try generator(planned, parsed, &builds);
     // Run as tidy would run it once the pins are written: the step reads what follows from
     // them, the config its tool reads among it.
     const generated: u8 = switch (generates) {
-        .step => |where| try built(planned, parsed, resolution, where, &.{"generate"}, &.{}),
+        .step => |where| try built(planned, parsed, &builds, where, &.{"generate"}, &.{}),
         else => 0,
     };
     // The copy goes once used; one a failure leaves is replaced by the next dry run's.
@@ -893,12 +923,12 @@ fn step(env: Env, name: []const u8, args: []const []const u8) !u8 {
     // Resolved first: the listing configures the build, and Zig must find every
     // package there, a fork's and a git-fetched one's too, as the build will.
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    const resolution = try buildable(env, parsed);
-    const listed = try stepsOf(env, parsed, resolution, .package);
+    var builds = try buildable(env, parsed);
+    const listed = try stepsOf(env, parsed, &builds, .package);
     if (!listed.configured) return unconfigured(env, listed);
-    if (steps.listed(listed.stdout, name)) return built(env, parsed, resolution, .package, &.{name}, args);
-    if (parsed.dev.len == 0) try say.fail(env.io, "the package has no step '{s}' and no dev dependencies", .{name});
-    return built(env, parsed, resolution, .development, &.{name}, args);
+    if (steps.listed(listed.stdout, name)) return built(env, parsed, &builds, .package, &.{name}, args);
+    if (!parsed.developed()) try say.fail(env.io, "the package has no step '{s}', no dev dependencies and no tools", .{name});
+    return built(env, parsed, &builds, .development, &.{name}, args);
 }
 
 /// How many passes `bay fix` makes before it calls the fixes unsettled: a fix that exposes
@@ -966,19 +996,25 @@ fn contentDigest(_: void, bytes: []const u8) error{}!Digest {
     return digest;
 }
 
-/// `bay fetch`: every prebuilt of the graph brought into Zig's cache, lazy or not, as
-/// Zig fetches none, then both builds configured, so Zig fetches what each takes on
+/// `bay fetch`: every prebuilt of the graph and of its tools' brought into Zig's cache, lazy or
+/// not, as Zig fetches none, then both builds configured, so Zig fetches what each takes on
 /// this host.
 fn fetchAll(env: Env) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    const resolution = try buildable(env, parsed);
+    var builds = try buildable(env, parsed);
+    try fetchPrebuilts(builds.own);
+    for (try builds.tools(.development)) |tool| try fetchPrebuilts(tool.resolution);
+    return configured(env, parsed, &builds);
+}
+
+/// Brings every prebuilt `resolution` read into Zig's cache.
+fn fetchPrebuilts(resolution: resolve.Resolution) !void {
     for (resolution.graph.read.values()) |revision| switch (revision.place) {
         .remote => |remote| if (remote.prebuilt != null) {
             _ = try resolution.store.directoryOf(remote);
         },
         .directory => {},
     };
-    return configured(env, parsed, resolution);
 }
 
 /// Configures the package's build and its development build, so Zig fetches into
@@ -986,10 +1022,10 @@ fn fetchAll(env: Env) !u8 {
 /// configuration asks for. A lazy package only another host's build or another
 /// option asks for is not fetched (`zig build --fetch=all` fetched it, and a riscv64
 /// machine's root file system has links Windows makes only with a privilege).
-fn configured(env: Env, parsed: manifest.Manifest, resolution: resolve.Resolution) !u8 {
+fn configured(env: Env, parsed: manifest.Manifest, builds: *Builds) !u8 {
     for ([_]Where{ .package, .development }) |where| {
-        if (where == .development and parsed.dev.len == 0) continue;
-        const listed = try stepsOf(env, parsed, resolution, where);
+        if (where == .development and !parsed.developed()) continue;
+        const listed = try stepsOf(env, parsed, builds, where);
         if (!listed.configured) return unconfigured(env, listed);
     }
     return 0;
@@ -1497,7 +1533,7 @@ test {
     _ = store;
     _ = tidying;
     _ = toolchain;
-    _ = @import("tool_graph.zig");
+    _ = tool_graph;
     _ = @import("tree.zig");
     _ = @import("upstream.zig");
     _ = workspace;

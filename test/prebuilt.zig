@@ -262,6 +262,64 @@ test "a build brings the prebuilts it takes: one not lazy before it runs, a lazy
     try std.testing.expect(asked.kept(&f));
 }
 
+test "a development build brings the prebuilts its tools are built from, a lazy one only when a tool's configuration asks for it, and the package's build none of them" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const a = f.a;
+    var brought: [3]Published = undefined;
+    var served: [3]Served = undefined;
+    const names = [_][]const u8{ "always", "asked", "unasked" };
+    for (&brought, &served, names) |*published, *file, name| {
+        published.* = try .init(&f, try a.print("{s}-1", .{name}), &.{
+            .{ .path = "LICENSE", .body = "MIT License\n" },
+            .{ .path = "lib/data.zig", .body = try a.print("pub const text = \"the tool holds the {s} one\";\n", .{name}) },
+        });
+        file.* = .{ .path = try a.print("/{s}-1.tar.gz", .{name}), .body = published.archive };
+    }
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(f.io, .{});
+    defer listener.deinit(f.io);
+    var server = try f.io.concurrent(serve, .{ f.io, &listener, &served });
+    defer server.cancel(f.io) catch {};
+    var pins: std.ArrayList(u8) = .empty;
+    for (brought, served, names, 0..) |published, file, name, i| {
+        try pins.appendSlice(a, try published.pin(&f, name, try a.print("bay+http://127.0.0.1:{d}{s}", .{ listener.socket.address.getPort(), file.path }), ".none", i != 0));
+    }
+    // The tool's program holds the prebuilt always taken and the one its configuration asks for.
+    try consumer(&f, "gate", pins.items,
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    if (b.option(bool, "more", "Take the third prebuilt too") orelse false) _ = b.lazyDependency("unasked", .{});
+        \\    const always = b.dependency("always", .{});
+        \\    const asked = b.dependency("asked", .{});
+        \\    const m = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = b.graph.host });
+        \\    m.addImport("data", b.createModule(.{ .root_source_file = always.path("lib/data.zig") }));
+        \\    m.addImport("asked", b.createModule(.{ .root_source_file = asked.path("lib/data.zig") }));
+        \\    b.installArtifact(b.addExecutable(.{ .name = "gate", .root_module = m }));
+        \\}
+        \\
+    );
+    try f.write("gate", "src/main.zig", "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"{s}\\n{s}\\n\", .{ @import(\"data\").text, @import(\"asked\").text }); }");
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    const manifest = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", a, .limited(1 << 16));
+    const close = std.mem.findLast(u8, manifest, "}").?; // safe: the fixture's manifest ends in a brace
+    try f.write("app", "build.zig.zon", try a.print("{s}, .tools = .{{ {s} }} }}\n", .{ std.mem.trimEnd(u8, manifest[0..close], " "), try f.pin("gate", "gate") }));
+    const build = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig", a, .limited(1 << 16));
+    try f.write("app", "build.zig", try a.print("{s}pub fn dev(b: *std.Build, _: type) void {{\n    b.step(\"gate\", \"Run the gate\").dependOn(&b.addRunArtifact(b.dependency(\"gate\", .{{}}).artifact(\"gate\")).step);\n}}\n", .{build}));
+
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "build", "run" })));
+    for (brought) |published| try std.testing.expect(!published.kept(&f));
+    const ran = try f.bay("app", &.{"gate"});
+    if (!succeeded(ran)) std.debug.print("{s}\n", .{ran.stderr});
+    try std.testing.expect(succeeded(ran));
+    for (names[0..2]) |name| try std.testing.expect(std.mem.find(u8, ran.stderr, try a.print("the tool holds the {s} one", .{name})) != null);
+    for (brought, [_]bool{ true, true, false }) |published, kept| try std.testing.expectEqual(kept, published.kept(&f));
+    // Fetched, all of them are there, as another host's build may ask for any.
+    try std.testing.expect(succeeded(try f.bay("app", &.{"fetch"})));
+    for (brought) |published| try std.testing.expect(published.kept(&f));
+}
+
 test "a package's step, named first and alone, has every prebuilt its build takes, one asked for after another too" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

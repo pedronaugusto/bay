@@ -122,6 +122,11 @@ pub const Manifest = struct {
         return found;
     }
 
+    /// Whether the package has a development build of its own to run: a dev dependency or a tool.
+    pub fn developed(m: Manifest) bool {
+        return m.dev.len + m.tools.len != 0;
+    }
+
     /// Where the list `kind` is kept.
     fn slot(m: *Manifest, kind: Kind) *[]const Dependency {
         return switch (kind) {
@@ -787,6 +792,15 @@ fn refusedTwice(comptime list: []const u8) !void {
     try std.testing.expectError(error.NamedTwice, parse(a, listed ++ "x = .{ .url = \"https://example.org/x.tar.gz\", .hash = \"x-0.1.0-AAAA\" } } }"));
     const apart = try parse(a, listed ++ "y = .{ .path = \"../x\" } } }");
     try std.testing.expectEqualStrings("y", apart.tools[0].name);
+}
+
+test "a package with a dev dependency or a tool has a development build, and one with neither has not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expect(!(try parse(a, ".{ .name = .demo, .dependencies = .{ .x = .{ .path = \"../x\" } }, .dev_dependencies = .{}, .tools = .{} }")).developed());
+    try std.testing.expect((try parse(a, ".{ .name = .demo, .dev_dependencies = .{ .x = .{ .path = \"../x\" } } }")).developed());
+    try std.testing.expect((try parse(a, ".{ .name = .demo, .tools = .{ .x = .{ .path = \"../x\" } } }")).developed());
 }
 
 test "ensureList adds an empty list once" {

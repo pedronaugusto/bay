@@ -13,13 +13,17 @@ const Io = std.Io;
 const manifest = @import("manifest.zig");
 const nuget_signature = @import("nuget_signature.zig");
 const resolve = @import("resolve.zig");
+const root_directory = @import("root.zig").directory;
 const say = @import("say.zig");
 const select = @import("select.zig");
 const store = @import("store.zig");
 
 /// Where the copies are written, under the package: a directory for each tool and graph, in it
-/// one for each package.
-pub const directory = ".zig-cache/bay/tools";
+/// one for each package. It is in the development root, which reaches the copies by path.
+pub const directory = root_directory ++ "/" ++ from_root;
+
+/// `directory`, relative to the development root.
+const from_root = "tools";
 
 /// A tool of the package, its graph resolved.
 pub const Tool = struct {
@@ -56,6 +60,18 @@ pub fn resolveAll(input: resolve.Input, packages: *const store.Store) ![]const T
         return err;
     };
     return tools;
+}
+
+/// `tools` as the development root depends on them, their copies written: each under its name in
+/// `.tools`, by the path of its copy from the root, lazy as its entry is.
+pub fn reached(a: std.mem.Allocator, tools: []const Tool) ![]const manifest.Dependency {
+    const entries = try a.alloc(manifest.Dependency, tools.len);
+    for (entries, tools) |*entry, tool| entry.* = .{
+        .name = tool.entry.name,
+        .lazy = tool.entry.lazy,
+        .source = .{ .path = try std.Io.Dir.path.join(a, &.{ from_root, try tool.write() }) },
+    };
+    return entries;
 }
 
 fn resolveOne(input: resolve.Input, packages: *const store.Store, entry: manifest.Dependency) !Tool {
@@ -331,6 +347,29 @@ test "a tool's copies name each other by path, lazy as they were, and an archive
             try std.testing.expectEqualStrings(data, dependency.source.remote.hash);
             try std.testing.expectEqualStrings("https://example.invalid/data.tar.gz", dependency.source.remote.url);
         }
+    }
+}
+
+test "the development root is given each tool by its name in the list, at its copy, lazy as its entry is" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: Packages = try .init(a);
+    defer p.deinit();
+    const gate = try p.pinned("gate", "0.2.0", 'A', "");
+    try p.write("app/own", "own", "0.1.0", "");
+    // Under a name of the package's choosing.
+    const checker = try std.mem.replaceOwned(u8, a, gate, ".gate = ", ".checker = ");
+    try p.write("app", "app", "0.1.0", try a.print(".tools = .{{ {s}.own = .{{ .path = \"own\", .lazy = true }} }}", .{checker}));
+    const entries = try reached(a, try toolsOf(&p));
+    try std.testing.expectEqual(2, entries.len);
+    try std.testing.expectEqualStrings("checker", entries[0].name);
+    try std.testing.expect(!entries[0].lazy);
+    try std.testing.expectEqualStrings("own", entries[1].name);
+    try std.testing.expect(entries[1].lazy);
+    for (entries, [_][]const u8{ "gate", "own" }) |entry, name| {
+        const copy = (try store.manifestAt(p.io, a, try p.path(try a.print("app/{s}/{s}", .{ root_directory, entry.source.path })))).?;
+        try std.testing.expectEqualStrings(name, copy.name);
     }
 }
 

@@ -94,6 +94,7 @@ const release_halves_list = [2][]const Share{
         } },
         .{ .root = "test/prebuilt.zig", .tests = &.{
             "a build brings the prebuilts it takes: one not lazy before it runs, a lazy one only when its configuration asks for it",
+            "a development build brings the prebuilts its tools are built from, a lazy one only when a tool's configuration asks for it, and the package's build none of them",
             "a prebuilt whose publisher signs with OpenPGP is pinned by the key file its package ships, and brought again by it",
             "a prebuilt pin is brought by bay fetch, checked by its digest and its publisher's signature, and built from",
         } },
@@ -182,7 +183,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     // tier runs in jobs of its own (ci/workflow.json): a train's tests build each member's
     // tree with Zig at every pin it moves, a build runner each at std's floor, which one
     // hosted ci job could not hold beside the rest (land/bay-tiers' ci run 46183799418).
-    const ci_tests = b.step("test-ci", "Run the tests the hosted test jobs run: the units, resolution, vendoring and upgrades end to end, and one release");
+    const ci_tests = b.step("test-ci", "Run the tests the hosted test jobs run: the units, resolution, tools, vendoring and upgrades end to end, and one release");
     const release_tests = b.step("test-release", "Run the nightly tier's heavy leg: bay release end to end (one package's release, a train's run and its plan), workspaces, installs and prebuilts");
     // In the two fixed halves the nightly tier runs as jobs of their own (test/release_halves.zig).
     const release_halves = [2]*std.Build.Step{ b.step("test-release-1", "Run the first half of test-release, a nightly job"), b.step("test-release-2", "Run the second half of test-release, a nightly job") };
@@ -303,7 +304,7 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     // by hand (`-Dtest-filter`) runs each binary's matches in the first half.
     const Run = struct { root: []const u8, into: *std.Build.Step, filters: []const []const u8 };
     var runs: std.ArrayList(Run) = .empty;
-    for ([_][]const u8{ "test/resolution.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig", "test/pin_tags.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = step, .filters = filters }) catch @panic("OOM");
+    for ([_][]const u8{ "test/resolution.zig", "test/tools.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig", "test/pin_tags.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = step, .filters = filters }) catch @panic("OOM");
     if (filters.len != 0) {
         for ([_][]const u8{ "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/workspace.zig", "test/install.zig", "test/prebuilt.zig" }) |root| runs.append(b.allocator, .{ .root = root, .into = release_halves[0], .filters = filters }) catch @panic("OOM");
     } else {
