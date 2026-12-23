@@ -45,6 +45,9 @@
 
 ### Fixed
 
+- A prebuilt's archive and a NuGet root are on the disk before they are kept by their digest: each was renamed unsynced,
+  and a machine that lost power could keep an empty file under it. Two bays that fetch one root at once each write a file
+  of their own.
 - An artifact proves a release only where the run that made it is of the repository's own code: `bay release` counts no
   other for a tier and refuses a `release-<file>` of another, and `bay audit releases` names a tag whose run is not.
 - `bay outdated` names a package whose repository or newest release could not be read among those it did not check, and `bay audit` names it and fails, as what it retracts is not known; `bay add` and `bay install` of a repository's URL whose tags could not be listed are refused. Each took a repository that could not be read for one with no release: nothing was retracted, everything was at its newest, and the default branch was fetched.

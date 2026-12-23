@@ -6,6 +6,7 @@
 //! own dependencies or tools has its cloak's tool instead (`chosen`).
 const std = @import("std");
 const builtin = @import("builtin");
+const airlock = @import("airlock");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const manifest = @import("manifest.zig");
@@ -89,7 +90,8 @@ pub fn check(c: Context, client: *download.Client, package: []const u8, url: []c
 }
 
 /// The root certificate, kept by its SHA-256 in bay's data directory: fetched once (and always
-/// when `fresh`), held to its digest every time.
+/// when `fresh`), held to its digest every time, and written whole and synced under a name of its
+/// own before it is given that one, so bays that fetch it at once write no file of each other's.
 fn rootFile(c: Context, client: *download.Client, root: manifest.NugetRoot, fresh: bool) ![]const u8 {
     const io = c.io;
     const a = c.a;
@@ -107,9 +109,7 @@ fn rootFile(c: Context, client: *download.Client, root: manifest.NugetRoot, fres
     try say.note(io, "downloading {s}", .{root.url});
     const bytes = download.getAlloc(client, a, root.url, .{ .limit = largest_root }) catch |err| try say.fail(io, "could not download the root {s}: {t}", .{ root.url, err });
     if (!holds(bytes, root.sha256)) try say.fail(io, "{s} is not the root its pin names: its SHA-256 differs", .{root.url});
-    const partial = try a.print("{s}.partial", .{path});
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = bytes });
-    try Io.Dir.rename(.cwd(), partial, .cwd(), path, io);
+    _ = try airlock.writeFile(io, .cwd(), path, bytes, .{});
     return path;
 }
 
@@ -205,6 +205,51 @@ fn exists(io: Io, path: []const u8) !bool {
 }
 
 const testing = std.testing;
+
+test "a root is kept by its digest once its bytes are on the disk, and one that could not be synced is not kept" {
+    const seam = @import("airlock.testing");
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var environ: std.process.Environ.Map = .init(a);
+    // bay's data directory, as each system names it.
+    for ([_][]const u8{ "XDG_DATA_HOME", "LOCALAPPDATA" }) |name| try environ.put(name, top);
+    const certificate = "a root certificate";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(certificate, &digest, .{});
+    // The first file's sync fails, and no later one does: on Darwin a barrier, the flush being
+    // its directory's.
+    const file_sync: seam.Call = if (builtin.target.os.tag.isDarwin()) .sync_barrier else seam.data_sync;
+    const disk = try seam.Seam.create(std.testing.allocator, io, .{ .plan = &.{seam.fail(file_sync, 1, seam.io_error)} });
+    defer disk.destroy();
+    const c: Context = .{ .io = disk.io(), .a = a, .environ = &environ, .zig = "zig" };
+    var client: download.Client = try .init(a, io, &environ);
+    defer client.deinit();
+    var publisher: download.Loopback = try .init(io);
+    defer publisher.deinit(io);
+    const root: manifest.NugetRoot = .{ .url = try a.print("{s}/root.der", .{try publisher.url(a)}), .sha256 = digest };
+    const answer = try a.print("HTTP/1.1 200 OK\r\ncontent-length: {d}\r\nconnection: close\r\n\r\n{s}", .{ certificate.len, certificate });
+    const roots = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, &environ), "prebuilt", "roots" });
+    for ([_]bool{ false, true }) |synced| {
+        const thread = try std.Thread.spawn(.{}, download.Loopback.answer, .{ &publisher, io, answer });
+        const got = rootFile(c, &client, root, false);
+        thread.join();
+        if (synced) {
+            try std.testing.expectEqualStrings(certificate, try Io.Dir.cwd().readFileAlloc(io, try got, a, .limited(1024)));
+        } else try std.testing.expectError(error.InputOutput, got);
+        // What is there is the root, or nothing: no part of one under any name.
+        var dir = try Io.Dir.cwd().openDir(io, roots, .{ .iterate = true });
+        defer dir.close(io);
+        var entries = dir.iterate();
+        var held: usize = 0;
+        while (try entries.next(io)) |_| held += 1;
+        try std.testing.expectEqual(@intFromBool(synced), held);
+    }
+}
 
 test "the check's program is taken by the name Zig installs it under, on each system bay runs on" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

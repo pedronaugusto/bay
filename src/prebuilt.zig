@@ -8,6 +8,7 @@
 const std = @import("std");
 const strand = @import("strand");
 const intake = @import("intake.zig");
+const airlock = @import("airlock");
 const Io = std.Io;
 const Sha512 = std.crypto.hash.sha2.Sha512;
 const manifest = @import("manifest.zig");
@@ -184,7 +185,10 @@ const Fetched = struct { archive: archive.Authenticated, expected: archive.Expec
 
 /// The archive downloaded, no longer than `expected` says when a pin gives it (else than
 /// `largest`, and taken as served), then authenticated by its digest and by `publisher`,
-/// whose key file is found where `word` says: kept in `kept` by its SHA-256 only once both hold.
+/// whose key file is found where `word` says: kept in `kept` by its SHA-256 only once both hold,
+/// its bytes on the disk before that name is. It is written to one name whatever it is, since a
+/// pin being made knows its digest only once it is here: a fetch that stops leaves one partial
+/// download at most, which the next writes over.
 fn fetchArchive(c: Context, https: []const u8, kept: []const u8, expected: ?archive.Expected, word: manifest.Publisher, publisher: manifest.Publisher) !Fetched {
     const io = c.io;
     const a = c.a;
@@ -202,6 +206,7 @@ fn fetchArchive(c: Context, https: []const u8, kept: []const u8, expected: ?arch
             else => |e| return e,
         };
         try writer.interface.flush();
+        _ = try airlock.syncFile(io, file, .{});
     }
     const checked = expected orelse try digestOf(c, partial);
     const vouched: archive.Publisher = switch (word) {
@@ -231,7 +236,7 @@ fn fetchArchive(c: Context, https: []const u8, kept: []const u8, expected: ?arch
     // A pin being written (no digest yet) takes the root from its URL, not from what bay keeps.
     if (signed_root) |root| try nuget_signature.check(.{ .io = io, .a = a, .environ = c.environ, .zig = c.zig, .cloak = c.cloak }, &client, partial, https, root, expected == null);
     const path = try std.Io.Dir.path.join(a, &.{ kept, try a.print("{x}", .{&checked.sha256}) });
-    try Io.Dir.rename(.cwd(), partial, .cwd(), path, io);
+    _ = try airlock.rename(io, .cwd(), partial, .cwd(), path, .{});
     return .{ .archive = .{ .path = path, .format = authenticated.format }, .expected = checked };
 }
 
@@ -450,6 +455,45 @@ const recorded_registration =
 const recorded_catalog =
     \\{"id":"Microsoft.Direct3D.D3D12","version":"1.619.6","packageHash":"V7Lh8h7KdHNjYEZZOEofKRaxDWseDIOMgIZduG+bEBUEFHy+mBZRnKD5DDgKLrSweW08mbpgJ8UoIYZWiDiLkw==","packageHashAlgorithm":"SHA512"}
 ;
+
+test "a download is kept by its digest once its bytes are on the disk, and one that could not be synced is not kept" {
+    const seam = @import("airlock.testing");
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const kept = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var environ: std.process.Environ.Map = .init(a);
+    const archived = "\x1f\x8bas a gzip begins";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(archived, &digest, .{});
+    const name = try a.print("{x}", .{&digest});
+    // The first file's sync fails, and no later one does.
+    const disk = try seam.Seam.create(testing.allocator, io, .{ .plan = &.{seam.fail(seam.data_sync, 1, seam.io_error)} });
+    defer disk.destroy();
+    const c: Context = .{ .io = disk.io(), .a = a, .environ = &environ, .zig = "zig" };
+    var publisher: download.Loopback = try .init(io);
+    defer publisher.deinit(io);
+    const url = try a.print("{s}/archive", .{try publisher.url(a)});
+    const answer = try a.print("HTTP/1.1 200 OK\r\ncontent-length: {d}\r\nconnection: close\r\n\r\n{s}", .{ archived.len, archived });
+    for ([_]bool{ false, true }) |synced| {
+        const thread = try std.Thread.spawn(.{}, download.Loopback.answer, .{ &publisher, io, answer });
+        const got = fetchArchive(c, url, kept, null, .none, .none);
+        thread.join();
+        if (!synced) {
+            try testing.expectError(error.InputOutput, got);
+            try testing.expectError(error.FileNotFound, tmp.dir.access(io, name, .{}));
+            try testing.expectEqual(0, disk.count(.rename));
+            continue;
+        }
+        try testing.expectEqualSlices(u8, &digest, &(try got).expected.sha256);
+        try testing.expectEqualStrings(archived, try tmp.dir.readFileAlloc(io, name, a, .limited(1024)));
+        // Its name is synced after it, by the same rename.
+        try testing.expect(disk.count(.rename) != 0);
+    }
+}
 
 test "nuget.org's index, registration and catalog give the package's SHA-512" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

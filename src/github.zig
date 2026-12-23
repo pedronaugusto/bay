@@ -652,7 +652,7 @@ pub fn releaseNotes(api: Api, repository: []const u8, tag: []const u8, problem: 
 
 test "a look at GitHub whose connection goes silent is unanswered at its deadline, where it waited for good" {
     const io = std.testing.io;
-    var silent: download.Silent = try .init(io);
+    var silent: download.Loopback = try .init(io);
     defer silent.deinit(io);
     // A request given up leaves its connection to the arena, as bay's own allocator holds it.
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

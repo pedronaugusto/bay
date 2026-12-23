@@ -1,4 +1,6 @@
 const std = @import("std");
+/// airlock's build, for its test seam.
+const airlock_build = @import("airlock");
 const zon = @import("build.zig.zon");
 
 /// The bay program: std, aegis, airlock, ensign, hold and warp; the `changelog` module, std and aegis; and `zig_store`, aegis and airlock. Its tests are
@@ -276,6 +278,7 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     check.dependOn(&store_test.step);
     const unit_module = program(b, package, target, optimize);
     unit_module.addImport("shakedown", shakedown);
+    unit_module.addImport("airlock.testing", airlock_build.testing(package.dependency("airlock", .{ .target = target, .optimize = optimize }), shakedown));
     unit_module.addImport("link", link);
     const unit = b.addTest(.{ .root_module = unit_module, .filters = filters });
     const run_unit = b.addRunArtifact(unit);

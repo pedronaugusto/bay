@@ -256,8 +256,9 @@ checked against what the publisher signs.
   case folding). A link inside the tree is kept as Zig keeps it, and refused by name on a host that cannot make links;
   a link out of the tree, by its target's names or through the links on them, is refused. The unpack stops past the
   size the hash records.
-- **Kept by digest** in `<data>/prebuilt/<sha256>`, written under a `.partial` name behind a lock; the tree goes into
-  Zig's cache by `zig fetch <dir>`, so a cleared cache refills from the archive with no network.
+- **Kept by digest** in `<data>/prebuilt/<sha256>`, written under another name behind a lock and synced before it is
+  given that one, as a NuGet root is; the tree goes into Zig's cache by `zig fetch <dir>`, so a cleared cache refills
+  from the archive with no network.
 - **Fetched only when a build needs it.** A non-lazy prebuilt is brought before `zig build`. For a lazy one Zig lacks,
   bay first runs the same build with `-l`, reads the `info: fetching lazy dependency <hash>` lines configure prints
   for what it needs, fetches those, again while the build with them asks for another, then builds. The steps of a build

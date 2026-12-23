@@ -340,29 +340,13 @@ test "a request sends the caller's headers beside bay's, and takes the body up t
 
 test "a body shorter than its answer declares is refused, and one whole, chunked or ended by its connection is taken" {
     const io = std.testing.io;
-    const Serve = struct {
-        fn run(s: *Io.net.Server, answer: []const u8) void {
-            const stream = s.accept(std.testing.io) catch return;
-            defer stream.close(std.testing.io);
-            var in: [4096]u8 = undefined;
-            var reader = stream.reader(std.testing.io, &in);
-            // The request read to its blank line, so the close after the answer resets nothing.
-            var last: [4]u8 = @splat(0);
-            while (!std.mem.eql(u8, &last, "\r\n\r\n")) {
-                @memmove(last[0..3], last[1..4]);
-                last[3] = reader.interface.takeByte() catch return;
-            }
-            var out: [256]u8 = undefined;
-            var writer = stream.writer(std.testing.io, &out);
-            writer.interface.writeAll(answer) catch return;
-            writer.interface.flush() catch return;
-        }
-    };
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var environ: std.process.Environ.Map = .init(a);
-    const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var server: Loopback = try .init(io);
+    defer server.deinit(io);
+    const url = try a.print("{s}/", .{try server.url(a)});
     for ([_]struct { answer: []const u8, body: ?[]const u8 }{
         .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\nabc", .body = null },
         .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n", .body = null },
@@ -370,12 +354,10 @@ test "a body shorter than its answer declares is refused, and one whole, chunked
         .{ .answer = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n", .body = "abc" },
         .{ .answer = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nabc", .body = "abc" },
     }) |case| {
-        var server = try loopback.listen(io, .{});
-        defer server.deinit(io);
-        const thread = try std.Thread.spawn(.{}, Serve.run, .{ &server, case.answer });
+        const thread = try std.Thread.spawn(.{}, Loopback.answer, .{ &server, io, case.answer });
         var client: Client = try .init(a, io, &environ);
         defer client.deinit();
-        const got = getAlloc(&client, a, try a.print("http://127.0.0.1:{d}/", .{server.socket.address.getPort()}), .{ .limit = 16 });
+        const got = getAlloc(&client, a, url, .{ .limit = 16 });
         thread.join();
         if (case.body) |body| try std.testing.expectEqualStrings(body, try got) else try std.testing.expectError(error.Reported, got);
     }
@@ -503,29 +485,47 @@ test "a fetch the network fails twice is asked again and answers, and one the se
     try std.testing.expectEqual(4, down.tries);
 }
 
-/// A server on the loopback that never answers, as a connection gone silent: it listens and
-/// accepts nothing, so the system completes each connection from its backlog and the request
-/// sent on it waits for good. For the tests of what a request does then.
-pub const Silent = struct {
+/// A server on the loopback, for the tests of what a request does. It accepts nothing until a
+/// test has it `answer`: the system completes each connection from its backlog, and the request
+/// sent on it waits for good, as on a connection gone silent.
+pub const Loopback = struct {
     server: aegis.own.Server,
 
-    pub fn init(io: Io) !Silent {
+    pub fn init(io: Io) !Loopback {
         const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
         return .{ .server = .init(try loopback.listen(io, .{})) };
     }
 
-    pub fn url(s: *Silent, a: std.mem.Allocator) ![]const u8 {
+    pub fn url(s: *Loopback, a: std.mem.Allocator) ![]const u8 {
         return a.print("http://127.0.0.1:{d}", .{s.server.borrow().socket.address.getPort()});
     }
 
-    pub fn deinit(s: *Silent, io: Io) void {
+    /// Takes one connection, reads its request to its blank line, so the close after the answer
+    /// resets nothing, and sends `response` as it is written: a thread's work beside the request.
+    pub fn answer(s: *Loopback, io: Io, response: []const u8) void {
+        const stream = s.server.borrowMut().accept(io) catch return;
+        defer stream.close(io);
+        var in: [4096]u8 = undefined;
+        var reader = stream.reader(io, &in);
+        var last: [4]u8 = @splat(0);
+        while (!std.mem.eql(u8, &last, "\r\n\r\n")) {
+            @memmove(last[0..3], last[1..4]);
+            last[3] = reader.interface.takeByte() catch return;
+        }
+        var out: [256]u8 = undefined;
+        var writer = stream.writer(io, &out);
+        writer.interface.writeAll(response) catch return;
+        writer.interface.flush() catch return;
+    }
+
+    pub fn deinit(s: *Loopback, io: Io) void {
         s.server.deinit(io);
     }
 };
 
 test "a request whose connection goes silent is unanswered at its deadline, asked again, and then refused, where it waited for good" {
     const io = std.testing.io;
-    var silent: Silent = try .init(io);
+    var silent: Loopback = try .init(io);
     defer silent.deinit(io);
     // A request given up leaves its connection to the arena, as bay's own allocator holds it.
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
