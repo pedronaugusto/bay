@@ -29,14 +29,29 @@ pub const Input = struct {
     a: std.mem.Allocator,
     environ: *const std.process.Environ.Map,
     zig: []const u8,
-    /// The package's absolute directory.
+    /// The directory bay writes in, absolute: the package it runs in, whose `zig-pkg` and
+    /// `.zig-cache/bay` hold what the build takes.
     package: []const u8,
+    /// The directory of the root, absolute: the package whose graph is resolved, from which its
+    /// path dependencies are read. `package` itself, but where the root is a package the one bay
+    /// runs in builds with.
+    root: []const u8,
+    /// The root's manifest.
     parsed: manifest.Manifest,
     /// Other packages developed with this one (a workspace): absolute directories.
     members: []const []const u8 = &.{},
-    /// Whether the package's development takes part: not for an install, which
-    /// builds the package as anything depending on it would, as `cargo install` does.
+    /// Whether the root's development takes part.
     development: bool = true,
+
+    /// The input of an install: the root resolved as anything depending on it would build it,
+    /// as `cargo install` does. Its dependencies, its `.overrides` and its `.coexist` take part;
+    /// its development does not, nor any package developed beside it.
+    pub fn installed(input: Input) Input {
+        var alone = input;
+        alone.members = &.{};
+        alone.development = false;
+        return alone;
+    }
 };
 
 pub const Resolution = struct {
@@ -49,15 +64,15 @@ pub const Resolution = struct {
     /// to name the one hash of each package.
     raises: []const manifest.Repin,
 
-    /// The hash the package itself appears under, when something pins it: the
+    /// The hash the root itself appears under, when something pins it: the
     /// development root pins it so, with a fork to the working tree.
     pub fn packagePin(r: Resolution) ?select.Place.Remote {
-        const key = r.graph.keys.get(r.input.package).?; // safe: the package is a main module, read first
+        const key = r.graph.keys.get(r.input.root).?; // safe: the root is a main module, read first
         const place = r.places.get(key) orelse return null;
         return if (place == .remote) place.remote else null;
     }
 
-    /// The forks for one build, written under the package, as `--fork=` arguments
+    /// The forks for one build, written under the package bay runs in, as `--fork=` arguments
     /// relative to it. Only packages that build fetches by hash get one: Zig
     /// refuses a fork that matches nothing, and one it reaches only by a path
     /// (a workspace member's own directory) is built from there already.
@@ -93,9 +108,9 @@ pub const Resolution = struct {
         var seen: std.array_hash_map.String(void) = .empty;
         var fetched: std.array_hash_map.String(void) = .empty;
         var queue: std.ArrayList(select.Pin) = .empty;
-        try queue.appendSlice(a, try store.pins(a, r.input.package, r.input.parsed.normal));
+        try queue.appendSlice(a, try store.pins(a, r.input.root, r.input.parsed.normal));
         if (build == .development) {
-            try queue.appendSlice(a, try store.pins(a, r.input.package, r.input.parsed.dev));
+            try queue.appendSlice(a, try store.pins(a, r.input.root, r.input.parsed.dev));
             if (r.packagePin()) |pin| try queue.append(a, .{ .key = r.input.parsed.name, .place = .{ .remote = pin } });
         }
         var next: usize = 0;
@@ -111,7 +126,7 @@ pub const Resolution = struct {
     }
 
     /// The fork of one package, when its content differs from its one hash. A
-    /// main module other than the package itself (a workspace member, a
+    /// main module other than the root itself (a workspace member, a
     /// directory override) whose pins disagree with the selection is built from
     /// a copy of its working tree with only those pins rewritten: its manifest
     /// is its own to tidy, and no build needs it tidied first.
@@ -121,8 +136,8 @@ pub const Resolution = struct {
         const revision = r.graph.mains.get(key) orelse r.graph.selected.get(key).?; // safe: a placed key is main or selected
         const rewrites = try r.rewritesOf(revision);
         if (r.graph.mains.contains(key) and revision.place == .directory) {
-            // The package's own pins agree, or its build stops before any fork.
-            if (rewrites.len == 0 or std.mem.eql(u8, revision.place.directory, r.input.package)) return revision.place.directory;
+            // The root's own pins agree, or its build stops before any fork.
+            if (rewrites.len == 0 or std.mem.eql(u8, revision.place.directory, r.input.root)) return revision.place.directory;
             return try writeWorkingFork(r.input, revision, rewrites);
         }
         if (rewrites.len == 0) return null;
@@ -148,29 +163,36 @@ pub const Resolution = struct {
     }
 };
 
-/// Resolves the package's graph; a graph with no selection is refused in a sentence.
+/// Resolves the root's graph; a graph with no selection is refused in a sentence.
 pub fn resolve(input: Input) !Resolution {
+    return resolveFrom(input, try storeOf(input));
+}
+
+/// The store of `input`: the package's, with the root's own cloak.
+fn storeOf(input: Input) !*store.Store {
+    return store.Store.init(input.io, input.a, input.environ, input.zig, input.package, try nuget_signature.chosen(input.a, input.parsed, input.root));
+}
+
+/// `resolve`, the revisions read from `packages`.
+pub fn resolveFrom(input: Input, packages: *store.Store) !Resolution {
     const a = input.a;
-    const packages = try store.Store.init(input.io, a, input.environ, input.zig, input.package, try nuget_signature.chosen(a, input.parsed, input.package));
     var mains: std.ArrayList(select.Revision) = .empty;
     // Every package under development takes part with its development, as Go
     // counts each workspace module's tests: every member resolves one graph.
-    // The package as `input.parsed` has it, which a writing command resolves before it writes.
-    try mains.append(a, try store.revisionOf(input.io, a, input.package, .{ .directory = input.package }, input.parsed, input.development));
+    // The root as `input.parsed` has it, which a writing command resolves before it writes.
+    try mains.append(a, try store.revisionOf(input.io, a, input.root, .{ .directory = input.root }, input.parsed, input.development));
     for (input.members) |member| try mains.append(a, try store.developedAt(input.io, a, member));
     for (input.parsed.overrides) |override| try mains.append(a, switch (override.source) {
         .path => |path| main: {
-            const directory = try std.Io.Dir.path.resolveAlloc(a, &.{ input.package, path });
+            const directory = try std.Io.Dir.path.resolveAlloc(a, &.{ input.root, path });
             break :main try store.revisionAt(input.io, a, directory, .{ .directory = directory });
         },
         .remote => |remote| try store.revisionAt(input.io, a, try packages.directoryOf(.{ .url = remote.url, .hash = remote.hash }), .{ .remote = .{ .url = remote.url, .hash = remote.hash } }),
     });
     // What the root names itself decides between revisions that claim one version.
     var chosen: std.ArrayList([]const u8) = .empty;
-    for (input.parsed.lists(&manifest.Kind.graph) ++ [_][]const manifest.Dependency{input.parsed.overrides}) |dependencies| for (dependencies) |dependency| switch (dependency.source) {
-        .remote => |remote| try chosen.append(a, remote.hash),
-        .path => {},
-    };
+    for (manifest.Kind.graph) |kind| if (kind != .dev or input.development) try appendHashes(a, &chosen, input.parsed.list(kind));
+    try appendHashes(a, &chosen, input.parsed.overrides);
     const graph = try select.select(a, packages, &.{}, mains.items, .{ .coexist = try coexisting(input), .chosen = chosen.items });
     if (graph.problem) |problem| try refuse(a, input.io, graph, problem);
     var resolution: Resolution = .{ .input = input, .store = packages, .graph = graph, .places = try places(a, graph, chosen.items), .raises = &.{} };
@@ -188,27 +210,32 @@ pub fn resolve(input: Input) !Resolution {
 /// of one that its release will not contain never shows there; here it diverges, as there.
 pub fn selectAsReleased(input: Input, unmade: []const select.Unmade) !void {
     const a = input.a;
-    const packages = try store.Store.init(input.io, a, input.environ, input.zig, input.package, try nuget_signature.chosen(a, input.parsed, input.package));
-    var root = try store.revisionOf(input.io, a, input.package, .{ .directory = input.package }, input.parsed, input.development);
+    const packages = try storeOf(input);
+    var root = try store.revisionOf(input.io, a, input.root, .{ .directory = input.root }, input.parsed, input.development);
     root.pins = try onto(a, root.pins, unmade);
     var mains: std.ArrayList(select.Revision) = .empty;
     try mains.append(a, root);
     for (input.parsed.overrides) |override| try mains.append(a, switch (override.source) {
         .path => |path| main: {
-            const directory = try std.Io.Dir.path.resolveAlloc(a, &.{ input.package, path });
+            const directory = try std.Io.Dir.path.resolveAlloc(a, &.{ input.root, path });
             break :main try store.revisionAt(input.io, a, directory, .{ .directory = directory });
         },
         .remote => |remote| try store.revisionAt(input.io, a, try packages.directoryOf(.{ .url = remote.url, .hash = remote.hash }), .{ .remote = .{ .url = remote.url, .hash = remote.hash } }),
     });
     var chosen: std.ArrayList([]const u8) = .empty;
     for (root.pins) |pin| if (pin.place == .remote) try chosen.append(a, pin.place.remote.hash);
-    for (input.parsed.overrides) |dependency| switch (dependency.source) {
-        .remote => |remote| try chosen.append(a, remote.hash),
-        .path => {},
-    };
+    try appendHashes(a, &chosen, input.parsed.overrides);
     var batched: select.Batched(*store.Store) = .{ .inner = packages, .a = a, .unmade = unmade };
     const graph = try select.select(a, &batched, &.{}, mains.items, .{ .coexist = try coexisting(input), .chosen = chosen.items });
     if (graph.problem) |problem| try refuse(a, input.io, graph, problem);
+}
+
+/// Adds to `hashes` each hash `dependencies` pins.
+fn appendHashes(a: std.mem.Allocator, hashes: *std.ArrayList([]const u8), dependencies: []const manifest.Dependency) !void {
+    for (dependencies) |dependency| switch (dependency.source) {
+        .remote => |remote| try hashes.append(a, remote.hash),
+        .path => {},
+    };
 }
 
 /// `pins`, each pin of a package `unmade` names moved to its version commit.
@@ -282,7 +309,7 @@ fn materializable(r: Resolution) !void {
     try reachedByDirectory(r);
 }
 
-/// A main module other than the package (a workspace member) that the built
+/// A main module other than the root (a workspace member) that the built
 /// graph reaches by its directory is built from that directory with its own
 /// manifest's pins: Zig forks only what it fetches by hash. So its pins must be
 /// the selection's, and no pin may reach it by hash as well, which Zig would
@@ -290,12 +317,12 @@ fn materializable(r: Resolution) !void {
 fn reachedByDirectory(r: Resolution) !void {
     const a = r.input.a;
     const io = r.input.io;
-    // The pins Zig reads: every built revision's own, and the package's development ones.
+    // The pins Zig reads: every built revision's own, and the root's development ones.
     var read: std.ArrayList(select.Pin) = .empty;
     for (try builtPins(a, r.graph)) |pin| if (!pin.dev) try read.append(a, pin);
-    try read.appendSlice(a, try store.pins(a, r.input.package, r.input.parsed.dev));
+    try read.appendSlice(a, try store.pins(a, r.input.root, r.input.parsed.dev));
     for (r.graph.mains.keys(), r.graph.mains.values()) |key, main| {
-        if (main.place != .directory or std.mem.eql(u8, main.place.directory, r.input.package)) continue;
+        if (main.place != .directory or std.mem.eql(u8, main.place.directory, r.input.root)) continue;
         var by_directory = false;
         var by_hash = false;
         for (read.items) |pin| {
@@ -356,12 +383,12 @@ fn named(chosen: []const []const u8, key: []const u8) bool {
     return false;
 }
 
-/// The package's own pins that name another revision than the selection's:
+/// The root's own pins that name another revision than the selection's:
 /// its manifest is the one its build reads, so each must name the one hash.
 /// A member's pins are its own to tidy; its build reads a rewritten copy.
 fn raises(r: Resolution) ![]const manifest.Repin {
     var list: std.ArrayList(manifest.Repin) = .empty;
-    try raisesOf(r, &list, r.input.package, r.input.parsed);
+    try raisesOf(r, &list, r.input.root, r.input.parsed);
     return list.toOwnedSlice(r.input.a);
 }
 
@@ -562,6 +589,45 @@ pub fn clearTree(io: Io, a: std.mem.Allocator, root: []const u8) !void {
         error.DirNotEmpty => {},
         else => |e| return e,
     };
+}
+
+test "a root outside the package is resolved from its own directory, and what bay writes for it is in the package" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: @import("packages_fixture.zig").Packages = try .init(a);
+    defer p.deinit();
+    try p.write("app", "app", "0.1.0", "");
+    const old = try p.pinned("c", "0.1.0", 'A', "");
+    const new = try p.pinned("c", "0.1.1", 'A', "");
+    const behind = try p.pinned("behind", "0.1.0", 'A', try a.print(".dependencies = .{{ {s} }}", .{old}));
+    try p.write("elsewhere/part", "part", "0.1.0", "");
+    try p.write("elsewhere/gate", "gate", "0.1.0", try a.print(".dependencies = .{{ {s}{s}.part = .{{ .path = \"../part\" }} }}", .{ behind, new }));
+    const r = try resolveFrom(try p.input("elsewhere/gate"), try p.stored());
+    // Its path dependency is read beside it, and its pins from the package's store.
+    try std.testing.expect(r.graph.read.contains(try p.path("elsewhere/part")));
+    try std.testing.expectEqual(0, r.raises.len);
+    const forked = try r.forks(.package);
+    try std.testing.expectEqual(1, forked.len);
+    try std.testing.expect(std.mem.startsWith(u8, forked[0], try a.print("--fork={s}", .{try p.path("app/" ++ forks_directory)})));
+    try std.testing.expectError(error.FileNotFound, p.tmp.dir.access(p.io, "elsewhere/gate/.zig-cache", .{}));
+}
+
+test "what a root only develops with decides nothing of an install of it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: @import("packages_fixture.zig").Packages = try .init(a);
+    defer p.deinit();
+    // Two contents of c 0.1.0, one of them named by the root's development pin.
+    const one = try p.pinned("c", "0.1.0", 'A', "");
+    const x = try p.pinned("x", "0.1.0", 'A', try a.print(".dependencies = .{{ {s} }}", .{one}));
+    const y = try p.pinned("y", "0.1.0", 'A', try a.print(".dependencies = .{{ {s} }}", .{try p.pinned("c", "0.1.0", 'B', "")}));
+    try p.write("app", "app", "0.1.0", try a.print(".dependencies = .{{ {s}{s} }}, .dev_dependencies = .{{ {s} }}", .{ x, y, one }));
+    const input = try p.input("app");
+    const developed = try resolveFrom(input, try p.stored());
+    try std.testing.expectEqual(null, developed.graph.problem);
+    try std.testing.expectError(error.Reported, resolveFrom(input.installed(), try p.stored()));
 }
 
 test "a tree laid over another holds its own files and links, and none of the other's but what copying leaves out" {

@@ -23,8 +23,8 @@ pub fn list(r: resolve.Resolution, dev: bool) !void {
     // By place: lines of one package that coexist are each in the build, with a license of its own.
     var seen: std.array_hash_map.String(Listed) = .empty;
     var pending: std.ArrayList(select.Pin) = .empty;
-    try pending.appendSlice(a, try store.pins(a, r.input.package, r.input.parsed.normal));
-    if (dev) try pending.appendSlice(a, try store.pins(a, r.input.package, r.input.parsed.dev));
+    try pending.appendSlice(a, try store.pins(a, r.input.root, r.input.parsed.normal));
+    if (dev) try pending.appendSlice(a, try store.pins(a, r.input.root, r.input.parsed.dev));
     while (pending.pop()) |pin| {
         const revision = r.graph.resolve(pin.place) orelse continue;
         const entry = try seen.getOrPut(a, revision.place.key());

@@ -33,7 +33,7 @@ pub fn tree(r: resolve.Resolution, options: TreeOptions) !void {
         const dependencies = r.input.parsed.list(kind);
         if (dependencies.len == 0) continue;
         if (options.why == null) try say.out(r.input.io, "{s}{s}\n", .{ r.input.parsed.name, if (kind == .dev) " (development)" else "" });
-        for (try store.pins(a, r.input.package, dependencies)) |pin| try branch(r, pin, 1, &shown, &path, options.why);
+        for (try store.pins(a, r.input.root, dependencies)) |pin| try branch(r, pin, 1, &shown, &path, options.why);
     }
 }
 
@@ -219,11 +219,11 @@ fn upstreamOutdated(r: resolve.Resolution, key: []const u8, url: []const u8, unc
     return false;
 }
 
-/// How many patches the package keeps over the upstream it pins as `key`: the `.patch` files
+/// How many patches the root keeps over the upstream it pins as `key`: the `.patch` files
 /// in `patches/<key>`, where a package keeps the series retrofit applies in its build.
 fn patchesOf(r: resolve.Resolution, key: []const u8) !usize {
     const io = r.input.io;
-    var dir = Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(r.input.a, &.{ r.input.package, "patches", key }), .{ .iterate = true }) catch |err| switch (err) {
+    var dir = Io.Dir.cwd().openDir(io, try std.Io.Dir.path.join(r.input.a, &.{ r.input.root, "patches", key }), .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => return 0,
         else => |e| return e,
     };

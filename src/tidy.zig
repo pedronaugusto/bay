@@ -193,7 +193,7 @@ test "a nested manifest pins the package's prebuilt whole: what its archive is h
 
 /// The package's graph, resolved: a workspace's members are main modules beside it.
 pub fn resolved(input: Input, parsed: manifest.Manifest) !resolve.Resolution {
-    return resolve.resolve(.{ .io = input.io, .a = input.a, .environ = input.environ, .zig = input.zig, .package = input.package, .parsed = parsed, .members = try workspace.building(input.io, input.a, input.environ, input.package) });
+    return resolve.resolve(.{ .io = input.io, .a = input.a, .environ = input.environ, .zig = input.zig, .package = input.package, .root = input.package, .parsed = parsed, .members = try workspace.building(input.io, input.a, input.environ, input.package) });
 }
 
 /// A dependency's selected revision as a person reads it: name, version, hash.

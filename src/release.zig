@@ -1559,7 +1559,7 @@ fn resolvesAsReleased(c: Context, zig: []const u8, car: each.Car, parsed: manife
         revision.pins = try resolve.onto(c.a, revision.pins, unmade.items);
         try unmade.append(c.a, .{ .revision = revision, .head = .{ .repository = earlier.directory, .id = head } });
     }
-    resolve.selectAsReleased(.{ .io = c.io, .a = c.a, .environ = c.environ, .zig = zig, .package = car.directory, .parsed = parsed }, unmade.items) catch |err| switch (err) {
+    resolve.selectAsReleased(.{ .io = c.io, .a = c.a, .environ = c.environ, .zig = zig, .package = car.directory, .root = car.directory, .parsed = parsed }, unmade.items) catch |err| switch (err) {
         error.Reported => try say.fail(c.io, "{s}: its run on GitHub resolves it with its own pins, no workspace, and the batch members before it at their version commits, and would refuse it as said above, so the train would stop at it", .{car.name}),
         else => return err,
     };
