@@ -1555,6 +1555,7 @@ test {
     _ = manifest;
     _ = @import("minisign.zig");
     _ = @import("openpgp.zig");
+    _ = @import("plan.zig");
     _ = @import("prebuilt.zig");
     _ = @import("nuget_signature.zig");
     _ = published;
@@ -1562,6 +1563,7 @@ test {
     _ = remotes;
     _ = resolve;
     _ = root;
+    _ = @import("runners.zig");
     _ = say;
     _ = @import("select.zig");
     _ = @import("steps.zig");
