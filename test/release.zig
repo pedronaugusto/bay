@@ -381,6 +381,33 @@ test "a red gate tags nothing, pushes nothing, and puts the branch back" {
     try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
 }
 
+test "a package on GitHub whose ci.yml offers a release of its own and holds none of preflight's matrices is gated here" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    try w.package("p", "1.0.0", "");
+    try w.f.tmp.dir.createDirPath(w.f.io, "p/.github/workflows");
+    try w.f.write("p", ".github/workflows/ci.yml", "on:\n  workflow_dispatch:\n    inputs:\n      build:\n        type: choice\n        options: [debug, release]\n");
+    try w.f.write("p", "red", "");
+    try w.git("p", &.{ "add", "." });
+    try w.git("p", &.{ "commit", "--quiet", "-m", "A workflow of its own" });
+    const home = try w.path("ssh-home");
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "p.git" }) });
+    try w.f.env.put("SSH_HOME", home);
+    try w.git("p", &.{ "remote", "set-url", "origin", "git@github.com:o/p.git" });
+    try w.git("p", &.{ "push", "--quiet", "--set-upstream", "origin", "main", "--tags" });
+    try w.change("p", "### Added\n\n- A step.\n");
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    const result = try fake.release(&w, "p", "t", &.{});
+    try std.testing.expect(refused(result));
+    try expectContains(result.stderr, "the gate is red here (its output: ");
+    try std.testing.expectEqualStrings("v1.0.0", try w.out("p", &.{ "tag", "--list" }));
+    try expectLacks(try w.out("p", &.{ "ls-remote", "origin" }), "v1.1.0");
+}
+
 test "a release whose version commit cannot be made leaves the tree as it was, and what it wrote in a git tree it names" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

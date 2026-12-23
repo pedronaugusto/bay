@@ -672,6 +672,8 @@ test "a release tier compiled apart is proved by its compiled jobs too, each sha
     try std.testing.expectEqualStrings("test (windows-latest, Debug) shard 2/2", lacking[3]);
     try std.testing.expectError(error.Unreadable, requiredOf(a, relic_ci, &problem));
     try std.testing.expectEqualStrings("it names no job of its release tier", problem.what);
+    // The tier's matrix with no job in it names none either.
+    try std.testing.expectError(error.Unreadable, requiredOf(a, "      release-matrix: >-\n        {\"include\":[]}\n", &problem));
 }
 
 /// What the runs of one tier at a commit show: one ended green (its page); one whose gate is
