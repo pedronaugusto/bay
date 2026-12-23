@@ -1001,13 +1001,13 @@ test "a tag's Proved-by lines name its runs in order, and a tag without one name
 
 /// `bay audit releases`: whether each release tag of the package's repository on GitHub is one
 /// `bay release` made. A release made so is an annotated tag whose `Proved-by:` lines name runs
-/// on GitHub of one commit, each green and each with the artifact the plan at that commit says a
-/// tier's green run leaves, that between them ran every job of its release tier, the commit the
-/// tagged one or in its history; and a GitHub Release whose notes name the same runs. The tags
-/// before the first release proved so came before the rule: they are named once, as history. A
-/// later one whose runs' commit holds no plan is named once too, as one whose jobs are not read,
-/// and falls short by the rest alone. Each that does is named with what it lacks. True when none
-/// does.
+/// on GitHub of one commit, each of the repository's own code, green, and with the artifact the
+/// plan at that commit says a tier's green run leaves, that between them ran every job of its
+/// release tier, the commit the tagged one or in its history; and a GitHub Release whose notes
+/// name the same runs. The tags before the first release proved so came before the rule: they are
+/// named once, as history. A later one whose runs' commit holds no plan is named once too, as one
+/// whose jobs are not read, and falls short by the rest alone. Each that does is named with what
+/// it lacks. True when none does.
 pub fn audit(c: Context) !bool {
     const remote = try auditedRemote(c);
     const url = try must(c, &.{ "remote", "get-url", remote });
@@ -1129,8 +1129,8 @@ fn tagMessage(c: Context, remote: []const u8, tag: ReleaseTag) ![]const u8 {
 }
 
 /// What an audit finds of a release tag under the rule: each thing it lacks, said, and whether the
-/// commit its runs ran on holds a plan, by which their jobs are read (true of a tag with no run to
-/// read, which lacks that).
+/// commit its runs ran on holds a plan, by which their jobs are read (true of a tag with no run of
+/// the repository's own to read, which lacks that).
 const Audited = struct { lacks: []const []const u8, planned: bool };
 
 /// What a release tag under the rule lacks (`Audited`); nothing where it has all.
@@ -1158,6 +1158,11 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
                 continue;
             },
         };
+        // One of another repository's code proves nothing, whatever it is named with or ran on.
+        if (!ran.own()) {
+            try lacks.append(c.a, try c.a.print("its run {s} is not of {s}'s own code, so it proves nothing", .{ page, repository }));
+            continue;
+        }
         // Only a green run on the runs' one commit counts toward the release tier's jobs.
         var counts = true;
         if (!std.mem.eql(u8, ran.conclusion orelse "", "success")) {
@@ -1185,19 +1190,12 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
                 continue;
             },
         };
-        // The tier whose gate the run passed: the one whose artifact it holds, where the run is of
-        // the repository's own code.
-        var foreign = false;
+        // The tier whose gate the run passed: the one whose artifact it holds.
         const tier = for (uploaded) |artifact| {
-            const passed = try planned.provenBy(c.a, artifact.name, ran.head_sha) orelse continue;
-            if (artifact.ownRun(null)) break passed;
-            foreign = true;
+            if (try planned.provenBy(c.a, artifact.name, ran.head_sha)) |passed| break passed;
         } else {
             const wanted = try planned.artifact(c.a, "<tier>", abbreviated(ran.head_sha));
-            try lacks.append(c.a, if (foreign)
-                try c.a.print("its run {s} is not of {s}'s own code, so its {s} proves nothing", .{ page, repository, wanted })
-            else
-                try c.a.print("its run {s} holds no {s}: no tier's gate passed in it", .{ page, wanted }));
+            try lacks.append(c.a, try c.a.print("its run {s} holds no {s}: no tier's gate passed in it", .{ page, wanted }));
             continue;
         };
         if (counts) try tiers.append(c.a, .{ .name = tier.name, .jobs = tier.jobs, .seen = .{ .green = page } });

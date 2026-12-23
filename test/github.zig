@@ -12,6 +12,7 @@ test "a release tier's run and jobs are read: preflight's, 50 jobs, a skipped on
     try std.testing.expectEqual(50, (try github.readJobs(a, @embedFile("github/preflight-release-green.jobs.json"))).len);
     const run = try github.readRun(a, @embedFile("github/preflight-release-green.run.json"));
     try std.testing.expect(run.completed());
+    try std.testing.expect(run.own());
     try std.testing.expectEqualStrings("success", run.conclusion.?);
 }
 

@@ -288,9 +288,23 @@ pub const Run = struct {
     created_at: []const u8 = "",
     /// Which attempt of the run this is: one, then one more for each re-run.
     run_attempt: u32 = 1,
+    /// The repository it ran in, and the one its code is of. The second is null where that one is
+    /// gone.
+    repository: ?Named = null,
+    head_repository: ?Named = null,
+
+    const Named = struct { id: u64 };
 
     pub fn completed(ran: Run) bool {
         return std.mem.eql(u8, ran.status orelse return false, "completed");
+    }
+
+    /// Whether it is of the repository's own code: a repository lists the runs another one's pull
+    /// request starts too. A run that does not name both repositories is not.
+    pub fn own(ran: Run) bool {
+        const ran_in = ran.repository orelse return false;
+        const code_of = ran.head_repository orelse return false;
+        return ran_in.id == code_of.id;
     }
 };
 
@@ -502,6 +516,22 @@ pub const Artifact = struct {
         return if (commit) |sha| std.mem.eql(u8, made.head_sha, sha) else true;
     }
 };
+
+test "a run is the repository's own only where it says its code is" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { named: []const u8, own: bool }{
+        .{ .named = ",\"repository\":{\"id\":1,\"name\":\"r\"},\"head_repository\":{\"id\":1,\"name\":\"r\"}", .own = true },
+        .{ .named = ",\"repository\":{\"id\":1},\"head_repository\":{\"id\":2}", .own = false },
+        .{ .named = ",\"repository\":{\"id\":1},\"head_repository\":null", .own = false },
+        .{ .named = ",\"head_repository\":{\"id\":1}", .own = false },
+        .{ .named = "", .own = false },
+    }) |case| {
+        const ran = try readRun(a, try a.print("{{\"id\":5,\"head_sha\":\"0f1e\"{s}}}", .{case.named}));
+        try std.testing.expectEqual(case.own, ran.own());
+    }
+}
 
 test "an artifact is the repository's own only where its run says its code is, at the commit asked" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

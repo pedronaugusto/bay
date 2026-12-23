@@ -1137,9 +1137,9 @@ test "bay audit releases names each tag since the first proved release that bay 
     };
     var routes: std.ArrayList(FakeGitHub.Route) = .empty;
     for (listed) |run| {
-        const artifacts = if (run.proof) try a.print("{{\"artifacts\":[{{\"name\":\"preflight-{s}-{s}\",\"workflow_run\":{{\"id\":{s},\"repository_id\":1,\"head_repository_id\":{s},\"head_sha\":\"{s}\"}}}}]}}", .{ run.tier, run.on, run.id, if (run.elsewhere) "2" else "1", run.on }) else "{\"artifacts\":[{\"name\":\"toolchain-linux\"}]}";
+        const artifacts = if (run.proof) try a.print("{{\"artifacts\":[{{\"name\":\"preflight-{s}-{s}\",\"workflow_run\":{{\"id\":{s},\"head_sha\":\"{s}\"}}}}]}}", .{ run.tier, run.on, run.id, run.on }) else "{\"artifacts\":[{\"name\":\"toolchain-linux\"}]}";
         try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}/artifacts", .{run.id}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = artifacts }}) });
-        try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}", .{run.id}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"id\":{s},\"head_sha\":\"{s}\",\"status\":\"completed\",\"conclusion\":\"{s}\"}}", .{ run.id, run.on, run.conclusion }) }}) });
+        try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}", .{run.id}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"id\":{s},\"head_sha\":\"{s}\",\"status\":\"completed\",\"conclusion\":\"{s}\",\"repository\":{{\"id\":1}},\"head_repository\":{{\"id\":{s}}}}}", .{ run.id, run.on, run.conclusion, if (run.elsewhere) "2" else "1" }) }}) });
     }
     const notes = [_][2][]const u8{
         .{ "v1.1.0", "{\"body\":\"- A fix.\\n\\nProved by the runs on GitHub of the head it is cut from: https://github.com/o/h/actions/runs/11, https://github.com/o/h/actions/runs/13\"}" },
@@ -1156,7 +1156,7 @@ test "bay audit releases names each tag since the first proved release that bay 
     try expectContains(said, "v1.2.0: a lightweight tag, which names no run; no GitHub Release\n");
     const unrun = "source checks, test (macos-latest, ReleaseSafe) in none of them";
     try expectContains(said, try a.print("v1.3.0: its runs ran not every job of the release tier at {s}: {s}; a GitHub Release whose notes name not the runs its tag names, which bay release did not make\n", .{ commits[2][0..12], unrun }));
-    try expectContains(said, try a.print("v1.4.0: its run {s}32 ended failure, not green; its run {s}32 ran on {s}, not on {s} as the runs before it; its run {s}33 holds no preflight-<tier>-{s}: no tier's gate passed in it; its run {s}34 is not of o/h's own code, so its preflight-<tier>-{s} proves nothing; its runs ran not every job of the release tier at {s}: {s}\n", .{ runs, runs, commits[3][0..12], commits[2][0..12], runs, commits[2][0..12], runs, commits[2][0..12], commits[2][0..12], unrun }));
+    try expectContains(said, try a.print("v1.4.0: its run {s}32 ended failure, not green; its run {s}32 ran on {s}, not on {s} as the runs before it; its run {s}33 holds no preflight-<tier>-{s}: no tier's gate passed in it; its run {s}34 is not of o/h's own code, so it proves nothing; its runs ran not every job of the release tier at {s}: {s}\n", .{ runs, runs, commits[3][0..12], commits[2][0..12], runs, commits[2][0..12], runs, commits[2][0..12], unrun }));
     try expectContains(said, "o/h: 3 of 4 releases since are not as bay release makes them\n");
     try std.testing.expectEqualStrings("", try w.out("fresh", &.{ "tag", "--list" }));
     // No route went unanswered: every request was one the audit makes.
@@ -1189,11 +1189,11 @@ test "bay audit releases names once the tags cut from a head that holds no ci/pl
     try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "h.git" }) });
     try w.f.env.put("SSH_HOME", home);
     try w.git("h", &.{ "remote", "set-url", "origin", "git@github.com:o/h.git" });
-    // v1.1.0 and v1.2.0, each cut from a head with no plan, v1.2.0's run red; then the plan, and
-    // v1.3.0, its ci and nightly runs green.
+    // v1.1.0 and v1.2.0, each cut from a head with no plan, v1.2.0 naming a red run and one of
+    // another repository's code; then the plan, and v1.3.0, its ci and nightly runs green.
     const page = "https://github.com/o/h/actions/runs/";
     var commits: [3][]const u8 = undefined;
-    const proved = [_][]const []const u8{ &.{"11"}, &.{"21"}, &.{ "31", "33" } };
+    const proved = [_][]const []const u8{ &.{"11"}, &.{ "21", "22" }, &.{ "31", "33" } };
     for ([_][]const u8{ "v1.1.0", "v1.2.0", "v1.3.0" }, proved, &commits, 0..) |tag, ids, *commit, n| {
         try w.change("h", "### Fixed\n\n- A fix.\n");
         if (n == 2) {
@@ -1212,25 +1212,27 @@ test "bay audit releases names once the tags cut from a head that holds no ci/pl
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     var routes: std.ArrayList(FakeGitHub.Route) = .empty;
-    for ([_]struct { id: []const u8, on: []const u8, conclusion: []const u8 }{
+    for ([_]struct { id: []const u8, on: []const u8, conclusion: []const u8, elsewhere: bool = false }{
         .{ .id = "11", .on = commits[0], .conclusion = "success" },
         .{ .id = "21", .on = commits[1], .conclusion = "failure" },
+        .{ .id = "22", .on = commits[1], .conclusion = "success", .elsewhere = true },
         .{ .id = "31", .on = commits[2], .conclusion = "success" },
         .{ .id = "33", .on = commits[2], .conclusion = "success" },
-    }) |run| try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}", .{run.id}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"id\":{s},\"head_sha\":\"{s}\",\"status\":\"completed\",\"conclusion\":\"{s}\"}}", .{ run.id, run.on, run.conclusion }) }}) });
+    }) |run| try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}", .{run.id}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"id\":{s},\"head_sha\":\"{s}\",\"status\":\"completed\",\"conclusion\":\"{s}\",\"repository\":{{\"id\":1}},\"head_repository\":{{\"id\":{s}}}}}", .{ run.id, run.on, run.conclusion, if (run.elsewhere) "2" else "1" }) }}) });
     for ([_][2][]const u8{ .{ "31", "ci" }, .{ "33", "nightly" } }) |made| try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}/artifacts", .{made[0]}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"artifacts\":[{{\"name\":\"preflight-{s}-{s}\",\"workflow_run\":{{\"id\":{s},\"repository_id\":1,\"head_repository_id\":1}}}}]}}", .{ made[1], commits[2], made[0] }) }}) });
-    for ([_][2][]const u8{ .{ "v1.1.0", page ++ "11" }, .{ "v1.2.0", page ++ "21" }, .{ "v1.3.0", page ++ "31, " ++ page ++ "33" } }) |note|
+    for ([_][2][]const u8{ .{ "v1.1.0", page ++ "11" }, .{ "v1.2.0", page ++ "21, " ++ page ++ "22" }, .{ "v1.3.0", page ++ "31, " ++ page ++ "33" } }) |note|
         try routes.append(a, .{ .target = try a.print("/repos/o/h/releases/tags/{s}", .{note[0]}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"body\":\"{s}\"}}", .{note[1]}) }}) });
     const audited = try fake.routed(&w, "h", &.{ "audit", "releases" }, "t", routes.items);
     try std.testing.expect(refused(audited));
-    // The red run falls short as any does; the jobs of neither are read, and no artifact is asked for.
+    // The red run and the other's fall short as any do; the jobs of neither are read, and no artifact is asked for.
     try std.testing.expectEqualStrings("history: v1.0.0 came before the first release proved on GitHub, v1.1.0\n" ++
-        "v1.2.0: its run " ++ page ++ "21 ended failure, not green\n" ++
+        "v1.2.0: its run " ++ page ++ "21 ended failure, not green; its run " ++ page ++ "22 is not of o/h's own code, so it proves nothing\n" ++
         "v1.1.0 and v1.2.0: cut from a head that holds no ci/plan.json, so the jobs its runs ran are not read\n" ++
         "o/h: 1 of 3 releases since are not as bay release makes them\n", audited.stdout);
     for (fake.seen.items) |seen| {
         try expectLacks(seen.target, "/runs/11/artifacts");
         try expectLacks(seen.target, "/runs/21/artifacts");
+        try expectLacks(seen.target, "/runs/22/artifacts");
     }
 }
 
