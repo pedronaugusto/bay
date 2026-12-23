@@ -1,8 +1,9 @@
 //! bay end to end over a workspace: a member whose pins are behind built from a copy with
 //! them rewritten, a member reached by path or by directory, coexisting lines, a member
-//! checked out twice, a tool that is a member and one that is not, a train's dependent landed from a scratch checkout, one graph whose
-//! tidy settles in one pass, and diamonds on packages nested by path. Each test works in
-//! a directory of its own, as resolution.zig's do.
+//! checked out twice, a tool that is a member and one that is not, a train's dependent
+//! landed from a scratch checkout, one graph whose tidy settles in one pass, and diamonds
+//! on packages nested by path. Each test works in a directory of its own, as
+//! resolution.zig's do.
 const std = @import("std");
 const Io = std.Io;
 const fixture = @import("fixture.zig");

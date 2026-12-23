@@ -946,7 +946,8 @@ pub const Changed = struct {
 /// moves from a commit onto that commit cut (`pins.moved(name, from, onto)`, null where it is,
 /// else why not), every file that names the pin's URL, hash or commit naming the new ones in
 /// their place (a nested manifest, the ci.yml that names the preflight it pins). Such a pin is
-/// the one tree as far as the base's runs go. Else what is not, said.
+/// the one tree as far as the base's runs go. No tool's pin moves, onto a commit cut either: a
+/// release is developed with the tool its base was. Else what is not, said.
 pub fn notCut(a: std.mem.Allocator, changed: []const Changed, prefix: []const u8, version: std.SemanticVersion, pins: anytype) !?[]const u8 {
     const manifest_path = try a.print("{s}build.zig.zon", .{prefix});
     const log_path = try a.print("{s}CHANGELOG.md", .{prefix});
@@ -965,6 +966,7 @@ pub fn notCut(a: std.mem.Allocator, changed: []const Changed, prefix: []const u8
         for (manifest.Kind.graph) |kind| {
             if (try pinMoves(a, before.list(kind), after.list(kind), pins, &moves)) |why| return why;
         }
+        if (try toolsChange(a, before.tools, after.tools)) |why| return why;
     };
     for (changed) |one| {
         const base = one.base orelse return try a.print("it adds {s}", .{one.path});
@@ -1006,6 +1008,20 @@ fn pinMoves(a: std.mem.Allocator, before: []const manifest.Dependency, after: []
         try moves.append(a, .{ from.url, to.url });
         try moves.append(a, .{ from.hash, to.hash });
         try moves.append(a, .{ old, new });
+    }
+    return null;
+}
+
+/// Null where `after` names the tools of `before`, each where it was; else what is not, said.
+fn toolsChange(a: std.mem.Allocator, before: []const manifest.Dependency, after: []const manifest.Dependency) !?[]const u8 {
+    if (before.len != after.len) return "it changes which tools the manifest names";
+    for (before, after) |was, now| {
+        if (!std.mem.eql(u8, was.name, now.name)) return "it changes which tools the manifest names";
+        const stays = switch (was.source) {
+            .remote => |from| now.source == .remote and std.mem.eql(u8, from.url, now.source.remote.url) and std.mem.eql(u8, from.hash, now.source.remote.hash),
+            .path => |from| now.source == .path and std.mem.eql(u8, from, now.source.path),
+        };
+        if (!stays) return try a.print("it moves {s}'s pin, and a release moves no tool's", .{was.name});
     }
     return null;
 }
@@ -1104,6 +1120,30 @@ test "a train's version commit is its base cut where each pin it moves moves fro
     // A file naming the pin that changes more than the pin.
     const ci_more: []const Changed = &.{ changed[0], .{ .path = ".github/workflows/ci.yml", .base = file(ci_before), .head = file(ci_after ++ "more: 1\n") } };
     try std.testing.expectEqualStrings(".github/workflows/ci.yml changes more than the pins it names", (try notCut(a, ci_more, "", version, cut_of)).?);
+}
+
+test "a version commit that moves, adds or drops a tool is not its base cut, though the tool's pin moves onto its commit cut" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const version: std.SemanticVersion = .{ .major = 0, .minor = 2, .patch = 0 };
+    const base_a = "1111111111111111111111111111111111111111";
+    const cut_a = "2222222222222222222222222222222222222222";
+    const zon = struct {
+        fn of(al: std.mem.Allocator, v: []const u8, tools: []const u8) !Changed.File {
+            return .{ .mode = "100644", .bytes = try al.dupeSentinel(u8, try al.print(".{{\n    .name = .b,\n    .version = \"{s}\",\n    .fingerprint = 0x1,\n    .tools = .{{{s}}},\n    .paths = .{{\"\"}},\n}}\n", .{ v, tools }), 0) };
+        }
+    }.of;
+    const at_base = " .a = .{ .url = \"git+https://github.com/o/a#" ++ base_a ++ "\", .hash = \"a-0.4.0-AAAA\" } ";
+    const at_cut = " .a = .{ .url = \"git+https://github.com/o/a?ref=v0.5.0#" ++ cut_a ++ "\", .hash = \"a-0.5.0-BBBB\" } ";
+    const base = try zon(a, "0.1.0", at_base);
+    const cut_of: Pins = .{ .base = base_a, .cut = cut_a };
+    try std.testing.expect(try notCut(a, &.{.{ .path = "build.zig.zon", .base = base, .head = try zon(a, "0.2.0", at_base) }}, "", version, cut_of) == null);
+    for ([_][2][]const u8{
+        .{ at_cut, "it moves a's pin, and a release moves no tool's" },
+        .{ " .a = .{ .path = \"../a\" } ", "it moves a's pin, and a release moves no tool's" },
+        .{ "", "it changes which tools the manifest names" },
+    }) |case| try std.testing.expectEqualStrings(case[1], (try notCut(a, &.{.{ .path = "build.zig.zon", .base = base, .head = try zon(a, "0.2.0", case[0]) }}, "", version, cut_of)).?);
 }
 
 /// A head whose run a batch dispatches: the member it is of (for what is said), its

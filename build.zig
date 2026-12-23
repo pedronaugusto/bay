@@ -70,6 +70,7 @@ const release_halves_list = [2][]const Share{
             "a release cuts the section, gates that commit, and pushes the branch and its tag at once",
             "a release's GitHub Release is finished at its tag wherever the default branch stands, the latest only where no later version is tagged",
             "a release on GitHub carries a release-<file> its proving run lists past the first page of its artifacts",
+            "bay pin moves a tool onto its release, which the CHANGELOG names as what the package is developed with",
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a workspace's train releases its members in order, each pinned at the release before it",
@@ -120,6 +121,7 @@ const release_halves_list = [2][]const Share{
             "two branches adding lines under one group rebase with no conflict, and release as one group",
             "the machine that releases runs the jobs any machine runs, whatever its environment says",
             "a red gate tags nothing, pushes nothing, and puts the branch back",
+            "a package whose tool is pinned at no version tag, or by a hash its tag does not hold, is not released, and one whose tool is at its release is",
             "a release whose version commit cannot be made leaves the tree as it was, and what it wrote in a git tree it names",
             "a release's gate builds with the Zig the manifest names, never the shell's ZIG",
             "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once",

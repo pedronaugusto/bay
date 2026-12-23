@@ -2,8 +2,9 @@
 //! pinned at the release before it; a development pin the member's origin does not hold
 //! refused; each member built on the pins the train moved it to, before anything moves and
 //! only again when its inputs changed; a member's maintenance line released from its
-//! line's branch; a member's tool built from its pin; and each member released on the green runs of the head it is cut from,
-//! a pin it moves moved onto a commit cut from the one it pinned.
+//! line's branch; a member's tool built from its pin; and each member released on the
+//! green runs of the head it is cut from, a pin it moves moved onto a commit cut from the
+//! one it pinned.
 const std = @import("std");
 const fixture = @import("fixture.zig");
 const refused = fixture.refused;

@@ -177,10 +177,10 @@ const Pin = struct {
     name: []const u8,
     version: []const u8,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Move the package onto a release of one of its dependencies, as a workspace's train moves a member: pinned at the tag and tidied, the re-pin named under ### Changed in the CHANGELOG and committed, then gated and pushed. Released when its [Unreleased] section already held entries; a re-pin alone is pushed with no tag, its entry waiting for the next release",
+        .about = "Move the package onto a release of one of its dependencies or tools, as a workspace's train moves a member: pinned at the tag and tidied, the re-pin named under ### Changed in the CHANGELOG and committed, then gated and pushed. Released when its [Unreleased] section already held entries; a re-pin alone is pushed with no tag, its entry waiting for the next release",
         .options = .{
             .dry_run = .{ .help = "Say what would be done; change nothing" },
-            .name = .{ .positional = true, .value_name = "DEPENDENCY", .help = "The dependency to move" },
+            .name = .{ .positional = true, .value_name = "DEPENDENCY", .help = "The dependency or tool to move" },
             .version = .{ .positional = true, .value_name = "VERSION", .help = "The release to pin it at, 1.2.0 or v1.2.0" },
         },
     };

@@ -4,8 +4,8 @@
 //! no conflict; a release interrupted after its commit and after its push,
 //! finished or refused, never a tag on a commit no gate passed; a machine gating
 //! beside this one; a release only to the remote's default branch or the
-//! maintenance line of its version; a dry run's copy at the release; `bay pin`
-//! onto a dependency's release; the GitHub Release; and the runs on GitHub of the head a release is cut
+//! maintenance line of its version, its tools at theirs; a dry run's copy at the release; `bay pin`
+//! onto a dependency's release, or a tool's; the GitHub Release; and the runs on GitHub of the head a release is cut
 //! from, green or not, against a scripted API. A train's run
 //! and plan are train.zig's and train_plan.zig's.
 const std = @import("std");
@@ -354,6 +354,95 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
     const empty = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(empty));
     try expectContains(empty.stderr, "nothing to release");
+}
+
+test "a package whose tool is pinned at no version tag, or by a hash its tag does not hold, is not released, and one whose tool is at its release is" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    // shakedown before the release that ends the allowance of development pins at a commit.
+    try w.package("shakedown", "0.6.0", "");
+    try w.package("gate", "0.1.0", "");
+    const released = try w.head("gate");
+    for ([_][]const u8{ "shakedown", "gate" }) |dir| {
+        try w.change(dir, "### Added\n\n- A thing to come.\n");
+        try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
+    }
+    const ahead = try w.head("gate");
+    try w.package("lib", "0.1.0", "");
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    const start = try w.head("lib");
+    // While a development dependency may be at a commit, as shakedown is, a tool may not.
+    for ([_][2][]const u8{ .{ "--dev", "shakedown" }, .{ "--tool", "gate" } }) |pin| {
+        try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "add", pin[0], try a.print("{s}#{s}", .{ try w.pinUrl(pin[1]), try w.head(pin[1]) }) })));
+        try w.git("lib", &.{ "add", "." });
+        try w.git("lib", &.{ "commit", "--quiet", "-m", "Develop with one at a commit" });
+        const ran = try w.releaseIn("lib", &.{"--dry-run"});
+        if (std.mem.eql(u8, pin[1], "shakedown")) {
+            try std.testing.expect(succeeded(ran));
+            try expectContains(ran.stderr, "development pins at a commit, allowed until shakedown 0.8.0 is released");
+            continue;
+        }
+        const at = try w.head("lib");
+        for ([_]std.process.RunResult{ ran, try w.releaseIn("lib", &.{}) }) |refusal| {
+            try std.testing.expect(refused(refusal));
+            try expectContains(refusal.stderr, "gate (a Zig package at ");
+            try expectContains(refusal.stderr, "pinned at no release");
+            try expectLacks(refusal.stderr, "shakedown (a Zig package at ");
+        }
+        try std.testing.expectEqualStrings(at, try w.head("lib"));
+        try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
+    }
+    try w.git("lib", &.{ "reset", "--quiet", "--hard", start });
+    // At a tag that is not at the commit, and at its tag by another content's hash.
+    try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "add", "--tool", try a.print("{s}#v0.1.0", .{try w.pinUrl("gate")}) })));
+    const true_pin = try w.read("lib", "build.zig.zon");
+    const hash_at = std.mem.find(u8, true_pin, "gate-0.1.0-").? + "gate-0.1.0-".len; // safe: the pin just added
+    for ([_]struct { []const u8, []const u8 }{
+        .{ try std.mem.replaceOwned(u8, a, true_pin, released, ahead), "gate (a Zig package: v0.1.0 is no tag at " },
+        .{ try std.mem.concat(a, u8, &.{ true_pin[0..hash_at], &@as([44]u8, @splat('A')), true_pin[hash_at + 44 ..] }), "gate (its .hash is gate-0.1.0-AAAA" },
+    }) |case| {
+        try w.f.write("lib", "build.zig.zon", case[0]);
+        try w.git("lib", &.{ "add", "." });
+        try w.git("lib", &.{ "commit", "--quiet", "-m", "Develop with gate" });
+        const refusal = try w.releaseIn("lib", &.{});
+        try std.testing.expect(refused(refusal));
+        try expectContains(refusal.stderr, case[1]);
+        try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
+    }
+    try w.f.write("lib", "build.zig.zon", true_pin);
+    try w.git("lib", &.{ "add", "." });
+    try w.git("lib", &.{ "commit", "--quiet", "-m", "Develop with gate 0.1.0" });
+    const done = try w.releaseIn("lib", &.{});
+    try std.testing.expect(succeeded(done));
+    try std.testing.expectEqualStrings(try w.head("lib"), try w.remoteAt("lib", "refs/tags/v0.1.1"));
+}
+
+test "bay pin moves a tool onto its release, which the CHANGELOG names as what the package is developed with" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    try w.package("gate", "0.1.0", "");
+    try w.package("lib", "0.1.0", "");
+    try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "add", "--tool", try a.print("{s}#v0.1.0", .{try w.pinUrl("gate")}) })));
+    try w.git("lib", &.{ "add", "." });
+    try w.git("lib", &.{ "commit", "--quiet", "-m", "Develop with gate" });
+    try w.git("lib", &.{ "push", "--quiet", "origin", "main" });
+    try w.change("gate", "### Fixed\n\n- A fix.\n");
+    try std.testing.expect(succeeded(try w.releaseIn("gate", &.{})));
+    try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "pin", "gate", "0.1.1" })));
+    try std.testing.expectEqualStrings("Pin gate 0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
+    const listed = try w.f.bay("lib", &.{"list"});
+    try std.testing.expect(succeeded(listed));
+    try expectContains(listed.stdout, ".dev_dependencies: none\n.tools\n  gate  ");
+    try expectContains(try w.read("lib", "build.zig.zon"), "?ref=v0.1.1#");
+    try expectContains(try w.read("lib", "CHANGELOG.md"), "## [Unreleased]\n\n### Changed\n\n- Developed with gate 0.1.1.\n");
+    try std.testing.expectEqualStrings(try w.head("lib"), try w.remoteAt("lib", "refs/heads/main"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
 }
 
 test "a red gate tags nothing, pushes nothing, and puts the branch back" {

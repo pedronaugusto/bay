@@ -1386,13 +1386,49 @@ test "a build's listing names a step by the first word of its line, never inside
     try std.testing.expect(!hasStep("  check   Compile the dist programs\n", "dist"));
 }
 
+/// One list of a manifest's pins, as a release checks them.
+const Held = struct {
+    list: []const manifest.Dependency,
+    /// Whether an exact commit may fix a pin of it while `commit_pins.until` waits.
+    commits: bool = false,
+    /// Whether a train moves its pins of the members before this one onto their releases: every
+    /// list's but the tools', which it builds from and leaves at what they name.
+    moves: bool = true,
+
+    fn of(parsed: manifest.Manifest) [4]Held {
+        return .{
+            .{ .list = parsed.normal },
+            .{ .list = parsed.dev, .commits = true },
+            .{ .list = parsed.tools, .moves = false },
+            .{ .list = parsed.overrides },
+        };
+    }
+
+    /// Whether the pin of `name` is the one the release keeps, no member of `before` being it.
+    fn keeps(held: Held, before: []const Released, name: []const u8) bool {
+        return !held.moves or releasedAs(before, name) == null;
+    }
+};
+
+test "a train leaves a tool's pin where it is and moves every other list's, and a commit fixes a development pin alone" {
+    const one: []const manifest.Dependency = &.{.{ .name = "gate", .source = .{ .path = "../gate" } }};
+    const before: []const Released = &.{.{ .name = "gate", .directory = "gate", .version = .{ .major = 0, .minor = 1, .patch = 0 } }};
+    const lists = Held.of(.{ .name = "b", .minimum_zig_version = null, .normal = one, .dev = one, .tools = one, .overrides = one });
+    for (lists, [_]bool{ false, false, true, false }, [_]bool{ false, true, false, false }) |held, keeps, commits| {
+        try std.testing.expectEqual(1, held.list.len);
+        try std.testing.expectEqual(keeps, held.keeps(before, "gate"));
+        try std.testing.expect(held.keeps(before, "other"));
+        try std.testing.expectEqual(commits, held.commits);
+    }
+}
+
 /// Every pin of the manifest that names a version tag beside its commit is at that tag
-/// (`advertised.untrueTag`), a development pin as well: the commit alone claims no release, and
-/// is what a pin of an unreleased head names. `before` names the members a train pins at their
-/// releases before this one, whose pins it moves.
+/// (`advertised.untrueTag`), a development pin and a tool's as well: the commit alone claims no
+/// release, and is what a pin of an unreleased head names. `before` names the members a train pins
+/// at their releases before this one, whose pins it moves (`Held.keeps`).
 fn tagsAreTrue(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
     var wrong: std.ArrayList([]const u8) = .empty;
-    for (parsed.lists(&manifest.Kind.graph) ++ [_][]const manifest.Dependency{parsed.overrides}) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
+    for (Held.of(parsed)) |held| for (held.list) |dependency| if (held.keeps(before, dependency.name)) switch (dependency.source) {
         .path => {},
         .remote => |at| if (try advertised.untrueTag(c.io, c.a, c.environ, dependency.name, at.url, at.hash)) |untrue| try wrong.append(c.a, untrue),
     };
@@ -1404,20 +1440,16 @@ fn tagsAreTrue(c: Context, parsed: manifest.Manifest, before: []const Released) 
 /// release pinned on a branch or any ref that moves builds from code nothing fixes, and its
 /// consumers would take it. Until the development tools in `commit_pins.until` are released, a
 /// development pin may also be an exact commit (`devCommit`), named in the output; a runtime
-/// pin never. `before` names the members a train pins at their releases before this one: a
-/// train's plan reads the manifest before they move, and the run checks them once moved.
+/// pin and a tool's never. `before` names the members a train pins at their releases before this
+/// one: a train's plan reads the manifest before they move, and the run checks them once moved.
 fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
     try tagsAreTrue(c, parsed, before);
     var wrong: std.ArrayList([]const u8) = .empty;
     var at_commits: std.ArrayList([]const u8) = .empty;
     const unreleased = try unreleasedTools(c, parsed);
-    for ([_]struct { list: []const manifest.Dependency, dev: bool }{
-        .{ .list = parsed.normal, .dev = false },
-        .{ .list = parsed.dev, .dev = true },
-        .{ .list = parsed.overrides, .dev = false },
-    }) |kind| for (kind.list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
+    for (Held.of(parsed)) |held| for (held.list) |dependency| if (held.keeps(before, dependency.name)) switch (dependency.source) {
         .path => {},
-        .remote => |at| if (kind.dev and unreleased.len != 0 and devCommit(at.url) != null) {
+        .remote => |at| if (held.commits and unreleased.len != 0 and devCommit(at.url) != null) {
             const commit = devCommit(at.url).?;
             try at_commits.append(c.a, try c.a.print("{s} at {s}", .{ dependency.name, commit[0..12] }));
         } else switch (try pinRule(c.a, dependency.name, at.url, at.hash)) {
@@ -1440,7 +1472,8 @@ fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Releas
 /// fingerprint ... and version ...", Zig master since 0.18.0-dev), and so would every build of
 /// the release with Zig alone: bay's forks join them only in bay's own builds. Walked as Zig
 /// fetches it, with no fork: the manifest's pins and development pins, then each pinned
-/// package's own pins as its manifest at that hash has them, never its development ones. In a
+/// package's own pins as its manifest at that hash has them, never its development ones; no tool
+/// is in it, whose packages no build but bay's takes, each a project of its own there. In a
 /// train's plan, a pin that this member or a member in `before` makes of a member in `before`
 /// is that member's release, read in its tree, as the train re-pins it before the run reads
 /// it; a pin any other package makes stays what it is, as no train moves it.
@@ -1494,7 +1527,8 @@ fn oneHashEach(c: Context, parsed: manifest.Manifest, before: []const Released) 
 /// The context a member's turn runs in: every other member the train has not released (`done`
 /// false) named for bay's children (`workspace.pinned_variable`), so they build at its pins and
 /// not from their trees, as its release and its runs on GitHub build them; a member the train
-/// moved is at its version commit, its tree, and is built from the tree. Gantry, developed with
+/// moved is at its version commit, its tree, and is built from the tree. The variable is there
+/// where it names none too: a tool of the member is built from its pin (`workspace.inTrain`). Gantry, developed with
 /// preflight a4c8d3c and gated in the workspace with preflight's tree, had its files made by
 /// preflight 72a0988 and refused, where its run on GitHub reads them with a4c8d3c.
 fn pinnedFor(c: Context, cars: []const each.Car, car: each.Car, done: []const bool) !Context {
@@ -1583,7 +1617,8 @@ fn among(names: []const []const u8, name: []const u8) bool {
 
 /// The tools of `commit_pins.until` this manifest pins whose release tag their repository does
 /// not advertise yet, each named with its release (`preflight 0.20.0`). A tool the manifest does
-/// not pin keeps nothing open for it: the allowance is for the pins these tools bring.
+/// not pin keeps nothing open for it: the allowance is for the pins these tools bring. Nor does
+/// one in `.tools`, which is at a release and brings the package's graph no pin.
 fn unreleasedTools(c: Context, parsed: manifest.Manifest) ![]const []const u8 {
     var open: std.ArrayList([]const u8) = .empty;
     for (commit_pins.until) |tool| {
@@ -1729,7 +1764,7 @@ fn pinsHoldTheirHashes(c: Context, parsed: manifest.Manifest, before: []const Re
     // In the package's cache, which each fetch clears for itself.
     const scratch = try std.Io.Dir.path.join(c.a, &.{ c.package, ".zig-cache", "bay", "release-fetch" });
     var wrong: std.ArrayList([]const u8) = .empty;
-    for (parsed.lists(&manifest.Kind.graph) ++ [_][]const manifest.Dependency{parsed.overrides}) |list| for (list) |dependency| if (releasedAs(before, dependency.name) == null) switch (dependency.source) {
+    for (Held.of(parsed)) |held| for (held.list) |dependency| if (held.keeps(before, dependency.name)) switch (dependency.source) {
         .path => {},
         .remote => |at| {
             const fetched = try fetch.fetch(c.io, c.a, c.environ, zig, scratch, at.url, dependency.name) orelse {
@@ -2304,8 +2339,9 @@ fn pinnedInBatch(member: Context, cars: []const each.Car, landed: []const ?Lande
 /// Each pin, normal or development, of a batch member whose version commit landed, moved onto
 /// that commit as its tag will name it (`<repository>?ref=v<X>#<commit>`): the hash Zig records
 /// for the commit, from `bay add`, and the ref beside it, which Zig never reads (it fetches the
-/// commit) and the tag's pin carries. The batch members pinned, for the release checks to wait
-/// on their tags.
+/// commit) and the tag's pin carries. A tool's pin stays: the member is developed with the
+/// release it names, a batch member or not. The batch members pinned, for the release checks to
+/// wait on their tags.
 fn repinOntoBatch(member: Context, cars: []const each.Car, landed: []const ?Landed) ![]const Released {
     const a = member.a;
     const parsed = try manifest.parse(a, try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package}));
@@ -2394,9 +2430,9 @@ fn underWay(c: Context, up: Upstream, manifest_text: [:0]const u8) !?std.Semanti
     return if (newest.order(current) == .eq and history.there == null) current else null;
 }
 
-/// What moved since the manifest was `before_text`, its normal dependencies' re-pins named in
-/// the CHANGELOG, committed; whether anything moved. Named in [Unreleased], or with `into`, in
-/// the section of that release under way.
+/// What moved since the manifest was `before_text`, its normal dependencies' re-pins and its
+/// tools' named in the CHANGELOG, committed; whether anything moved. Named in [Unreleased], or
+/// with `into`, in the section of that release under way.
 fn committed(c: Context, before_text: [:0]const u8, into: ?std.SemanticVersion) !bool {
     const after_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     // The tree was clean (a release refuses one that is not): what changed is the tidy's.
@@ -2404,10 +2440,8 @@ fn committed(c: Context, before_text: [:0]const u8, into: ?std.SemanticVersion) 
     const before = try manifest.parse(c.a, before_text);
     const after = try manifest.parse(c.a, after_text);
     // A pin moved within its version (onto a release under way's newer head) is named already.
-    const named = (try moved(c.a, before.normal, after.normal, .version)).items;
-    if (named.len != 0) {
+    for (try movedEntries(c.a, before, after)) |entry| {
         const log = try read(c, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md: a re-pin is named in it", .{});
-        const entry = try c.a.print("- Pins {s}.", .{try listed(c.a, named)});
         try write(c, "CHANGELOG.md", changelog.addEntryInto(c.a, log, into, .changed, entry) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => try say.fail(c.io, "CHANGELOG.md has no `## [Unreleased]` section to name the re-pins in", .{}),
@@ -2418,19 +2452,29 @@ fn committed(c: Context, before_text: [:0]const u8, into: ?std.SemanticVersion) 
     return true;
 }
 
-/// A re-pin's commit message: `Pin` and the pins moved, normal and development, a pin moved to
+/// The CHANGELOG's entries for the versions `after` pins and `before` did not: what the package
+/// ships with, and the tools it is developed with. A development dependency's is named in none.
+fn movedEntries(a: std.mem.Allocator, before: manifest.Manifest, after: manifest.Manifest) ![]const []const u8 {
+    var entries: std.ArrayList([]const u8) = .empty;
+    const shipped = (try moved(a, before.normal, after.normal, .version)).items;
+    if (shipped.len != 0) try entries.append(a, try a.print("- Pins {s}.", .{try listed(a, shipped)}));
+    const tools = (try moved(a, before.tools, after.tools, .version)).items;
+    if (tools.len != 0) try entries.append(a, try a.print("- Developed with {s}.", .{try listed(a, tools)}));
+    return entries.items;
+}
+
+/// A re-pin's commit message: `Pin` and the pins moved, those of every list, a pin moved to
 /// another commit of the same content included, or, where no pin moved, what the build makes
 /// from them made again.
 fn repinMessage(a: std.mem.Allocator, before: manifest.Manifest, after: manifest.Manifest) ![]const u8 {
-    const shipped = (try moved(a, before.normal, after.normal, .pin)).items;
-    const developed = (try moved(a, before.dev, after.dev, .pin)).items;
-    const all = try std.mem.concat(a, []const u8, &.{ shipped, developed });
-    return if (all.len == 0) "What the build makes from the pins, made again" else try a.print("Pin {s}", .{try listed(a, all)});
+    var all: std.ArrayList([]const u8) = .empty;
+    for (manifest.Kind.all) |kind| try all.appendSlice(a, (try moved(a, before.list(kind), after.list(kind), .pin)).items);
+    return if (all.items.len == 0) "What the build makes from the pins, made again" else try a.print("Pin {s}", .{try listed(a, all.items)});
 }
 
-/// `bay pin <dependency> <version>`: one package moved onto a release of one of its
-/// dependencies, as the train moves a member: pinned at the tag `v<version>` and tidied, the
-/// re-pin named under `### Changed` and committed, then gated and pushed. It is released when
+/// `bay pin <dependency> <version>`: one package moved onto a release of one of its dependencies
+/// or tools, as the train moves a member: pinned at the tag `v<version>` and tidied, the re-pin
+/// named under `### Changed` and committed, then gated and pushed. It is released when
 /// its [Unreleased] section held entries before the re-pin; a re-pin alone is pushed with no
 /// tag, its entry waiting for the next release. The refusals of a release come first, before
 /// anything is written.
@@ -2446,7 +2490,7 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
         error.InvalidManifest => try say.fail(c.io, "build.zig.zon is not a manifest bay can read", .{}),
         error.AbsolutePath, error.NamedTwice => |refused| try say.fail(c.io, "build.zig.zon: {s}", .{manifest.why(refused)}),
     };
-    const dependency = found: for (parsed.lists(&manifest.Kind.graph)) |list| {
+    const dependency = found: for (parsed.lists(&manifest.Kind.all)) |list| {
         for (list) |one| if (std.mem.eql(u8, one.name, name)) break :found one;
     } else try say.fail(c.io, "{s} is not a dependency of {s}", .{ name, parsed.name });
     const url = switch (dependency.source) {
@@ -2700,7 +2744,8 @@ fn provenDirectory(c: Context) ![]const u8 {
 }
 
 /// The directories of the workspace members each car's build reaches: those its manifest
-/// names, shipped or developed with, and theirs, a ring's edges among them, in train order.
+/// names, shipped or developed with, and theirs, a ring's edges among them, in train order. A
+/// tool's is none: a train builds it from its pin, which the manifest holds.
 fn reached(c: Context, cars: []const each.Car) ![]const []const []const u8 {
     const named = try c.a.alloc([]const usize, cars.len);
     for (cars, named) |car, *direct| {
@@ -3143,6 +3188,35 @@ test "a re-pin onto another commit of the same content is named by what moved" {
     try std.testing.expectEqualStrings("Pin glint 0.9.0", try repinMessage(a, before, after));
     // Nothing pinned moved: what the build makes from the pins, made again.
     try std.testing.expectEqualStrings("What the build makes from the pins, made again", try repinMessage(a, before, before));
+}
+
+test "a tool that moves is named in the CHANGELOG as what the package is developed with, apart from what it ships, and in the commit" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const at = struct {
+        fn of(al: std.mem.Allocator, name: []const u8, version: []const u8) ![]const manifest.Dependency {
+            const ending: [44]u8 = @splat('A');
+            return al.dupe(manifest.Dependency, &.{.{ .name = name, .source = .{ .remote = .{
+                .url = try al.print("git+https://github.com/o/{s}?ref=v{s}#806ba97f16e78de3442ef35eebe3f61a17cad562", .{ name, version }),
+                .hash = try al.print("{s}-{s}-{s}", .{ name, version, &ending }),
+            } } }});
+        }
+    }.of;
+    const before: manifest.Manifest = .{ .name = "gantry", .minimum_zig_version = null, .normal = try at(a, "glint", "0.9.0"), .dev = try at(a, "shakedown", "0.8.0"), .tools = try at(a, "preflight", "0.24.0") };
+    var after = before;
+    after.tools = try at(a, "preflight", "0.24.1");
+    const moved_alone = try movedEntries(a, before, after);
+    try std.testing.expectEqual(1, moved_alone.len);
+    try std.testing.expectEqualStrings("- Developed with preflight 0.24.1.", moved_alone[0]);
+    try std.testing.expectEqualStrings("Pin preflight 0.24.1", try repinMessage(a, before, after));
+    after.normal = try at(a, "glint", "0.9.1");
+    after.dev = try at(a, "shakedown", "0.8.1");
+    const every = try movedEntries(a, before, after);
+    try std.testing.expectEqual(2, every.len);
+    try std.testing.expectEqualStrings("- Pins glint 0.9.1.", every[0]);
+    try std.testing.expectEqualStrings("- Developed with preflight 0.24.1.", every[1]);
+    try std.testing.expectEqualStrings("Pin glint 0.9.1, shakedown 0.8.1 and preflight 0.24.1", try repinMessage(a, before, after));
 }
 
 test "a checked commit is recorded per repository and tag in bay's data directory, and forgotten once landed" {
