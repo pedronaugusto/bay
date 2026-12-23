@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-23
+
 ### Fixed
 
 - The jobs of a suite preflight compiles apart (`<tier>-compiled-matrix` in `ci.yml`) are among the jobs that prove a
@@ -456,7 +458,9 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/pedronaugusto/bay/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/pedronaugusto/bay/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/pedronaugusto/bay/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/pedronaugusto/bay/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/pedronaugusto/bay/compare/v0.2.2...v0.3.0
