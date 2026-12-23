@@ -753,11 +753,11 @@ test "a tier's proof is a run of the repository's own code: another repository's
                 var body_buffer: [2048]u8 = undefined;
                 const of_run = "/actions/runs/";
                 const body = if (std.mem.find(u8, target, of_run)) |at|
-                    try std.fmt.bufPrint(&body_buffer, "{{\"id\":{0s},\"head_sha\":\"{1s}\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"run {0s}\"}}", .{ target[at + of_run.len ..], s.sha })
+                    try std.mem.print(&body_buffer, "{{\"id\":{0s},\"head_sha\":\"{1s}\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"run {0s}\"}}", .{ target[at + of_run.len ..], s.sha })
                 else if (std.mem.find(u8, target, "preflight-ci-") != null)
-                    try std.fmt.bufPrint(&body_buffer, "{{\"artifacts\":[{{\"name\":\"preflight-ci-{0s}\",\"workflow_run\":{{\"id\":1,\"repository_id\":7,\"head_repository_id\":8,\"head_sha\":\"{0s}\"}}}},{{\"name\":\"preflight-ci-{0s}\",\"workflow_run\":{{\"id\":2,\"repository_id\":7,\"head_repository_id\":7,\"head_sha\":\"{0s}\"}}}}]}}", .{s.sha})
+                    try std.mem.print(&body_buffer, "{{\"artifacts\":[{{\"name\":\"preflight-ci-{0s}\",\"workflow_run\":{{\"id\":1,\"repository_id\":7,\"head_repository_id\":8,\"head_sha\":\"{0s}\"}}}},{{\"name\":\"preflight-ci-{0s}\",\"workflow_run\":{{\"id\":2,\"repository_id\":7,\"head_repository_id\":7,\"head_sha\":\"{0s}\"}}}}]}}", .{s.sha})
                 else
-                    try std.fmt.bufPrint(&body_buffer, "{{\"artifacts\":[{{\"name\":\"preflight-release-{0s}\",\"workflow_run\":{{\"id\":1,\"repository_id\":7,\"head_repository_id\":8,\"head_sha\":\"{0s}\"}}}}]}}", .{s.sha});
+                    try std.mem.print(&body_buffer, "{{\"artifacts\":[{{\"name\":\"preflight-release-{0s}\",\"workflow_run\":{{\"id\":1,\"repository_id\":7,\"head_repository_id\":8,\"head_sha\":\"{0s}\"}}}}]}}", .{s.sha});
                 try asked.respond(body, .{ .keep_alive = false });
             }
         }
