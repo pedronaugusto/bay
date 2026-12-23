@@ -580,7 +580,7 @@ test "a tool's coexisting lines each have a copy" {
     const one = try p.pinned("c", "0.1.0", 'A', "");
     const two = try p.pinned("c", "0.2.0", 'A', "");
     const behind = try p.pinned("behind", "0.1.0", 'A', try a.print(".dependencies = .{{ {s} }}", .{one}));
-    const gate = try p.pinned("gate", "0.1.0", 'A', try a.print(".dependencies = .{{ {s}{s} }}, .coexist = .{{\"c\"}}", .{ behind, two }));
+    const gate = try p.pinned("gate", "0.1.0", 'A', try a.print(".dependencies = .{{ {s}{s} }}, .coexist = .{{ .c }}", .{ behind, two }));
     try p.write("app", "app", "0.1.0", try a.print(".tools = .{{ {s} }}", .{gate}));
     const path = try (try toolsOf(&p))[0].write();
     const graph = std.Io.Dir.path.dirname(path).?;
