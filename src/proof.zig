@@ -1,11 +1,12 @@
 //! A release's proof, and the runs bay dispatches after a train.
 //!
 //! A release on GitHub is proved by the runs of the head it is cut from, its base: the landed
-//! head of its default branch, whose `ci` run, `release` run and `nightly` run are green. Its
-//! version commit is that head cut (`notCut`): every file the same but the manifest's
-//! `.version`, the CHANGELOG's `[Unreleased]` section become the version's, and, in a train,
-//! each pin of a workspace member moved from a commit onto that commit cut. So no run is made for a release: what its runs ran is what it tags, as Go and Rust
-//! release a commit their CI ran green. Each tier's runs at a commit are found by the artifact
+//! head of its default branch, whose green runs, of whatever tiers, ran every job of its release
+//! tier between them (`proving`). Its version commit is that head cut (`notCut`): every file the
+//! same but the manifest's `.version`, the CHANGELOG's `[Unreleased]` section become the
+//! version's, and, in a train, each pin of a workspace member moved from a commit onto that
+//! commit cut. So no run is made for a release: what its runs ran is what it tags, as Go and
+//! Rust release a commit their CI ran green. Each tier's runs at a commit are found by the artifact
 //! preflight's `proof` job uploads once its gate is green, `preflight-<tier>-<commit>`, and each
 //! such run must be of the repository's own code and have ended green (`seen`).
 //!
