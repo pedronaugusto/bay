@@ -905,6 +905,22 @@ pub fn proving(api: github.Api, repository: []const u8, sha: []const u8, ci: []c
     return cover(a, required, tiers.items);
 }
 
+test "a ci.yml with no job in its release tier proves no release, whatever its dispatch offers" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    // Refused before any request is made.
+    const api: github.Api = .{ .client = undefined, .a = arena.allocator(), .base = "", .token = "" };
+    for ([_][]const u8{
+        "on:\n  workflow_dispatch:\n    inputs:\n      build:\n        options: [debug, release]\n",
+        "        options: [ci, release]\n      ci-matrix: >-\n        {\"include\":[{\"os\":\"ubuntu-latest\",\"name\":\"test\"}]}\n",
+        "        options: [ci, release]\n      release-matrix: >-\n        {\"include\":[]}\n",
+    }) |ci| {
+        var problem: github.Problem = .{};
+        try std.testing.expectError(error.Unreadable, proving(api, "o/p", "0000000000000000000000000000000000000000", ci, &problem));
+        try std.testing.expectEqualStrings("it names no job of its release tier", problem.what);
+    }
+}
+
 /// The tiers ci.yml holds a matrix of, whatever its kind (`kinds`), each once, in its order.
 fn tierNames(a: std.mem.Allocator, ci: []const u8, problem: *github.Problem) error{ OutOfMemory, Unreadable }![]const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
