@@ -305,35 +305,17 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
         try Expect.refusal(&w, said, try w.head("lib"), remote_main);
         try w.git("lib", &.{ "reset", "--quiet", "--hard", start });
     }
-    // Until shakedown 0.8.0 is released, a development pin at an exact commit passes the rule,
-    // named, and goes on to the hash proof (a hash of other content here, refused there); a
-    // runtime pin at the same commit is refused, and so is the development pin once 0.8.0 is out.
-    try w.package("shakedown", "0.6.0", "");
-    const shakedown_commit = try w.head("shakedown");
-    const shakedown_hash = "shakedown-0.6.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    for ([_]struct { []const u8, []const u8, []const u8 }{
-        .{ "dev_dependencies", "development pins at a commit, allowed until shakedown 0.8.0 is released: shakedown at ", "shakedown (its .hash is shakedown-0.6.0-AAAA" },
-        .{ "dependencies", "shakedown (a Zig package at main: a package is released at a version tag) pinned at no release", "" },
-    }) |case| {
-        const key, const named, const then = case;
-        const entry = try w.f.a.print(".{{ .shakedown = .{{ .url = \"{s}?ref=main#{s}\", .hash = \"{s}\" }} }}", .{ try w.pinUrl("shakedown"), shakedown_commit, shakedown_hash });
-        const zon = try w.f.a.print("    .dependencies = {s},\n    .dev_dependencies = {s},\n", .{
-            if (std.mem.eql(u8, key, "dependencies")) entry else ".{}",
-            if (std.mem.eql(u8, key, "dev_dependencies")) entry else ".{}",
-        });
-        try w.f.write("lib", "build.zig.zon", try std.mem.replaceOwned(u8, w.f.a, try w.read("lib", "build.zig.zon"), "    .dependencies = .{},\n", zon));
-        try w.git("lib", &.{ "commit", "--quiet", "-am", "Pin shakedown at a commit" });
-        try Expect.refusal(&w, named, try w.head("lib"), remote_main);
-        if (then.len != 0) try Expect.refusal(&w, then, try w.head("lib"), remote_main);
-        try w.git("lib", &.{ "reset", "--quiet", "--hard", start });
+    // A development pin at a commit is refused as a runtime pin at it is, whatever the package.
+    for ([_][]const u8{ "shakedown", "preflight" }) |tool| {
+        try w.package(tool, "0.6.0", "");
+        for ([_][2][]const u8{ .{ "dev_dependencies", "dependencies" }, .{ "dependencies", "dev_dependencies" } }) |lists| {
+            const pinned = try w.f.a.print("    .{s} = .{{ .{s} = .{{ .url = \"{s}?ref=main#{s}\", .hash = \"{s}-0.6.0-{s}\" }} }},\n    .{s} = .{{}},\n", .{ lists[0], tool, try w.pinUrl(tool), try w.head(tool), tool, &@as([44]u8, @splat('A')), lists[1] });
+            try w.f.write("lib", "build.zig.zon", try std.mem.replaceOwned(u8, w.f.a, try w.read("lib", "build.zig.zon"), "    .dependencies = .{},\n", pinned));
+            try w.git("lib", &.{ "commit", "--quiet", "-am", "Pin a tool at a commit" });
+            try Expect.refusal(&w, try w.f.a.print("{s} (a Zig package at main: a package is released at a version tag) pinned at no release", .{tool}), try w.head("lib"), remote_main);
+            try w.git("lib", &.{ "reset", "--quiet", "--hard", start });
+        }
     }
-    try w.git("shakedown", &.{ "tag", "v0.8.0" });
-    try w.git("shakedown", &.{ "push", "--quiet", "origin", "v0.8.0" });
-    const released = try w.f.a.print("    .dependencies = .{{}},\n    .dev_dependencies = .{{ .shakedown = .{{ .url = \"{s}?ref=main#{s}\", .hash = \"{s}\" }} }},\n", .{ try w.pinUrl("shakedown"), shakedown_commit, shakedown_hash });
-    try w.f.write("lib", "build.zig.zon", try std.mem.replaceOwned(u8, w.f.a, try w.read("lib", "build.zig.zon"), "    .dependencies = .{},\n", released));
-    try w.git("lib", &.{ "commit", "--quiet", "-am", "Pin shakedown at a commit" });
-    try Expect.refusal(&w, "shakedown (a Zig package at main: a package is released at a version tag) pinned at no release", try w.head("lib"), remote_main);
-    try w.git("lib", &.{ "reset", "--quiet", "--hard", start });
     // The version to come tagged already, on the remote.
     try w.git(".", &.{ "clone", "--quiet", try w.path("remotes/lib.git"), "other" });
     try w.git("other", &.{ "tag", "v0.1.1" });
@@ -362,39 +344,27 @@ test "a package whose tool is pinned at no version tag, or by a hash its tag doe
     const a = arena.allocator();
     var w: World = try .init(a);
     defer w.deinit();
-    // shakedown before the release that ends the allowance of development pins at a commit.
-    try w.package("shakedown", "0.6.0", "");
     try w.package("gate", "0.1.0", "");
     const released = try w.head("gate");
-    for ([_][]const u8{ "shakedown", "gate" }) |dir| {
-        try w.change(dir, "### Added\n\n- A thing to come.\n");
-        try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
-    }
+    try w.change("gate", "### Added\n\n- A thing to come.\n");
+    try w.git("gate", &.{ "push", "--quiet", "origin", "main" });
     const ahead = try w.head("gate");
     try w.package("lib", "0.1.0", "");
     try w.change("lib", "### Fixed\n\n- A fix.\n");
     const start = try w.head("lib");
-    // While a development dependency may be at a commit, as shakedown is, a tool may not.
-    for ([_][2][]const u8{ .{ "--dev", "shakedown" }, .{ "--tool", "gate" } }) |pin| {
-        try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "add", pin[0], try a.print("{s}#{s}", .{ try w.pinUrl(pin[1]), try w.head(pin[1]) }) })));
-        try w.git("lib", &.{ "add", "." });
-        try w.git("lib", &.{ "commit", "--quiet", "-m", "Develop with one at a commit" });
-        const ran = try w.releaseIn("lib", &.{"--dry-run"});
-        if (std.mem.eql(u8, pin[1], "shakedown")) {
-            try std.testing.expect(succeeded(ran));
-            try expectContains(ran.stderr, "development pins at a commit, allowed until shakedown 0.8.0 is released");
-            continue;
-        }
-        const at = try w.head("lib");
-        for ([_]std.process.RunResult{ ran, try w.releaseIn("lib", &.{}) }) |refusal| {
-            try std.testing.expect(refused(refusal));
-            try expectContains(refusal.stderr, "gate (a Zig package at ");
-            try expectContains(refusal.stderr, "pinned at no release");
-            try expectLacks(refusal.stderr, "shakedown (a Zig package at ");
-        }
-        try std.testing.expectEqualStrings(at, try w.head("lib"));
-        try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
+    // At a commit no tag names.
+    try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "add", "--tool", try a.print("{s}#{s}", .{ try w.pinUrl("gate"), ahead }) })));
+    try w.git("lib", &.{ "add", "." });
+    try w.git("lib", &.{ "commit", "--quiet", "-m", "Develop with gate at a commit" });
+    const at = try w.head("lib");
+    for ([_][]const []const u8{ &.{"--dry-run"}, &.{} }) |args| {
+        const refusal = try w.releaseIn("lib", args);
+        try std.testing.expect(refused(refusal));
+        try expectContains(refusal.stderr, "gate (a Zig package at ");
+        try expectContains(refusal.stderr, "pinned at no release");
     }
+    try std.testing.expectEqualStrings(at, try w.head("lib"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.1"));
     try w.git("lib", &.{ "reset", "--quiet", "--hard", start });
     // At a tag that is not at the commit, and at its tag by another content's hash.
     try std.testing.expect(succeeded(try w.f.bay("lib", &.{ "add", "--tool", try a.print("{s}#v0.1.0", .{try w.pinUrl("gate")}) })));

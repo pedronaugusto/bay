@@ -37,7 +37,6 @@ const machines = @import("machines.zig");
 const say = @import("say.zig");
 const workspace = @import("workspace.zig");
 const each = @import("each.zig");
-const commit_pins = @import("commit_pins.zig");
 const tidying = @import("tidy.zig");
 const select = @import("select.zig");
 const store = @import("store.zig");
@@ -1389,8 +1388,6 @@ test "a build's listing names a step by the first word of its line, never inside
 /// One list of a manifest's pins, as a release checks them.
 const Held = struct {
     list: []const manifest.Dependency,
-    /// Whether an exact commit may fix a pin of it while `commit_pins.until` waits.
-    commits: bool = false,
     /// Whether a train moves its pins of the members before this one onto their releases: every
     /// list's but the tools', which it builds from and leaves at what they name.
     moves: bool = true,
@@ -1398,7 +1395,7 @@ const Held = struct {
     fn of(parsed: manifest.Manifest) [4]Held {
         return .{
             .{ .list = parsed.normal },
-            .{ .list = parsed.dev, .commits = true },
+            .{ .list = parsed.dev },
             .{ .list = parsed.tools, .moves = false },
             .{ .list = parsed.overrides },
         };
@@ -1410,50 +1407,44 @@ const Held = struct {
     }
 };
 
-test "a train leaves a tool's pin where it is and moves every other list's, and a commit fixes a development pin alone" {
+test "a train leaves a tool's pin where it is and moves every other list's" {
     const one: []const manifest.Dependency = &.{.{ .name = "gate", .source = .{ .path = "../gate" } }};
     const before: []const Released = &.{.{ .name = "gate", .directory = "gate", .version = .{ .major = 0, .minor = 1, .patch = 0 } }};
     const lists = Held.of(.{ .name = "b", .minimum_zig_version = null, .normal = one, .dev = one, .tools = one, .overrides = one });
-    for (lists, [_]bool{ false, false, true, false }, [_]bool{ false, true, false, false }) |held, keeps, commits| {
+    for (lists, [_]bool{ false, false, true, false }) |held, keeps| {
         try std.testing.expectEqual(1, held.list.len);
         try std.testing.expectEqual(keeps, held.keeps(before, "gate"));
         try std.testing.expect(held.keeps(before, "other"));
-        try std.testing.expectEqual(commits, held.commits);
     }
 }
 
 /// Every pin of the manifest that names a version tag beside its commit is at that tag
 /// (`advertised.untrueTag`), a development pin and a tool's as well: the commit alone claims no
-/// release, and is what a pin of an unreleased head names. `before` names the members a train pins
-/// at their releases before this one, whose pins it moves (`Held.keeps`).
+/// release, and is what a pin of an unreleased head names between releases, which a release takes
+/// of no package (`pinsAreReleases`). `before` names the members a train pins at their releases
+/// before this one, whose pins it moves (`Held.keeps`).
 fn tagsAreTrue(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
     var wrong: std.ArrayList([]const u8) = .empty;
     for (Held.of(parsed)) |held| for (held.list) |dependency| if (held.keeps(before, dependency.name)) switch (dependency.source) {
         .path => {},
         .remote => |at| if (try advertised.untrueTag(c.io, c.a, c.environ, dependency.name, at.url, at.hash)) |untrue| try wrong.append(c.a, untrue),
     };
-    if (wrong.items.len != 0) try say.fail(c.io, "{s}: a tag beside a commit says the commit is that release; pin the release (bay update), or an unreleased commit with no tag beside it", .{try listed(c.a, wrong.items)});
+    if (wrong.items.len != 0) try say.fail(c.io, "{s}: a tag beside a commit says the commit is that release; pin the release (bay update)", .{try listed(c.a, wrong.items)});
 }
 
 /// Every remote pin of the manifest is fixed as a release must be (`pinRule`): a Zig package at
 /// a version tag on its repository, an archive that is no package at its exact commit, alone or
 /// beside a tag of its repository at it. A
 /// release pinned on a branch or any ref that moves builds from code nothing fixes, and its
-/// consumers would take it. Until the development tools in `commit_pins.until` are released, a
-/// development pin may also be an exact commit (`devCommit`), named in the output; a runtime
-/// pin and a tool's never. `before` names the members a train pins at their releases before this
-/// one: a train's plan reads the manifest before they move, and the run checks them once moved.
+/// consumers would take it. A development pin and a tool's are held to it as a runtime pin is.
+/// `before` names the members a train pins at their releases before this one: a train's plan reads
+/// the manifest before they move, and the run checks them once moved.
 fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Released) !void {
     try tagsAreTrue(c, parsed, before);
     var wrong: std.ArrayList([]const u8) = .empty;
-    var at_commits: std.ArrayList([]const u8) = .empty;
-    const unreleased = try unreleasedTools(c, parsed);
     for (Held.of(parsed)) |held| for (held.list) |dependency| if (held.keeps(before, dependency.name)) switch (dependency.source) {
         .path => {},
-        .remote => |at| if (held.commits and unreleased.len != 0 and devCommit(at.url) != null) {
-            const commit = devCommit(at.url).?;
-            try at_commits.append(c.a, try c.a.print("{s} at {s}", .{ dependency.name, commit[0..12] }));
-        } else switch (try pinRule(c.a, dependency.name, at.url, at.hash)) {
+        .remote => |at| switch (try pinRule(c.a, dependency.name, at.url, at.hash)) {
             // `tagsAreTrue` read the tag from its repository.
             .fixed, .git_tag => {},
             .refused => |reason| try wrong.append(c.a, reason),
@@ -1463,8 +1454,6 @@ fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Releas
         },
     };
     if (wrong.items.len != 0) try say.fail(c.io, "{s} pinned at no release: a release builds from what is fixed, a Zig package at a version tag and an archive that is no package at its exact commit, alone or with a tag of its repository at it, never a branch or a ref that moves; pin each so (bay update) and release again", .{try listed(c.a, wrong.items)});
-    if (at_commits.items.len != 0)
-        try say.note(c.io, "development pins at a commit, allowed until {s} {s} released: {s}", .{ try listed(c.a, unreleased), if (unreleased.len == 1) "is" else "are", try listed(c.a, at_commits.items) });
     try pinsHoldTheirHashes(c, parsed, before);
     try oneHashEach(c, parsed, before);
 }
@@ -1615,56 +1604,6 @@ fn releasedAs(before: []const Released, name: []const u8) ?Released {
 fn among(names: []const []const u8, name: []const u8) bool {
     for (names) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
-}
-
-/// The tools of `commit_pins.until` this manifest pins whose release tag their repository does
-/// not advertise yet, each named with its release (`preflight 0.20.0`). A tool the manifest does
-/// not pin keeps nothing open for it: the allowance is for the pins these tools bring. Nor does
-/// one in `.tools`, which is at a release and brings the package's graph no pin.
-fn unreleasedTools(c: Context, parsed: manifest.Manifest) ![]const []const u8 {
-    var open: std.ArrayList([]const u8) = .empty;
-    for (commit_pins.until) |tool| {
-        const url = for ([_][]const manifest.Dependency{ parsed.dev, parsed.normal }) |list| {
-            const found = for (list) |dependency| switch (dependency.source) {
-                .path => {},
-                .remote => |at| if (std.mem.eql(u8, dependency.name, tool.name)) break repositoryOf(c.a, at.url) catch null,
-            } else null;
-            if (found) |u| break u;
-        } else null;
-        const repository = url orelse continue;
-        const release = try c.a.print("{d}.{d}.{d}", .{ tool.release.major, tool.release.minor, tool.release.patch });
-        if (!isRelease(try advertised.tags(c.io, c.a, c.environ, repository), try c.a.print("v{s}", .{release})))
-            try open.append(c.a, try c.a.print("{s} {s}", .{ tool.name, release }));
-    }
-    return open.items;
-}
-
-/// The repository a pin's URL is of, as `advertised.tags` reads it: a git pin's URL, a forge
-/// archive's repository; null for a URL of no repository bay can read.
-fn repositoryOf(a: std.mem.Allocator, url: []const u8) !?[]const u8 {
-    if (std.mem.startsWith(u8, url, "git+")) return url;
-    return switch (try forgeOf(a, url)) {
-        .archive => |archive| try a.print("git+{s}", .{archive.repository}),
-        .unread, .elsewhere, .published => null,
-    };
-}
-
-/// The exact commit a development pin is at, where that is all that fixes it: a git pin whose
-/// fragment is a full commit (with or without the ref it was fetched from, which the hash makes
-/// irrelevant to what is built). Null for anything else, a branch or tag alone above all.
-fn devCommit(url: []const u8) ?[]const u8 {
-    if (!std.mem.startsWith(u8, url, "git+")) return null;
-    const fragment = git_source.parts(url).fragment orelse return null;
-    return if (git_source.isCommit(fragment)) fragment else null;
-}
-
-test "a development pin is at a commit where its fragment is one, never at a branch alone" {
-    const commit = "38334d1c00a26644e51bd57be38f9c5649c7e9f9";
-    try std.testing.expectEqualStrings(commit, devCommit("git+https://github.com/o/preflight?ref=main#" ++ commit).?);
-    try std.testing.expectEqualStrings(commit, devCommit("git+https://github.com/o/shakedown#" ++ commit).?);
-    try std.testing.expect(devCommit("git+https://github.com/o/shakedown#main") == null);
-    try std.testing.expect(devCommit("git+https://github.com/o/shakedown?ref=main") == null);
-    try std.testing.expect(devCommit("https://github.com/o/shakedown/archive/" ++ commit ++ ".tar.gz") == null);
 }
 
 /// What a release asks of one remote pin. A Zig package (its archive holds a `build.zig.zon`,

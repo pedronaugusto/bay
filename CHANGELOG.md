@@ -13,6 +13,11 @@
   `bay audit` finds it.
 
 ## [0.4.2] - 2026-12-23
+### Breaking
+
+- `bay release` and a train take a development pin at a release alone, as they take a runtime pin, whatever the package:
+  one of preflight or shakedown at a commit is refused too, by name. Between releases a development pin may still name a
+  commit.
 
 ### Added
 

@@ -189,14 +189,11 @@ was taken at may stand beside that commit, under whatever name the upstream gave
 (`?ref=v1.15#<commit>`, or the tag's whole ref, `?ref=refs/tags/v1.15#<commit>`), where its
 repository has that tag at that commit and no branch of that name at another. A branch, or
 any ref that moves, is refused for both, and the refusal says which case it is.
-Until preflight 0.20.0 and shakedown 0.8.0 are released (read from the repositories of
-the package's own pins on them), a development pin may also be at an exact commit, its
-hash proved as every pin's is; `bay release` names each such pin in its output. A runtime
-pin and a tool's are held to a version tag throughout. A version tag named beside a commit
-(`?ref=v1.2.3#<commit>`) says the commit is that release, so any pin that names one, a
-development pin too, is refused where its repository has no such tag or has it at another
-commit; a pin of an unreleased commit names the commit alone. `bay audit` checks the same
-without a release.
+A development pin and a tool's are held to the same as a runtime pin. A version tag named
+beside a commit (`?ref=v1.2.3#<commit>`) says the commit is that release, so any pin that
+names one is refused where its repository has no such tag or has it at another commit; a
+pin of an unreleased commit, between releases, names the commit alone. `bay audit` checks
+the tags the same without a release.
 
 Zig then gets a graph in which each package appears once. A dependency whose own pins
 name other revisions is built from a copy with only those pins rewritten, which
@@ -267,13 +264,9 @@ linter, leave the linter out. `bay tidy` moves no tool's pin, a member's or not.
 ships with and the members in its `.dev_dependencies`, and members with nothing between
 them at once (`--jobs <n>` at most; one per CPU by default). A development dependency
 that would close a ring, as a tool developed with a released copy of a package that
-ships it, is left out of the order: that member uses the release it pins. A development
-tool whose release ends the allowance of development pins at a commit goes after the
-members it is developed with, whatever order the workspace lists them in: its own
-development pins are releases, and theirs may stay at its unreleased head until it is
-out. A member in another's `.tools` holds up neither. A member that fails skips the
-members that depend on it, and the rest go on. `bay --workspace release` releases them
-in that order (below).
+ships it, is left out of the order: that member uses the release it pins. A member in
+another's `.tools` holds up neither. A member that fails skips the members that depend on
+it, and the rest go on. `bay --workspace release` releases them in that order (below).
 
 ```sh
 bay --workspace test

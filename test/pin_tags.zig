@@ -1,6 +1,7 @@
 //! A pin that names a version tag beside its commit is held to it, a development pin too: the
 //! repository has that tag, at that commit. `bay release`, a train's plan and `bay audit` each
-//! refuse one that is not, and take the same commit pinned with no tag named.
+//! refuse one that is not. The same commit pinned with no tag named claims no release: an audit
+//! takes it, and a release takes no development pin of it, as it takes no runtime pin.
 //! An upstream with no manifest names its tags as it likes, and is held to the tag it is at.
 const std = @import("std");
 const fixture = @import("fixture.zig");
@@ -17,8 +18,7 @@ fn expectSaid(result: std.process.RunResult, said: []const u8) !void {
     return error.TestExpectedSaid;
 }
 
-/// user develops with shakedown at an untagged commit, its hash true: the allowance of
-/// development pins at a commit takes it. Returns that commit.
+/// user develops with shakedown at an untagged commit, its hash true. Returns that commit.
 fn pinnedAtCommit(w: *World) ![]const u8 {
     try w.package("shakedown", "0.6.0", "");
     try w.change("shakedown", "### Added\n\n- A thing to come.\n");
@@ -72,10 +72,15 @@ test "a development pin that names a tag its repository has not, or has at anoth
             try expectSaid(refusal, try w.f.a.print("shakedown (a Zig package: {s} is no tag at {s} on its repository)", .{ bare, commit[0..12] }));
         }
     }
-    // The commit alone claims no release: each takes it.
+    // The commit alone claims no release, so an audit takes it; a release of it is refused.
     try named(&w, commit, null);
     try landed(&w, "Name no tag");
-    for (commands) |command| try std.testing.expect(succeeded(try w.f.bay(command[0], command[1])));
+    for (commands[0..2]) |command| {
+        const refusal = try w.f.bay(command[0], command[1]);
+        try std.testing.expect(refused(refusal));
+        try expectSaid(refusal, try w.f.a.print("shakedown (a Zig package at {s}: a package is released at a version tag) pinned at no release", .{commit}));
+    }
+    try std.testing.expect(succeeded(try w.f.bay(commands[2][0], commands[2][1])));
     // The tag, once it is at the commit, is true.
     try w.git("shakedown", &.{ "tag", "v0.6.1", commit });
     try w.git("shakedown", &.{ "push", "--quiet", "origin", "v0.6.1" });
@@ -175,35 +180,6 @@ test "a train's plan holds a member it pushes with no tag to the tags its pins n
     const taken = try w.f.bay(".", plan);
     try std.testing.expect(succeeded(taken));
     try expectSaid(taken, "user 0.1.0: nothing to release; develops with tool 0.1.1, checked here and pushed with no tag");
-}
-
-test "the allowance of development pins at a commit ends by itself, once both tools are tagged at the releases that end it" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var w: World = try .init(arena.allocator());
-    defer w.deinit();
-    _ = try pinnedAtCommit(&w);
-    try w.package("preflight", "0.19.0", "");
-    try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--dev", try w.f.a.print("{s}#{s}", .{ try w.pinUrl("preflight"), try w.head("preflight") }) })));
-    try landed(&w, "Develop with both tools at a commit");
-    // Each release of a tool, and what the allowance then waits for: releases before the ones
-    // that end it end nothing.
-    for ([_]struct { []const u8, []const u8, []const u8 }{
-        .{ "shakedown", "v0.7.0", "allowed until preflight 0.20.0 and shakedown 0.8.0 are released" },
-        .{ "shakedown", "v0.8.0", "allowed until preflight 0.20.0 is released" },
-    }) |step| {
-        const tool, const tag, const waits = step;
-        try w.git(tool, &.{ "tag", tag });
-        try w.git(tool, &.{ "push", "--quiet", "origin", tag });
-        const taken = try w.f.bay("user", &.{ "release", "--dry-run" });
-        try std.testing.expect(succeeded(taken));
-        try expectSaid(taken, waits);
-    }
-    try w.git("preflight", &.{ "tag", "v0.20.0" });
-    try w.git("preflight", &.{ "push", "--quiet", "origin", "v0.20.0" });
-    const ended = try w.f.bay("user", &.{ "release", "--dry-run" });
-    try std.testing.expect(refused(ended));
-    for ([_][]const u8{ "shakedown (a Zig package at ", "preflight (a Zig package at ", "pinned at no release" }) |said| try expectSaid(ended, said);
 }
 
 test "an audit reads the newest release of a package pinned by a GitHub archive from the repository the archive comes from, and names one whose URL names no repository" {
