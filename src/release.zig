@@ -2268,7 +2268,7 @@ fn policyOf(c: Context, directory: []const u8) !Policy {
         else => return err,
     };
     const Config = struct { policy: ?[]const u8 = null };
-    const config = strand.json.parseLeaky(Config, c.a, text, .{ .ignore_unknown_fields = true }, .{}) catch |err| switch (err) {
+    const config = strand.json.parseLeaky(Config, c.a, text, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .unreadable,
     };
@@ -3039,7 +3039,7 @@ pub fn planMember(c: Context, path: []const u8) !void {
     var plan = c;
     plan.package = std.Io.Dir.path.dirname(path) orelse ".";
     const text = try read(plan, std.Io.Dir.path.basename(path)) orelse try say.fail(c.io, "no plan at {s}", .{path});
-    const spec = try strand.json.parseLeaky(PlanSpec, c.a, text, .{}, .{});
+    const spec = try strand.json.parseLeaky(PlanSpec, c.a, text, .{});
     const after_text = try read(plan, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon beside {s}", .{path});
     const log = try read(plan, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md beside {s}", .{path});
     // What the train runs in it, run as a dry run (its tidy, and the `generate` step after),

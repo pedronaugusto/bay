@@ -197,7 +197,7 @@ pub const LookupError = error{ UnknownVersion, NoBuildForHost, InvalidIndex, Inv
 /// A release is found by its version; a development version only as the
 /// index's `master`, when that is exactly it.
 pub fn lookup(a: std.mem.Allocator, text: []const u8, version: []const u8, target: []const u8) LookupError!Build {
-    const index = (strand.json.parseStdValue(a, text, .{}, .{}) catch |err| switch (err) {
+    const index = (strand.json.parseStdValue(a, text, .{}) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         else => return error.InvalidIndex,
     }).value;
@@ -229,7 +229,7 @@ fn string(object: std.json.Value, field: []const u8) ?[]const u8 {
 /// The versions the index `text` has, newest first as it lists them; master by
 /// the development version it is.
 fn known(a: std.mem.Allocator, text: []const u8) ![]const u8 {
-    const index = (strand.json.parseStdValue(a, text, .{}, .{}) catch return "nothing bay can read").value;
+    const index = (strand.json.parseStdValue(a, text, .{}) catch return "nothing bay can read").value;
     if (index != .object) return "nothing bay can read";
     var list: std.ArrayList(u8) = .empty;
     var it = index.object.iterator();
