@@ -2,7 +2,6 @@
 
 ## [Unreleased]
 
-## [0.4.1] - 2026-12-23
 ### Added
 
 - `.tools` in `build.zig.zon`, beside `.dependencies` and `.dev_dependencies`: the programs and build helpers the
@@ -24,19 +23,8 @@
 
 ### Fixed
 
-- The jobs of a suite preflight compiles apart (`<tier>-compiled-matrix` in `ci.yml`) are among the jobs that prove a
-  release, each shard by its name, and count in what a train takes a ci run to hold of the account's runners.
-  `<tier>-run-matrix`, as preflight 0.19.0 and before write it, is read as well.
-- A `ci.yml` with a matrix bay does not know, or one not written as preflight writes it, is refused by the matrix's name.
-  So is one that names no job of its release tier, and one that carries `release-matrix` and lists no tiers for its
-  dispatch.
-- A `ci.yml` that offers a `release` of its own and holds none of preflight's matrices is no longer taken for preflight's:
-  the package is gated here, as one with no `ci.yml` is.
 - An artifact proves a release only where the run that made it is of the repository's own code: `bay release` counts no
   other for a tier and refuses a `release-<file>` of another, and `bay audit releases` names a tag whose run is not.
-- A download, and an answer of GitHub's API, whose connection ends before the bytes its `Content-Length` declares is
-  refused, with its URL, the bytes received and the bytes declared. An answer of GitHub's API past the most bay keeps
-  (1 MiB, a listing's page 8 MiB) is refused by its length, never read as its first part.
 - `bay outdated` names a package whose repository or newest release could not be read among those it did not check, and `bay audit` names it and fails, as what it retracts is not known; `bay add` and `bay install` of a repository's URL whose tags could not be listed are refused. Each took a repository that could not be read for one with no release: nothing was retracted, everything was at its newest, and the default branch was fetched.
 - `bay audit` reads an advisory's range whose versions leave numbers out (`< 1.2`, `<= 2.13`), a missing one 0, and reports an advisory whose range it cannot read (`1.x`) as a finding, with the range, going on to the packages after it: either ended the run with `error: InvalidRange`, naming no package.
 - `bay audit` reads what a package pinned by a GitHub archive URL retracts from the repository the archive comes from, as `bay outdated` does, and names each package whose URL names no repository as one whose retractions it did not read: it checked neither, and said no retraction held.
@@ -70,6 +58,22 @@
   them: what a package is only developed with decides nothing of its install.
 - `bay audit` checks a package that `.overrides` names by a revision, as it checks any package a build takes: it was left
   out, so an advisory or a retraction that held it was never named.
+
+## [0.4.1] - 2026-12-23
+
+### Fixed
+
+- The jobs of a suite preflight compiles apart (`<tier>-compiled-matrix` in `ci.yml`) are among the jobs that prove a
+  release, each shard by its name, and count in what a train takes a ci run to hold of the account's runners.
+  `<tier>-run-matrix`, as preflight 0.19.0 and before write it, is read as well.
+- A `ci.yml` with a matrix bay does not know, or one not written as preflight writes it, is refused by the matrix's name.
+  So is one that names no job of its release tier, and one that carries `release-matrix` and lists no tiers for its
+  dispatch.
+- A `ci.yml` that offers a `release` of its own and holds none of preflight's matrices is no longer taken for preflight's:
+  the package is gated here, as one with no `ci.yml` is.
+- A download, and an answer of GitHub's API, whose connection ends before the bytes its `Content-Length` declares is
+  refused, with its URL, the bytes received and the bytes declared. An answer of GitHub's API past the most bay keeps
+  (1 MiB, a listing's page 8 MiB) is refused by its length, never read as its first part.
 
 ## [0.4.0] - 2026-12-20
 
