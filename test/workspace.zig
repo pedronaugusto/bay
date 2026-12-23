@@ -253,13 +253,13 @@ test "a tool that is a member of the workspace is built from its tree, on the me
     try resolution_world.gate(&f, "gate", "0.1.0", c);
     const pin = try f.pin("gate", "gate");
     // The application and the library c are each developed with the gate, which ships c.
-    try f.application("app", c, &.{"c"}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"the package holds c {s}\n\", .{@import(\"c\").version}); }");
+    try f.application("app", c, &.{"c"}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"the package holds c {s}\\n\", .{@import(\"c\").version}); }");
     const tools = try f.a.print(".tools = .{{ {s} }}", .{pin});
     try resolution_world.develop(&f, "app", tools, resolution_world.both);
     try resolution_world.develop(&f, "c", tools, "    b.step(\"both\", \"Run the gate\").dependOn(tools.gate.addGate(b));\n");
     // Both trees changed since their releases.
     try f.write("c", "src/root.zig", "pub const version = \"0.1.0 edited\"; " ++ shared);
-    try f.write("gate", "src/main.zig", "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"the edited gate holds c {s}\n\", .{@import(\"c\").version}); }");
+    try f.write("gate", "src/main.zig", "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"the edited gate holds c {s}\\n\", .{@import(\"c\").version}); }");
     for ([_][2][]const u8{
         .{ ".{ .members = .{ \"app\", \"c\", \"gate\" } }\n", "the edited gate holds c 0.1.0 edited\n" },
         .{ ".{ .members = .{ \"app\", \"c\" } }\n", "the gate holds c 0.1.0\n" },
