@@ -11,9 +11,9 @@ install, tree), Bazel's bzlmod (one version by default), PubGrub (say why a grap
 
 `.dev_dependencies` sits beside `.dependencies`. Zig ignores the field, so no consumer sees it and nothing in it can
 form a cycle. `build()` is what ships; `pub fn dev(b, tools)` is development. bay writes the development root under
-`.zig-cache/bay`: it depends on the package, its dependencies and its dev dependencies, and calls `dev` with a `tools`
-type whose declarations are the build scripts of the dev dependencies and the tools. A dependency's dev dependencies
-are never part of a graph.
+`.zig-cache/bay`: it depends on the package, its dependencies, its dev dependencies and its tools, and calls `dev`
+with a `tools` type whose declarations are the build scripts of the dev dependencies and the tools. A dependency's dev
+dependencies are never part of a graph.
 
 ## Tools: a graph each
 
