@@ -166,7 +166,7 @@ pub fn resolve(input: Input) !Resolution {
 }
 
 /// The store of `input`: the package's, with the root's own cloak.
-fn storeOf(input: Input) !*store.Store {
+pub fn storeOf(input: Input) !*store.Store {
     return store.Store.init(input.io, input.a, input.environ, input.zig, input.package, try nuget_signature.chosen(input.a, input.parsed, input.root));
 }
 

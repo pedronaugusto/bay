@@ -1,7 +1,7 @@
-//! `bay licenses [--dev]`: every package a build of this one contains, with the
-//! license its files state, for whoever ships the build. Zig manifests have no
-//! license field, so it is read from the package's license files: an
-//! `SPDX-License-Identifier` line when one is there, else the license's text.
+//! `bay licenses [--dev]`: every package a build of this one contains, and with `--dev` those
+//! its development build and its tools contain, with the license its files state, for whoever
+//! ships the build. Zig manifests have no license field, so it is read from the package's
+//! license files: an `SPDX-License-Identifier` line when one is there, else the license's text.
 const std = @import("std");
 const intake = @import("intake.zig");
 const Io = std.Io;
@@ -10,33 +10,28 @@ const select = @import("select.zig");
 const resolve = @import("resolve.zig");
 const store = @import("store.zig");
 const say = @import("say.zig");
+const tool_graph = @import("tool_graph.zig");
 const upstream = @import("upstream.zig");
 
+/// A package listed: under what name, and the store that finds its files.
+const Listed = struct { name: []const u8, revision: select.Revision, prebuilt: ?manifest.Prebuilt, unnamed: bool, packages: *store.Store };
+
 /// Lists the packages the package's builds contain, its dependencies' dependencies
-/// included; `dev` adds what only its development uses. A prebuilt is listed by the name
+/// included; `dev` adds what only its development uses, `tools` and the packages of each one's
+/// graph among it (none without `dev`). A prebuilt is listed by the name
 /// its pin gives, with what its pin's licence file says, or that bay does not read it; a
 /// package with no manifest by its pin's key and the tag its URL names.
-pub fn list(r: resolve.Resolution, dev: bool) !void {
+pub fn list(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool) !void {
     const a = r.input.a;
     const io = r.input.io;
-    const Listed = struct { name: []const u8, revision: select.Revision, prebuilt: ?manifest.Prebuilt, unnamed: bool };
     // By place: lines of one package that coexist are each in the build, with a license of its own.
     var seen: std.array_hash_map.String(Listed) = .empty;
-    var pending: std.ArrayList(select.Pin) = .empty;
-    try pending.appendSlice(a, try store.pins(a, r.input.root, r.input.parsed.normal));
-    if (dev) try pending.appendSlice(a, try store.pins(a, r.input.root, r.input.parsed.dev));
-    while (pending.pop()) |pin| {
-        const revision = r.graph.resolve(pin.place) orelse continue;
-        const entry = try seen.getOrPut(a, revision.place.key());
-        if (entry.found_existing) continue;
-        const remote: ?select.Place.Remote = if (pin.place == .remote) pin.place.remote else null;
-        const prebuilt = if (remote) |place| place.prebuilt else null;
-        const unnamed = remote != null and store.unnamed(remote.?.hash);
-        const name = if (prebuilt != null) pin.key else if (unnamed) try upstream.label(a, pin.key, remote.?.url) else revision.identity.name;
-        entry.value_ptr.* = .{ .name = name, .revision = revision, .prebuilt = prebuilt, .unnamed = unnamed };
-        // What a dependency is only developed with (a workspace's member names its tools) no build
-        // of this package contains.
-        for (revision.pins) |child| if (!child.dev) try pending.append(a, child);
+    try contained(r, try store.pins(a, r.input.root, r.input.parsed.normal), &seen);
+    if (dev) try contained(r, try store.pins(a, r.input.root, r.input.parsed.dev), &seen);
+    for (tools) |tool| {
+        const revision = tool.revision();
+        try put(tool.resolution, .{ .key = tool.entry.name, .place = tool.place }, revision, &seen);
+        try contained(tool.resolution, revision.pins, &seen);
     }
     const Order = struct {
         listed: []const Listed,
@@ -55,7 +50,7 @@ pub fn list(r: resolve.Resolution, dev: bool) !void {
     var unknown: usize = 0;
     for (seen.values()) |listed| {
         const directory = switch (listed.revision.place) {
-            .remote => |remote| try r.store.directoryOf(remote),
+            .remote => |remote| try listed.packages.directoryOf(remote),
             .directory => |directory| directory,
         };
         if (listed.prebuilt) |fields| {
@@ -69,6 +64,36 @@ pub fn list(r: resolve.Resolution, dev: bool) !void {
     }
     if (seen.count() == 0) try say.note(io, "the package has no dependencies", .{});
     if (unknown != 0) try say.note(io, "{d} {s} no license bay can read: look at {s} before shipping", .{ unknown, if (unknown == 1) "package states" else "packages state", if (unknown == 1) "it" else "them" });
+}
+
+/// Puts in `seen` every package a build with `pins` contains, as `r` selects them: a package
+/// another graph listed is listed once, and what it pins is followed here, where it may be
+/// another revision.
+fn contained(r: resolve.Resolution, pins: []const select.Pin, seen: *std.array_hash_map.String(Listed)) !void {
+    const a = r.input.a;
+    var followed: std.array_hash_map.String(void) = .empty;
+    var pending: std.ArrayList(select.Pin) = .empty;
+    try pending.appendSlice(a, pins);
+    while (pending.pop()) |pin| {
+        const revision = r.graph.resolve(pin.place) orelse continue;
+        if ((try followed.getOrPut(a, revision.place.key())).found_existing) continue;
+        try put(r, pin, revision, seen);
+        // What a dependency is only developed with (a workspace's member names its tools) no build
+        // of this package contains.
+        for (revision.pins) |child| if (!child.dev) try pending.append(a, child);
+    }
+}
+
+/// Puts `revision`, which `pin` takes, in `seen`, unless its place is there.
+fn put(r: resolve.Resolution, pin: select.Pin, revision: select.Revision, seen: *std.array_hash_map.String(Listed)) !void {
+    const a = r.input.a;
+    const entry = try seen.getOrPut(a, revision.place.key());
+    if (entry.found_existing) return;
+    const remote: ?select.Place.Remote = if (pin.place == .remote) pin.place.remote else null;
+    const prebuilt = if (remote) |place| place.prebuilt else null;
+    const unnamed = remote != null and store.unnamed(remote.?.hash);
+    const name = if (prebuilt != null) pin.key else if (unnamed) try upstream.label(a, pin.key, remote.?.url) else revision.identity.name;
+    entry.value_ptr.* = .{ .name = name, .revision = revision, .prebuilt = prebuilt, .unnamed = unnamed, .packages = r.store };
 }
 
 /// What a prebuilt's licence file, `file` in its tree at `directory`, states: its SPDX line

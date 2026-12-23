@@ -40,11 +40,11 @@ pub const pinned = .{
     .zig = "0.17.0",
 };
 
-/// The project's own cloak, which wins over bay's: the dependency named `cloak` among its
-/// tools (`.dev_dependencies`) or, failing that, its dependencies; a path is resolved from
+/// The project's own cloak, which wins over bay's: the one named `cloak` in its `.tools`, its
+/// `.dev_dependencies` or, failing both, its `.dependencies`; a path is resolved from
 /// `directory`, the project's. Null: bay's.
 pub fn chosen(a: std.mem.Allocator, project: manifest.Manifest, directory: []const u8) !?Cloak {
-    for ([_][]const manifest.Dependency{ project.dev, project.normal }) |list| for (list) |dependency| {
+    for (project.lists(&.{ .tool, .dev, .normal })) |list| for (list) |dependency| {
         if (!std.mem.eql(u8, dependency.name, "cloak")) continue;
         return switch (dependency.source) {
             .remote => |remote| .{ .remote = .{ .url = remote.url, .hash = remote.hash } },
@@ -222,7 +222,17 @@ fn projectWith(a: std.mem.Allocator, deps: []const u8) !manifest.Manifest {
     return manifest.parse(a, try a.dupeSentinel(u8, try a.print(".{{ .name = .p, .version = \"0.0.0\", .fingerprint = 0x1, .dependencies = .{{}}, .dev_dependencies = .{{ {s} }} }}", .{deps}), 0));
 }
 
-test "a project with cloak among its tools has its own cloak's check, and one without has bay's" {
+test "a cloak in .tools is the project's own, read from the project's directory" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pinned_tool = try manifest.parse(a, ".{ .name = .p, .tools = .{ .cloak = .{ .url = \"git+https://example.org/cloak#1\", .hash = \"cloak-0.24.0-BBBB\" } } }");
+    try testing.expectEqualStrings("cloak-0.24.0-BBBB", (try chosen(a, pinned_tool, "/p")).?.remote.hash);
+    const checkout = try manifest.parse(a, ".{ .name = .p, .tools = .{ .cloak = .{ .path = \"../cloak\" } } }");
+    try testing.expectEqualStrings(std.Io.Dir.path.sep_str ++ "cloak", (try chosen(a, checkout, "/p")).?.path);
+}
+
+test "a project with cloak among its dev dependencies has its own cloak's check, and one without has bay's" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

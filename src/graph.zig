@@ -12,6 +12,7 @@ const store = @import("store.zig");
 const remotes = @import("remote.zig");
 const say = @import("say.zig");
 const root = @import("root.zig");
+const tool_graph = @import("tool_graph.zig");
 const published = @import("published.zig");
 const upstream = @import("upstream.zig");
 
@@ -23,21 +24,44 @@ pub const TreeOptions = struct {
 };
 
 /// `bay tree`: what the package builds with, from its own pins down; a package
-/// shown before is marked `(*)` and not expanded again.
-pub fn tree(r: resolve.Resolution, options: TreeOptions) !void {
-    if (options.duplicates) return duplicates(r);
+/// shown before is marked `(*)` and not expanded again. Then a section for each of `tools`,
+/// what it is built with: its graph is its own, so what is shown before in another is not.
+pub fn tree(r: resolve.Resolution, tools: []const tool_graph.Tool, options: TreeOptions) !void {
     const a = r.input.a;
+    if (options.duplicates) {
+        var any = try duplicates(r, "");
+        for (tools) |tool| if (try duplicates(tool.resolution, try titled(a, tool))) {
+            any = true;
+        };
+        if (!any) try say.note(r.input.io, "every package is pinned at one revision", .{});
+        return;
+    }
     var shown: std.array_hash_map.String(void) = .empty;
     var path: std.ArrayList([]const u8) = .empty;
     for (manifest.Kind.graph) |kind| {
         const dependencies = r.input.parsed.list(kind);
         if (dependencies.len == 0) continue;
         if (options.why == null) try say.out(r.input.io, "{s}{s}\n", .{ r.input.parsed.name, if (kind == .dev) " (development)" else "" });
-        for (try store.pins(a, r.input.root, dependencies)) |pin| try branch(r, pin, 1, &shown, &path, options.why);
+        for (try store.pins(a, r.input.root, dependencies)) |pin| try branch(r, r.input.parsed.name, pin, 1, &shown, &path, options.why);
+    }
+    for (tools) |tool| {
+        const own = tool.revision();
+        const title = try a.print("{s}{s}", .{ r.input.parsed.name, try titled(a, tool) });
+        if (options.why == null or std.mem.eql(u8, options.why.?, own.identity.name)) try say.out(r.input.io, "{s}\n", .{title});
+        shown.clearRetainingCapacity();
+        for (own.pins) |pin| try branch(tool.resolution, title, pin, 1, &shown, &path, options.why);
     }
 }
 
-fn branch(r: resolve.Resolution, pin: select.Pin, depth: usize, shown: *std.array_hash_map.String(void), path: *std.ArrayList([]const u8), why: ?[]const u8) !void {
+/// What says a tool's graph is meant, after a name: ` (tool preflight 0.24.1)`.
+fn titled(a: std.mem.Allocator, tool: tool_graph.Tool) ![]const u8 {
+    const own = tool.revision();
+    return a.print(" (tool {s} {f})", .{ own.identity.name, own.version });
+}
+
+/// One pin of a graph and what is below it; `from` names what the graph is of, where a path
+/// starts.
+fn branch(r: resolve.Resolution, from: []const u8, pin: select.Pin, depth: usize, shown: *std.array_hash_map.String(void), path: *std.ArrayList([]const u8), why: ?[]const u8) !void {
     const a = r.input.a;
     const revision = r.graph.resolve(pin.place) orelse return;
     // A package with no manifest is known by the key pinning it and the tag its URL names.
@@ -49,7 +73,7 @@ fn branch(r: resolve.Resolution, pin: select.Pin, depth: usize, shown: *std.arra
     defer _ = path.pop();
     if (why) |name| {
         if (std.mem.eql(u8, revision.identity.name, name)) {
-            for (path.items, 0..) |step, i| try say.out(r.input.io, "{s}{s}", .{ if (i == 0) r.input.parsed.name else "", try a.print(" -> {s}", .{step}) });
+            for (path.items, 0..) |step, i| try say.out(r.input.io, "{s}{s}", .{ if (i == 0) from else "", try a.print(" -> {s}", .{step}) });
             try say.out(r.input.io, "\n", .{});
             return;
         }
@@ -62,7 +86,7 @@ fn branch(r: resolve.Resolution, pin: select.Pin, depth: usize, shown: *std.arra
     for (revision.pins) |child| {
         if (child.dev) continue; // a member's own tools, which no build of this package contains
         if (why) |name| if (!try reaches(r, child, name, shown)) continue;
-        try branch(r, child, depth + 1, shown, path, why);
+        try branch(r, from, child, depth + 1, shown, path, why);
     }
 }
 
@@ -97,8 +121,9 @@ fn indent(a: std.mem.Allocator, depth: usize) ![]const u8 {
 }
 
 /// Every package the graph pins at more than one revision: the one built, and
-/// which packages pin each other one.
-fn duplicates(r: resolve.Resolution) !void {
+/// which packages pin each other one. `of` follows each package's name, saying whose graph it
+/// is; whether there was one.
+fn duplicates(r: resolve.Resolution, of: []const u8) !bool {
     const a = r.input.a;
     var pinners: std.array_hash_map.String(std.ArrayList([]const u8)) = .empty;
     for (r.graph.read.values()) |revision| for (revision.pins) |pin| {
@@ -117,21 +142,22 @@ fn duplicates(r: resolve.Resolution) !void {
         if (revisions.items.len < 2) continue;
         any = true;
         const built = r.places.get(key);
-        try say.out(r.input.io, "{s}\n", .{revisions.items[0].identity.name});
+        try say.out(r.input.io, "{s}{s}\n", .{ revisions.items[0].identity.name, of });
         for (revisions.items) |revision| {
             const chosen = built != null and std.mem.eql(u8, built.?.key(), revision.place.key());
             const by = if (pinners.get(revision.place.key())) |list| try std.mem.join(a, ", ", list.items) else "the package";
             try say.out(r.input.io, "  {f} {s}{s}, pinned by {s}\n", .{ revision.version, revision.place.key(), if (chosen) " (built)" else "", by });
         }
     }
-    if (!any) try say.note(r.input.io, "every package is pinned at one revision", .{});
+    return any;
 }
 
 /// `bay outdated`: each package the builds use whose remote has a newer
 /// release, and each built at a version its newest release retracts. A package with
 /// no manifest is compared by the tag its URL names against its repository's tags
 /// (`upstream.zig`). A prebuilt is not listed, as no version protocol is common to
-/// its sources, and bay says so; any other package bay cannot check is named.
+/// its sources, and bay says so; any other package bay cannot check is named. A tool is
+/// compared itself; what is inside one moves with its next release, so none of it is listed.
 pub fn outdated(r: resolve.Resolution) !void {
     const a = r.input.a;
     const io = r.input.io;
@@ -148,10 +174,16 @@ pub fn outdated(r: resolve.Resolution) !void {
             }
         }
     };
+    var compared: std.array_hash_map.String(select.Revision) = .empty;
+    for (r.graph.selected.values()) |selected| try compared.put(a, selected.place.key(), selected);
+    for (try store.pins(a, r.input.root, r.input.parsed.tools)) |pin| {
+        if (pin.place != .remote) continue;
+        if (pin.place.remote.prebuilt != null) try prebuilts.put(a, pin.key, {}) else try compared.put(a, pin.place.key(), try r.store.load(pin.place));
+    }
     const named = try upstream.keys(a, r.graph);
     var unchecked: std.ArrayList([]const u8) = .empty;
     var any = false;
-    for (r.graph.selected.values()) |selected| {
+    for (compared.values()) |selected| {
         const remote = switch (selected.place) {
             .remote => |remote| remote,
             .directory => continue,
@@ -246,16 +278,41 @@ pub const Hosts = enum {
     all_hosts,
 };
 
-/// `bay vendor`'s first half: every revision selection reads to choose the graph,
-/// unpacked by Zig itself into the project's `zig-pkg`, which both its builds use
-/// and Zig reads before any network, so the project resolves with no remote
+/// `bay vendor`'s first half: every revision selection reads to choose the graph and the graph
+/// of each of `tools`, unpacked by Zig itself into the project's `zig-pkg`, which both its
+/// builds use and Zig reads before any network, so the project resolves with no remote
 /// reachable.
-pub fn vendor(r: resolve.Resolution, hosts: Hosts) !void {
+pub fn vendor(r: resolve.Resolution, tools: []const tool_graph.Tool, hosts: Hosts) !void {
+    var unpacked: std.array_hash_map.String(void) = .empty;
+    try unpackGraph(r, r.graph.read.values(), hosts, &unpacked);
+    try unpackTools(tools, hosts, &unpacked);
+    try say.note(r.input.io, "{d} packages vendored into {s}", .{ unpacked.count(), try std.Io.Dir.path.join(r.input.a, &.{ r.input.package, "zig-pkg" }) });
+}
+
+/// `bay fetch`'s half of it: what each of `tools` is copied from, in the project's `zig-pkg`,
+/// where the development build's copies are made from it. No build of Zig's takes the originals,
+/// so none would put them there.
+pub fn fetchTools(tools: []const tool_graph.Tool) !void {
+    if (tools.len == 0) return;
+    var unpacked: std.array_hash_map.String(void) = .empty;
+    try unpackTools(tools, .this_host, &unpacked);
+}
+
+/// Each tool and the revisions its graph reads, unpacked graph by graph: two of them may pin one
+/// version of a package at two hashes, which one build of Zig's may refuse.
+fn unpackTools(tools: []const tool_graph.Tool, hosts: Hosts, unpacked: *std.array_hash_map.String(void)) !void {
+    for (tools) |tool| {
+        const revisions = try std.mem.concat(tool.resolution.input.a, select.Revision, &.{ &.{tool.revision()}, tool.resolution.graph.read.values() });
+        try unpackGraph(tool.resolution, revisions, hosts, unpacked);
+    }
+}
+
+/// The packages of `revisions`, of the graph `r`, that are not in `unpacked`, unpacked into
+/// `zig-pkg` and put in it.
+fn unpackGraph(r: resolve.Resolution, revisions: []const select.Revision, hosts: Hosts, unpacked: *std.array_hash_map.String(void)) !void {
     const a = r.input.a;
-    const io = r.input.io;
     var dependencies: Io.Writer.Allocating = .init(a);
-    var count: usize = 0;
-    for (r.graph.read.values()) |revision| {
+    for (revisions) |revision| {
         const remote = switch (revision.place) {
             .remote => |remote| remote,
             .directory => continue,
@@ -265,17 +322,16 @@ pub fn vendor(r: resolve.Resolution, hosts: Hosts) !void {
         // with the rest, by its hash, never reaching its URL.
         const unnamed = store.unnamed(remote.hash);
         if (unnamed and remote.prebuilt == null and hosts == .this_host) continue;
+        if ((try unpacked.getOrPut(a, remote.hash)).found_existing) continue;
         // Zig fetches what only git reaches from its cache, where resolution put it.
         if (!unnamed or remote.prebuilt != null) _ = try r.store.directoryOf(remote);
-        const entry = try a.print(".p{d} = .{{ .url = \"{f}\", .hash = \"{f}\" }}, ", .{ count, std.zig.fmtString(remote.url), std.zig.fmtString(remote.hash) });
-        count += 1;
+        const entry = try a.print(".p{d} = .{{ .url = \"{f}\", .hash = \"{f}\" }}, ", .{ unpacked.count(), std.zig.fmtString(remote.url), std.zig.fmtString(remote.hash) });
         switch (hosts) {
             .this_host => try dependencies.writer.writeAll(entry),
             .all_hosts => try unpack(r, entry, "--fetch=all", revision.identity.name),
         }
     }
-    if (hosts == .this_host) try unpack(r, dependencies.written(), "--fetch", null);
-    try say.note(io, "{d} packages vendored into {s}", .{ count, try std.Io.Dir.path.join(a, &.{ r.input.package, "zig-pkg" }) });
+    if (dependencies.written().len != 0) try unpack(r, dependencies.written(), "--fetch", null);
 }
 
 /// Zig unpacks the packages `dependencies` lists, fetched by `mode`, into the project's

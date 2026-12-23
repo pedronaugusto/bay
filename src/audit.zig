@@ -1,4 +1,5 @@
-//! `bay audit`: what is known to be wrong with the packages a build selects.
+//! `bay audit`: what is known to be wrong with the packages a build selects, its tools' builds
+//! among them.
 //! Each package's published security advisories, read from its repository's
 //! forge, matched against the version selected; and a version the package's
 //! newest release retracts; and a pin of the package's own that names a tag its
@@ -12,15 +13,17 @@ const published = @import("published.zig");
 const download = @import("download.zig");
 const github = @import("github.zig");
 const say = @import("say.zig");
+const select = @import("select.zig");
 const store = @import("store.zig");
+const tool_graph = @import("tool_graph.zig");
 const upstream = @import("upstream.zig");
 
 /// Whether every pin of the manifest that names a version tag beside its commit is at that tag
-/// (`remotes.untrueTag`), its development pins too; each that is not is a finding. Read from
+/// (`remotes.untrueTag`), whichever list it is in; each that is not is a finding. Read from
 /// the pins' repositories before any is fetched.
 pub fn pinnedTags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, parsed: manifest.Manifest) !bool {
     var held = true;
-    for (parsed.lists(&manifest.Kind.graph) ++ [_][]const manifest.Dependency{parsed.overrides}) |list| for (list) |dependency| switch (dependency.source) {
+    for (parsed.lists(&manifest.Kind.all) ++ [_][]const manifest.Dependency{parsed.overrides}) |list| for (list) |dependency| switch (dependency.source) {
         .path => {},
         .remote => |at| if (try remotes.untrueTag(io, a, environ, dependency.name, at.url, at.hash)) |untrue| {
             held = false;
@@ -30,8 +33,43 @@ pub fn pinnedTags(io: Io, a: std.mem.Allocator, environ: *const std.process.Envi
     return held;
 }
 
-/// Whether every package the build selects is clear: no published advisory
-/// whose range holds its version, and no version its newest release retracts.
+/// A package audited: its revision, the key it is pinned by where it has no manifest, and the
+/// tools that bring it; none for one the package's own graph holds.
+const Audited = struct { revision: select.Revision, key: ?[]const u8, tools: std.ArrayList([]const u8) = .empty };
+
+/// The packages the builds are made of, by place: the package's own graph's, then each tool and
+/// its graph's. A package the root names by an override is a main module of its graph, and is
+/// built like any other.
+fn packagesOf(a: std.mem.Allocator, r: resolve.Resolution, tools: []const tool_graph.Tool) !std.array_hash_map.String(Audited) {
+    var found: std.array_hash_map.String(Audited) = .empty;
+    const own_keys = try upstream.keys(a, r.graph);
+    for ([_][]const select.Revision{ r.graph.mains.values(), r.graph.selected.values() }) |revisions| for (revisions) |revision| {
+        if (revision.place == .remote) try found.put(a, revision.place.key(), .{ .revision = revision, .key = own_keys.get(revision.place.key()) });
+    };
+    const own = found.count();
+    for (tools) |tool| {
+        const graph = tool.resolution.graph;
+        const keys = try upstream.keys(a, graph);
+        for ([_][]const select.Revision{ &.{tool.revision()}, graph.mains.values(), graph.selected.values() }) |revisions| for (revisions) |revision| {
+            if (revision.place != .remote) continue;
+            const entry = try found.getOrPut(a, revision.place.key());
+            if (!entry.found_existing) entry.value_ptr.* = .{ .revision = revision, .key = keys.get(revision.place.key()) };
+            if (entry.index >= own) try entry.value_ptr.tools.append(a, tool.entry.name);
+        };
+    }
+    return found;
+}
+
+/// `name`, and the tools that bring it where the package's own graph does not: `strand 0.17.0
+/// (tool preflight)`.
+fn brought(a: std.mem.Allocator, name: []const u8, tools: []const []const u8) ![]const u8 {
+    if (tools.len == 0) return name;
+    return a.print("{s} (tool{s} {s})", .{ name, if (tools.len == 1) "" else "s", try std.mem.join(a, ", ", tools) });
+}
+
+/// Whether every package the build selects, for itself and for each of `tools`, is clear: no
+/// published advisory whose range holds its version, and no version its newest release retracts.
+/// A finding in a package only tools bring names them.
 /// A package with no manifest is matched by the tag its URL names, its advisories
 /// read from the repository that URL comes from (`upstream.zig`), as a package's
 /// pinned by a GitHub archive are, every page of them, from GitHub's API
@@ -40,7 +78,7 @@ pub fn pinnedTags(io: Io, a: std.mem.Allocator, environ: *const std.process.Envi
 /// retractions were not read, and one whose repository could not be read fails
 /// the audit, as what it retracts is not known. `token` (GITHUB_TOKEN) lifts GitHub's
 /// unauthenticated rate limit and reaches private repositories' advisories.
-pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
+pub fn audit(r: resolve.Resolution, tools: []const tool_graph.Tool, token: ?[]const u8) !bool {
     const a = r.input.a;
     const io = r.input.io;
     const scratch = try std.Io.Dir.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "add" });
@@ -48,20 +86,18 @@ pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
     defer client.deinit();
     const api_base = r.input.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = a, .base = if (api_base.len == 0) github.default_api else api_base, .token = token orelse "" };
-    const named = try upstream.keys(a, r.graph);
     var findings: usize = 0;
     var unread: std.ArrayList([]const u8) = .empty;
     var unmatched: std.ArrayList([]const u8) = .empty;
     var unlisted: std.ArrayList([]const u8) = .empty;
     var unreached: std.ArrayList([]const u8) = .empty;
-    for (r.graph.selected.values()) |selected| {
-        const remote = switch (selected.place) {
-            .remote => |remote| remote,
-            .directory => continue,
-        };
+    for ((try packagesOf(a, r, tools)).values()) |audited| {
+        const selected = audited.revision;
+        const remote = selected.place.remote; // safe: `packagesOf` gives none reached by a directory
         const from = try upstream.of(a, remote.url);
         const unnamed = store.unnamed(remote.hash);
-        const name = if (unnamed) named.get(remote.hash) orelse remote.hash else selected.identity.name;
+        const plain = if (unnamed) audited.key orelse remote.hash else selected.identity.name;
+        const name = try brought(a, plain, audited.tools.items);
         // A package with no manifest has no version but the tag its URL names, and no
         // release that could retract it.
         const version = if (!unnamed) selected.version else if (from.tag) |tag| upstream.version(tag) orelse {
@@ -71,7 +107,7 @@ pub fn audit(r: resolve.Resolution, token: ?[]const u8) !bool {
             try unmatched.append(a, try a.print("{s} (its URL names no tag)", .{name}));
             continue;
         };
-        const shown = if (unnamed) try upstream.label(a, name, remote.url) else try a.print("{s} {f}", .{ name, version });
+        const shown = try brought(a, if (unnamed) try upstream.label(a, plain, remote.url) else try a.print("{s} {f}", .{ plain, version }), audited.tools.items);
         // A package pinned by a GitHub archive has its releases in the repository the archive comes from.
         if (!unnamed) if (from.tags) |tags| switch (try published.newest(io, a, r.input.zig, r.store, scratch, tags)) {
             .release => |latest| if (remotes.isRetracted(latest.retracted, version)) {
@@ -166,6 +202,41 @@ fn boundOf(text: []const u8) ?std.SemanticVersion {
     const numbers = upstream.numbered(text) orelse return null;
     if (numbers.prefix.len != 0 or numbers.separator != '.') return null;
     return upstream.version(text);
+}
+
+test "a package only a tool brings is named with the tools that do, and one the package's own graph holds is not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: @import("packages_fixture.zig").Packages = try .init(a);
+    defer p.deinit();
+    const old = try p.pinned("c", "0.1.0", 'A', "");
+    const new = try p.pinned("c", "0.2.0", 'A', "");
+    const both = try p.pinned("e", "0.1.0", 'A', "");
+    const replaced = try p.pinned("d", "0.1.0", 'A', "");
+    const replacing = try p.pinned("d", "0.1.1", 'A', "");
+    const gate = try p.pinned("gate", "0.1.0", 'A', try a.print(".dependencies = .{{ {s}{s} }}", .{ old, both }));
+    const other = try p.pinned("other", "0.1.0", 'A', try a.print(".dependencies = .{{ {s} }}", .{old}));
+    try p.write("app", "app", "0.1.0", try a.print(".dependencies = .{{ {s}{s}{s} }}, .overrides = .{{ {s} }}, .tools = .{{ {s}{s} }}", .{ new, both, replaced, replacing, gate, other }));
+    const packages = try p.stored();
+    const input = try p.input("app");
+    const found = try packagesOf(a, try resolve.resolveFrom(input, packages), try tool_graph.resolveAll(input, packages));
+    const wanted = [_]struct { []const u8, []const u8 }{
+        .{ "c-0.2.0-", "x" },
+        .{ "e-0.1.0-", "x" },
+        // What an override names is what is built.
+        .{ "d-0.1.1-", "x" },
+        .{ "gate-0.1.0-", "x (tool gate)" },
+        .{ "other-0.1.0-", "x (tool other)" },
+        .{ "c-0.1.0-", "x (tools gate, other)" },
+    };
+    try std.testing.expectEqual(wanted.len, found.count());
+    for (wanted) |want| {
+        const audited = for (found.keys(), found.values()) |hash, audited| {
+            if (std.mem.startsWith(u8, hash, want[0])) break audited;
+        } else return error.TestExpectedEqual;
+        try std.testing.expectEqualStrings(want[1], try brought(a, "x", audited.tools.items));
+    }
 }
 
 test "a version is affected when every constraint of the range holds" {

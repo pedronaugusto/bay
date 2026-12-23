@@ -50,6 +50,8 @@
 - Members built side by side (`bay --workspace --jobs 4 build`) that pin one package at commits each find them the first time: every bay fetched into the package's one history at once, and one failed with git's `could not lock config file`.
 - `bay install` refuses two contents of one version of a package though the package's `.dev_dependencies` pin one of
   them: what a package is only developed with decides nothing of its install.
+- `bay audit` checks a package that `.overrides` names by a revision, as it checks any package a build takes: it was left
+  out, so an advisory or a retraction that held it was never named.
 
 ## [0.4.0] - 2026-12-20
 

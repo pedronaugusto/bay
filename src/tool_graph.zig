@@ -34,6 +34,14 @@ pub const Tool = struct {
     /// Its graph: the tool is the root, the package the one bay writes in.
     resolution: resolve.Resolution,
 
+    /// The tool's own revision, at the place its entry says: its graph has it by its directory.
+    pub fn revision(tool: Tool) select.Revision {
+        const resolution = tool.resolution;
+        var own = resolution.graph.read.get(resolution.input.root).?; // safe: the root is a main module, read first
+        own.place = tool.place;
+        return own;
+    }
+
     /// Writes the copies the development build runs the tool from, those not there yet, and
     /// returns the tool's own, relative to `directory`.
     pub fn write(tool: Tool) ![]const u8 {

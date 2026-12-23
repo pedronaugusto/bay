@@ -85,10 +85,10 @@ pub const Cli = struct {
             .licenses = .{ .help = "Each package a build contains, with the license it states" },
             .locate = .{ .help = "The package's directory, or with --dev its development build's root, which a configured development build's paths are relative to" },
             .tidy = .{ .help = "Pin each package at the version selection picks: the highest any manifest in the graph asks for (Go's MVS); in a workspace, each member at its release" },
-            .outdated = .{ .help = "Packages the builds use with a newer release, or at a version their newest release retracts" },
-            .vendor = .{ .help = "Every package the graph reads and the builds take on this host, into zig-pkg, for building offline; with --all-hosts, every package any host's build may ask for" },
-            .list = .{ .help = "Both lists, with their pins" },
-            .fetch = .{ .help = "Fetch what both builds take on this host: their dependencies, and the lazy ones their configuration asks for" },
+            .outdated = .{ .help = "Packages the builds use, and tools, with a newer release, or at a version their newest release retracts" },
+            .vendor = .{ .help = "Every package the graph and each tool's read and the builds take on this host, into zig-pkg, for building offline; with --all-hosts, every package any host's build may ask for" },
+            .list = .{ .help = "Every list, with its pins" },
+            .fetch = .{ .help = "Fetch what both builds take on this host: their dependencies, the lazy ones their configuration asks for, and the packages the tools are built from" },
             .init = .{ .help = "Make the package here one bay develops, adding only what is missing; zig init first where there is no package" },
             .version = .{ .help = "The version of bay" },
             .fix = .{ .help = "Rewrite the sources as the build's `fix` step does (preflight's: glint's fixes, the Zig release's deprecations among them), again until a pass changes nothing; the arguments go to zig build" },
@@ -111,6 +111,7 @@ const Pass = struct {
 
 const Add = struct {
     dev: bool = false,
+    tool: bool = false,
     lazy: bool = false,
     tidy: bool = true,
     name: ?[]const u8 = null,
@@ -124,8 +125,10 @@ const Add = struct {
     sources: []const []const u8,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Fetch and pin dependencies, then tidy once",
+        .conflicts = &.{&.{ .dev, .tool }},
         .options = .{
             .dev = .{ .help = "A new dependency goes in .dev_dependencies; a name already pinned stays in its list" },
+            .tool = .{ .help = "The dependency goes in .tools: a program or build helper the development build runs, resolved in a graph of its own; a name in .dev_dependencies moves there" },
             .lazy = .{ .help = "Fetched only when a build uses it" },
             .tidy = .{ .help = "Tidy after writing; --no-tidy leaves it to a later bay tidy, as --workspace does until every member is written" },
             .name = .{ .help = "The name to pin the one source given under" },
@@ -186,7 +189,7 @@ const Pin = struct {
 const Audit = struct {
     command: ?union(enum) { releases } = null,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "Each package the builds select checked against its repository's published security advisories and its own retractions, and each pin that names a version tag beside its commit against its repository's tags; fails on any finding. GITHUB_TOKEN, when set, is sent to GitHub",
+        .about = "Each package the builds select, their tools' own graphs included, checked against its repository's published security advisories and its own retractions, and each pin that names a version tag beside its commit against its repository's tags; fails on any finding. GITHUB_TOKEN, when set, is sent to GitHub",
         .commands = .{
             .releases = .{ .help = "Each release tag of the package's repository on GitHub checked as bay release makes it: an annotated tag whose Proved-by lines name green runs of one commit that ran every job of its release tier between them, that commit the tagged one or in its history, and the GitHub Release that names those runs; fails on any tag that falls short. The tags before the first such release are named once, as history" },
         },
@@ -195,12 +198,15 @@ const Audit = struct {
 
 const Remove = struct {
     dev: bool = false,
+    tool: bool = false,
     tidy: bool = true,
     name: []const u8,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Drop a dependency",
+        .conflicts = &.{&.{ .dev, .tool }},
         .options = .{
-            .dev = .{ .help = "From .dev_dependencies, where the name is in both lists" },
+            .dev = .{ .help = "From .dev_dependencies, where the name is in .dependencies too" },
+            .tool = .{ .help = "From .tools, and from no other list" },
             .tidy = .{ .help = "Tidy after writing; --no-tidy leaves it to a later bay tidy, as --workspace does until every member is written" },
             .name = .{ .positional = true },
         },
@@ -230,10 +236,10 @@ const Tree = struct {
     why: ?[]const u8 = null,
     duplicates: bool = false,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "The resolved graph",
+        .about = "The resolved graph, then each tool's own",
         .options = .{
-            .why = .{ .value_name = "NAME", .help = "The paths to one package" },
-            .duplicates = .{ .help = "The packages pinned at more than one revision, and who pins each" },
+            .why = .{ .value_name = "NAME", .help = "The paths to one package, in each graph" },
+            .duplicates = .{ .help = "The packages pinned at more than one revision in one graph, and who pins each" },
         },
     };
 };
@@ -701,13 +707,15 @@ fn locate(env: Env, dev: bool) !u8 {
 /// `bay tree [--why <name>] [--duplicates]`.
 fn treeCommand(env: Env, args: Tree) !u8 {
     const options: graph.TreeOptions = .{ .why = args.why, .duplicates = args.duplicates };
-    try graph.tree(try resolveHere(env, try manifest.parse(env.a, try env.readManifest())), options);
+    var builds = try graphsHere(env, try manifest.parse(env.a, try env.readManifest()));
+    try graph.tree(builds.own, try builds.tools(.development), options);
     return 0;
 }
 
 /// `bay licenses [--dev]`.
 fn licensesCommand(env: Env, dev: bool) !u8 {
-    try licenses.list(try resolveHere(env, try manifest.parse(env.a, try env.readManifest())), dev);
+    var builds = try graphsHere(env, try manifest.parse(env.a, try env.readManifest()));
+    try licenses.list(builds.own, try builds.tools(if (dev) .development else .package), dev);
     return 0;
 }
 
@@ -727,9 +735,9 @@ fn afterEdit(env: Env, tidy_after: bool, text_or_failed: ?[:0]const u8) !u8 {
 fn auditCommand(env: Env) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
     const tagged = try audit.pinnedTags(env.io, env.a, env.environ, parsed);
-    const resolution = try resolveHere(env, parsed);
+    var builds = try graphsHere(env, parsed);
     const token = if (env.environ.get("GITHUB_TOKEN")) |t| if (t.len != 0) t else null else null;
-    const clear = try audit.audit(resolution, token);
+    const clear = try audit.audit(builds.own, try builds.tools(.development), token);
     return if (tagged and clear) 0 else 1;
 }
 
@@ -746,9 +754,8 @@ fn graphCommand(env: Env, comptime which: enum { outdated }) !u8 {
 /// besides; with `--all-hosts`, every package below each revision, lazy ones included.
 fn vendorCommand(env: Env, all_hosts: bool) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    const resolution = try resolveHere(env, parsed);
-    try graph.vendor(resolution, if (all_hosts) .all_hosts else .this_host);
-    var builds: Builds = .{ .own = resolution };
+    var builds = try graphsHere(env, parsed);
+    try graph.vendor(builds.own, try builds.tools(.development), if (all_hosts) .all_hosts else .this_host);
     return configured(env, parsed, &builds);
 }
 
@@ -780,10 +787,15 @@ fn tidy(env: Env) !u8 {
 }
 
 /// `text`, the package's manifest, tidied in memory and written when that
-/// changes what is on disk: nothing is written unless the graph resolves.
+/// changes what is on disk: nothing is written unless the graph resolves, and each tool's.
 /// Then what the build makes from the pins, `always` or `when_written`.
 fn writeTidied(env: Env, text: [:0]const u8, generate: enum { always, when_written }) !u8 {
     const tidied = try tidying.tidied(env.input(), text);
+    const parsed = try manifest.parse(env.a, tidied.text);
+    if (!env.locked and parsed.tools.len != 0 and !std.mem.eql(u8, tidied.text, try env.readManifest())) {
+        const input = try tidying.resolving(env.input(), parsed);
+        _ = try tool_graph.resolveAll(input, try resolve.storeOf(input));
+    }
     for (tidied.moves) |move| try say.note(env.io, "{s} {s}{s} {s}", .{ move.name, if (env.locked) "would be " else "", switch (move.how) {
         .released => "pinned at its release",
         .raised => "raised to",
@@ -917,6 +929,12 @@ fn resolveHere(env: Env, parsed: manifest.Manifest) !resolve.Resolution {
     return tidying.resolved(env.input(), parsed);
 }
 
+/// Every graph of the package's builds: its own as it stands, whether or not a build would take
+/// its pins, and its tools' once asked for.
+fn graphsHere(env: Env, parsed: manifest.Manifest) !Builds {
+    return .{ .own = try resolveHere(env, parsed) };
+}
+
 /// `bay <step>`: the package's own steps are what ships and come first; a step
 /// the package does not have is the development build's.
 fn step(env: Env, name: []const u8, args: []const []const u8) !u8 {
@@ -996,25 +1014,20 @@ fn contentDigest(_: void, bytes: []const u8) error{}!Digest {
     return digest;
 }
 
-/// `bay fetch`: every prebuilt of the graph and of its tools' brought into Zig's cache, lazy or
-/// not, as Zig fetches none, then both builds configured, so Zig fetches what each takes on
-/// this host.
+/// `bay fetch`: every prebuilt of the graph brought into Zig's cache, lazy or not, as
+/// Zig fetches none, and what each tool is built from into `zig-pkg`, its prebuilts too; then
+/// both builds configured, so Zig fetches what each takes on this host.
 fn fetchAll(env: Env) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
     var builds = try buildable(env, parsed);
-    try fetchPrebuilts(builds.own);
-    for (try builds.tools(.development)) |tool| try fetchPrebuilts(tool.resolution);
-    return configured(env, parsed, &builds);
-}
-
-/// Brings every prebuilt `resolution` read into Zig's cache.
-fn fetchPrebuilts(resolution: resolve.Resolution) !void {
-    for (resolution.graph.read.values()) |revision| switch (revision.place) {
+    for (builds.own.graph.read.values()) |revision| switch (revision.place) {
         .remote => |remote| if (remote.prebuilt != null) {
-            _ = try resolution.store.directoryOf(remote);
+            _ = try builds.own.store.directoryOf(remote);
         },
         .directory => {},
     };
+    try graph.fetchTools(try builds.tools(.development));
+    return configured(env, parsed, &builds);
 }
 
 /// Configures the package's build and its development build, so Zig fetches into
@@ -1038,13 +1051,12 @@ fn configured(env: Env, parsed: manifest.Manifest, builds: *Builds) !u8 {
 /// other) are not checked one at a time against the old other.
 fn add(env: Env, args: Add) !?[:0]const u8 {
     if (args.name != null and args.sources.len > 1) try say.fail(env.io, "--name names one dependency; add takes one source with it", .{});
-    const pinned = try manifest.parse(env.a, try env.readManifest());
     var text = try env.readManifest();
-    const kind: manifest.Kind = if (args.dev) .dev else .normal;
+    const kind: manifest.Kind = if (args.tool) .tool else if (args.dev) .dev else .normal;
     const publisher = try publisherOf(env, args);
     for (args.sources) |where| {
         if (prebuilt.handles(where)) {
-            text = try pinInto(env, pinned, text, try prebuiltPin(env, where, args, publisher orelse
+            text = try pinInto(env, text, try prebuiltPin(env, where, args, publisher orelse
                 try say.fail(env.io, "{s} is a prebuilt: name its publisher, --minisign <key>, --openpgp <file>, --nuget, or --no-publisher", .{where})), kind, args.lazy);
             continue;
         }
@@ -1054,7 +1066,7 @@ fn add(env: Env, args: Add) !?[:0]const u8 {
             .remote => |*remote| remote.url = try published.recorded(env.a, where, remote.url),
             else => {},
         }
-        text = try pinInto(env, pinned, text, dependency, kind, args.lazy);
+        text = try pinInto(env, text, dependency, kind, args.lazy);
     }
     return text;
 }
@@ -1116,12 +1128,26 @@ fn addable(env: Env, where: []const u8) ![]const u8 {
 }
 
 /// `dependency` put into each list that pins its name already, keeping whether it
-/// is lazy (`lazy` makes it so); into `fresh` when neither does. Each list is its
-/// own, as Cargo's are: a package may ship a dependency and develop with it too.
-fn pinInto(env: Env, pinned: manifest.Manifest, text: [:0]const u8, dependency: manifest.Dependency, fresh: manifest.Kind, lazy: bool) ![:0]const u8 {
+/// is lazy (`lazy` makes it so); into `fresh` when none does. Each list is its
+/// own, as Cargo's are: a package may ship a dependency and develop with it too. A tool is
+/// in no other list, so one asked for as a tool leaves `.dev_dependencies`, and one the
+/// package ships with is refused.
+fn pinInto(env: Env, text: [:0]const u8, dependency: manifest.Dependency, fresh: manifest.Kind, lazy: bool) ![:0]const u8 {
+    const pinned = try manifest.parse(env.a, text);
     var edited = text;
     var found = false;
-    for (manifest.Kind.graph) |kind| {
+    if (fresh == .tool) {
+        if (among(pinned.normal, dependency.name)) try say.fail(env.io, "{s} is in .dependencies: the package ships with it, and a tool is in no graph of the package's. bay add without --tool moves its pin; bay remove {s} takes it out first", .{ dependency.name, dependency.name });
+        for (pinned.dev) |existing| {
+            if (!std.mem.eql(u8, existing.name, dependency.name)) continue;
+            var entry = dependency;
+            entry.lazy = existing.lazy or lazy;
+            edited = try manifest.put(env.a, try manifest.remove(env.a, edited, .dev, entry.name), .tool, entry);
+            try say.note(env.io, "{s} moved from .dev_dependencies to .tools, a graph of its own", .{entry.name});
+            return edited;
+        }
+    }
+    for (manifest.Kind.all) |kind| {
         for (pinned.list(kind)) |existing| {
             if (!std.mem.eql(u8, existing.name, dependency.name)) continue;
             found = true;
@@ -1170,39 +1196,41 @@ fn fetched(env: Env, url: []const u8, name: ?[]const u8) !?manifest.Dependency {
 
 fn removeCommand(env: Env, args: Remove) !?[:0]const u8 {
     const target = args.name;
-    const dev = args.dev;
+    const only: ?manifest.Kind = if (args.dev) .dev else if (args.tool) .tool else null;
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    const kind = removedFrom(parsed, target, dev) orelse if (dev)
-        try say.fail(env.io, "no {s} in .dev_dependencies", .{target})
+    const kind = removedFrom(parsed, target, only) orelse if (only) |named|
+        try say.fail(env.io, "no {s} in .{s}", .{ target, named.field() })
     else
-        try say.fail(env.io, "{s} is in neither .dependencies nor .dev_dependencies", .{target});
+        try say.fail(env.io, "{s} is in none of .dependencies, .dev_dependencies and .tools", .{target});
     const edited = try manifest.remove(env.a, try env.readManifest(), kind, target);
     try say.note(env.io, "{s} removed from .{s}", .{ target, kind.field() });
     if (kind == .normal and among(parsed.dev, target)) try say.note(env.io, "its development pin stays; bay remove --dev {s} removes it", .{target});
     return edited;
 }
 
-/// The list `bay remove` takes a name from: `.dev_dependencies` when `--dev`
-/// is given; otherwise `.dependencies`, or `.dev_dependencies` when the name
-/// is only there. A package may ship a dependency and develop with it, so a
-/// name in both lists leaves its development pin unless `--dev` names it.
-fn removedFrom(parsed: manifest.Manifest, name: []const u8, dev: bool) ?manifest.Kind {
-    if (dev) return if (among(parsed.dev, name)) .dev else null;
-    if (among(parsed.normal, name)) return .normal;
-    if (among(parsed.dev, name)) return .dev;
+/// The list `bay remove` takes a name from: `only`, the one `--dev` or `--tool`
+/// names; without either, the first that has it, `.dependencies` before
+/// `.dev_dependencies` before `.tools`. A package may ship a dependency and develop
+/// with it, so a name in both of those leaves its development pin unless `--dev` names it.
+fn removedFrom(parsed: manifest.Manifest, name: []const u8, only: ?manifest.Kind) ?manifest.Kind {
+    for (manifest.Kind.all) |kind| {
+        if (only != null and only.? != kind) continue;
+        if (among(parsed.list(kind), name)) return kind;
+    }
     return null;
 }
 
-/// `bay update`: each remote pin of either kind (or those named) fetched again
+/// `bay update`: each remote pin of any list (or those named) fetched again
 /// at the ref its URL records, and pinned to what that ref names now: a branch
 /// at its head, a release tag at the newest release on its line, as `cargo update`
 /// and `go get -u` move within what is compatible. A pin to an exact commit, or a
 /// directory, has nothing to follow and stays; a new line is `bay add` at its tag.
 /// A prebuilt follows no ref either: its name followed by a `bay+` URL moves it there,
-/// downloaded and checked as `bay add` checks it, by the publisher its pin names.
+/// downloaded and checked as `bay add` checks it, by the publisher its pin names. A tool's own
+/// pin moves so; what is inside the tool, its next release moves.
 fn update(env: Env, names: []const []const u8) !?[:0]const u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    // Each name given must be a dependency, in either list; a URL, the prebuilt named before it.
+    // Each name given must be a dependency, in some list; a URL, the prebuilt named before it.
     for (names, 0..) |name, i| {
         if (prebuilt.handles(name)) {
             if (i == 0 or prebuilt.handles(names[i - 1])) try say.fail(env.io, "{s}: a URL follows the name of the prebuilt it moves", .{name});
@@ -1211,7 +1239,7 @@ fn update(env: Env, names: []const []const u8) !?[:0]const u8 {
         if (!pins(parsed, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
     }
     var text = try env.readManifest();
-    for (manifest.Kind.graph) |kind| {
+    for (manifest.Kind.all) |kind| {
         const dependencies = parsed.list(kind);
         for (dependencies) |dependency| {
             if (names.len != 0 and !contains(names, dependency.name)) continue;
@@ -1268,7 +1296,7 @@ fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
     var text = try env.readManifest();
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
     const scratch = try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" });
-    for (manifest.Kind.graph) |kind| {
+    for (manifest.Kind.all) |kind| {
         for (parsed.list(kind)) |dependency| {
             if (names.len != 0 and !contains(names, dependency.name)) continue;
             const remote = switch (dependency.source) {
@@ -1298,9 +1326,9 @@ fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
     return text;
 }
 
-/// Whether the package pins `name`, shipped or developed with.
+/// Whether the package pins `name`, in any list.
 fn pins(parsed: manifest.Manifest, name: []const u8) bool {
-    for (parsed.lists(&manifest.Kind.graph)) |dependencies| if (among(dependencies, name)) return true;
+    for (parsed.lists(&manifest.Kind.all)) |dependencies| if (among(dependencies, name)) return true;
     return false;
 }
 
@@ -1334,7 +1362,7 @@ fn contains(names: []const []const u8, name: []const u8) bool {
 
 fn list(env: Env) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    for (manifest.Kind.graph) |kind| {
+    for (manifest.Kind.all) |kind| {
         const dependencies = parsed.list(kind);
         try say.out(env.io, ".{s}{s}\n", .{ kind.field(), if (dependencies.len == 0) ": none" else "" });
         for (dependencies) |dependency| switch (dependency.source) {
@@ -1348,8 +1376,8 @@ fn list(env: Env) !u8 {
 const dev_function =
     \\
     \\/// The development build: `bay <step>` runs the steps added here, with the
-    \\/// dev dependencies of build.zig.zon as `tools` (`tools.<name>` is that
-    \\/// package's build.zig). A package that depends on this one never runs it.
+    \\/// dev dependencies and the tools of build.zig.zon as `tools` (`tools.<name>` is
+    \\/// that package's build.zig). A package that depends on this one never runs it.
     \\pub fn dev(b: *std.Build, tools: type) void {
     \\    _ = b;
     \\    _ = tools;
@@ -1410,7 +1438,7 @@ fn prepare(io: Io, a: std.mem.Allocator, zig: []const u8, path: []const u8) !u8 
     if (std.mem.find(u8, build, "pub fn dev(") == null) {
         _ = try airlock.writeFile(io, dir, "build.zig", try std.mem.concat(a, u8, &.{ build, dev_function }), .{});
     }
-    try say.note(io, "{s} is ready; bay add --dev <url> pins a development tool, bay <step> runs its steps", .{path});
+    try say.note(io, "{s} is ready; bay add --dev <url> pins a library its tests compile against, bay add --tool <url> a program or build helper its development runs, bay <step> runs its steps", .{path});
     return 0;
 }
 
@@ -1442,7 +1470,9 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
         .{ .given = &.{ "test", "-Dtest-filter=x", "--summary", "all" }, .member = &.{ "test", "-Dtest-filter=x", "--summary", "all" } },
         .{ .given = &.{ "--workspace", "--jobs", "4", "--locked", "land" }, .member = &.{ "--locked", "land" } },
         .{ .given = &.{ "add", "--dev", "--name", "tool", "../tool" }, .member = &.{ "add", "--dev", "--name=tool", "../tool" } },
+        .{ .given = &.{ "add", "--tool", "--lazy", "../gate" }, .member = &.{ "add", "--tool", "--lazy", "../gate" } },
         .{ .given = &.{ "remove", "shakedown" }, .member = &.{ "remove", "shakedown" } },
+        .{ .given = &.{ "remove", "--tool", "gate" }, .member = &.{ "remove", "--tool", "gate" } },
         .{ .given = &.{ "install", "--update" }, .member = &.{ "install", "--update" } },
         .{ .given = &.{"audit"}, .member = &.{"audit"} },
         .{ .given = &.{ "--workspace", "audit", "releases" }, .member = &.{ "audit", "releases" } },
@@ -1472,6 +1502,9 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
     var listing: Cli = .{ .command = .list };
     try std.testing.expect(!deferTidy(&listing));
     try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "install", "--list", "--update" }, .{}));
+    // One list at a time.
+    try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "add", "--dev", "--tool", "../gate" }, .{}));
+    try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "remove", "--dev", "--tool", "gate" }, .{}));
     try std.testing.expectError(error.InvalidValue, ensign.parse(Cli, a, &.{ "--workspace", "--jobs", "0", "test" }, .{}));
 }
 
@@ -1485,15 +1518,20 @@ test "remove finds a name in the list that holds it" {
         \\    .fingerprint = 0x1,
         \\    .paths = .{""},
         \\    .dependencies = .{ .both = .{ .path = "both" }, .shipped = .{ .path = "shipped" } },
-        \\    .dev_dependencies = .{ .both = .{ .path = "both" }, .tool = .{ .path = "tool" } },
+        \\    .dev_dependencies = .{ .both = .{ .path = "both" }, .library = .{ .path = "library" } },
+        \\    .tools = .{ .gate = .{ .path = "gate" } },
         \\}
     );
-    try std.testing.expectEqual(manifest.Kind.dev, removedFrom(parsed, "tool", false).?);
-    try std.testing.expectEqual(manifest.Kind.normal, removedFrom(parsed, "shipped", false).?);
-    try std.testing.expectEqual(manifest.Kind.normal, removedFrom(parsed, "both", false).?);
-    try std.testing.expectEqual(manifest.Kind.dev, removedFrom(parsed, "both", true).?);
-    try std.testing.expectEqual(null, removedFrom(parsed, "shipped", true));
-    try std.testing.expectEqual(null, removedFrom(parsed, "absent", false));
+    try std.testing.expectEqual(manifest.Kind.dev, removedFrom(parsed, "library", null).?);
+    try std.testing.expectEqual(manifest.Kind.normal, removedFrom(parsed, "shipped", null).?);
+    try std.testing.expectEqual(manifest.Kind.normal, removedFrom(parsed, "both", null).?);
+    try std.testing.expectEqual(manifest.Kind.dev, removedFrom(parsed, "both", .dev).?);
+    try std.testing.expectEqual(null, removedFrom(parsed, "shipped", .dev));
+    try std.testing.expectEqual(manifest.Kind.tool, removedFrom(parsed, "gate", null).?);
+    try std.testing.expectEqual(manifest.Kind.tool, removedFrom(parsed, "gate", .tool).?);
+    try std.testing.expectEqual(null, removedFrom(parsed, "gate", .dev));
+    try std.testing.expectEqual(null, removedFrom(parsed, "library", .tool));
+    try std.testing.expectEqual(null, removedFrom(parsed, "absent", null));
 }
 
 // Every file's tests, each named: one left out would never run.

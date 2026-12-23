@@ -69,7 +69,8 @@ pub fn tidied(input: Input, text: [:0]const u8) !Tidied {
 /// develops with what the package does, where a copy of its own would test a revision
 /// nothing ships and fall below the selection at the package's next re-pin. A package
 /// the package does not pin is the nested manifest's own business, as is one it takes by
-/// path. Hidden directories (`.zig-cache`, `.git`) and Zig's `zig-out` and `zig-pkg` hold
+/// path. A tool is shared as a dependency is, whichever list either names it in: only the
+/// package's own tidy never moves a tool's pin. Hidden directories (`.zig-cache`, `.git`) and Zig's `zig-out` and `zig-pkg` hold
 /// no source of the package and are not read.
 fn nested(input: Input, own: manifest.Manifest) ![]const Nested {
     const a = input.a;
@@ -94,7 +95,7 @@ fn nested(input: Input, own: manifest.Manifest) ![]const Nested {
         };
         var out = text;
         var moves: std.ArrayList(Shared) = .empty;
-        for (manifest.Kind.graph) |kind| for (theirs.list(kind)) |pin| {
+        for (manifest.Kind.all) |kind| for (theirs.list(kind)) |pin| {
             if (pin.source != .remote) continue;
             const ours = shared(own, pin.name) orelse continue;
             const to = ours.source.remote; // safe: `shared` returns a remote pin
@@ -111,9 +112,9 @@ fn nested(input: Input, own: manifest.Manifest) ![]const Nested {
     return found.items;
 }
 
-/// The package's remote pin of `name`, shipped or developed with.
+/// The package's remote pin of `name`, in whichever list it is.
 fn shared(own: manifest.Manifest, name: []const u8) ?manifest.Dependency {
-    for (own.lists(&manifest.Kind.graph)) |list| for (list) |dependency| {
+    for (own.lists(&manifest.Kind.all)) |list| for (list) |dependency| {
         if (dependency.source == .remote and std.mem.eql(u8, dependency.name, name)) return dependency;
     };
     return null;
@@ -193,7 +194,37 @@ test "a nested manifest pins the package's prebuilt whole: what its archive is h
 
 /// The package's graph, resolved: a workspace's members are main modules beside it.
 pub fn resolved(input: Input, parsed: manifest.Manifest) !resolve.Resolution {
-    return resolve.resolve(.{ .io = input.io, .a = input.a, .environ = input.environ, .zig = input.zig, .package = input.package, .root = input.package, .parsed = parsed, .members = try workspace.building(input.io, input.a, input.environ, input.package) });
+    return resolve.resolve(try resolving(input, parsed));
+}
+
+/// What `resolved` resolves: the package with the manifest `parsed`, and a workspace's members.
+pub fn resolving(input: Input, parsed: manifest.Manifest) !resolve.Input {
+    return .{ .io = input.io, .a = input.a, .environ = input.environ, .zig = input.zig, .package = input.package, .root = input.package, .parsed = parsed, .members = try workspace.building(input.io, input.a, input.environ, input.package) };
+}
+
+test "a nested manifest takes the package's pin of a tool, whichever list it has it in" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const pin = ".gate = .{{ .url = \"git+https://example.org/gate?ref=v0.{s}.0#{s}\", .hash = \"gate-0.{s}.0-x\" }}";
+    const lists = [_][]const u8{ "tools", "dev_dependencies" };
+    for (lists) |list| {
+        try tmp.dir.createDirPath(io, list);
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/build.zig.zon", .{list}), .data = try a.print(".{{ .name = .x, .{s} = .{{ " ++ pin ++ " }} }}\n", .{ list, "1", "11", "1" }) });
+    }
+    const own = try manifest.parse(a, try a.dupeSentinel(u8, try a.print(".{{ .name = .x, .tools = .{{ " ++ pin ++ " }} }}\n", .{ "2", "22", "2" }), 0));
+    const input: Input = .{ .io = io, .a = a, .environ = undefined, .zig = "", .package = try tmp.dir.realPathFileAlloc(io, ".", a) };
+    const files = try nested(input, own);
+    try std.testing.expectEqual(lists.len, files.len);
+    for (files) |file| {
+        const now = try manifest.parse(a, file.text);
+        const kind: manifest.Kind = if (std.mem.startsWith(u8, file.path, "tools")) .tool else .dev;
+        try std.testing.expectEqual(1, now.list(kind).len);
+        try std.testing.expectEqualStrings("gate-0.2.0-x", now.list(kind)[0].source.remote.hash);
+    }
 }
 
 /// A dependency's selected revision as a person reads it: name, version, hash.
