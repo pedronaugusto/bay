@@ -464,13 +464,12 @@ command runs (the login's home, over ssh):
 The version commit reaches each as a git bundle on that command's stdin, and every machine
 gates at once with this one, its lines named; the tag waits for all of them.
 
-`bay --workspace release` releases the workspace's members together, as one batch, so
-they must be gated alike: each names the same `"policy"` in its `ci/preflight.json`,
-whatever its value (a member with none, or another, is refused by name), and each is on
-its remote's default branch or its line's maintenance branch, clean and not behind it,
-or nothing moves; then the batch is built once in the workspace at the commits it
-releases: the dry run's plan, each member's release commit made in a copy, pinned as the
-train pins it, and built (`bay fetch`, `bay check`) in the member's own Zig cache.
+`bay --workspace release` releases the workspace's members together, as one batch, each
+proved by its own gate and runs, whatever the others' are. Each is on its remote's
+default branch or its line's maintenance branch, clean and not behind it, or nothing
+moves; then the batch is built once in the workspace at the commits it releases: the dry
+run's plan, each member's release commit made in a copy, pinned as the train pins it, and
+built (`bay fetch`, `bay check`) in the member's own Zig cache.
 Members with nothing between them build at once, each as soon as the batch members it
 needs have built, within the train's `--jobs <n>` (the cores the machine gave it,
 `HEAVY_CORES`, else one per CPU, by default), at least four jobs a build and each given

@@ -264,15 +264,6 @@ pub fn today(a: std.mem.Allocator) ![]const u8 {
     return a.print("{d:0>4}-{d:0>2}-{d:0>2}", .{ day.year, month_day.month.numeric(), month_day.day_index + 1 });
 }
 
-/// `policy` as the package's policy in its ci/preflight.json, committed and pushed.
-pub fn setPolicy(w: *World, dir: []const u8, policy: []const u8) !void {
-    try w.f.tmp.dir.createDirPath(w.f.io, try std.fs.path.join(w.f.a, &.{ dir, "ci" }));
-    try w.f.write(dir, "ci/preflight.json", try w.f.a.print("{{\n  \"policy\": \"{s}\",\n  \"glint\": {{}}\n}}\n", .{policy}));
-    try w.git(dir, &.{ "add", "." });
-    try w.git(dir, &.{ "commit", "--quiet", "-m", "Policy" });
-    try w.git(dir, &.{ "push", "--quiet", "origin", "main" });
-}
-
 /// The remote of `lib` refuses every push while its pre-receive hook is there.
 pub fn refusePushes(w: *World, hook: []const u8) !void {
     return refusing(w, hook);

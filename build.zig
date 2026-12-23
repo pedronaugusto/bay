@@ -73,7 +73,7 @@ const release_halves_list = [2][]const Share{
             "bay pin moves a tool onto its release, which the CHANGELOG names as what the package is developed with",
         } },
         .{ .root = "test/train.zig", .tests = &.{
-            "a workspace's train releases its members in order, each pinned at the release before it",
+            "a workspace's train releases its members in order, each pinned at the release before it, whatever each says of its own gate",
             "a train's member moves its pin of a batch member from the head that member was cut from onto its version commit, and is released on its own base's runs; a pin of another commit of it is refused, the member put back",
             "a train builds a member pinned below a released member at the pins it writes, before anything moves",
             "a train builds a member's tool from its pin, a member released before it as well, and moves the pin of none",

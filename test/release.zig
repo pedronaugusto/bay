@@ -19,7 +19,6 @@ const contains = release_world.contains;
 const expectContains = release_world.expectContains;
 const expectLacks = release_world.expectLacks;
 const today = release_world.today;
-const setPolicy = release_world.setPolicy;
 const refusePushes = release_world.refusePushes;
 const FakeGitHub = release_world.FakeGitHub;
 const dist_build = release_world.dist_build;
@@ -1249,7 +1248,6 @@ test "a dry run makes the release commit in a copy at its version and builds it,
     try w.git("lib", &.{ "add", "." });
     try w.git("lib", &.{ "commit", "--quiet", "-m", "A version of its own" });
     try w.git("lib", &.{ "push", "--quiet", "origin", "main" });
-    try setPolicy(&w, "lib", "shared");
     try w.change("lib", "### Fixed\n\n- A fix.\n");
     const start = try w.head("lib");
     const candidate = try std.fs.path.join(w.f.a, &.{ "lib", ".zig-cache", "bay", "release-candidate" });

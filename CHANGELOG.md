@@ -18,6 +18,8 @@
 - `bay release` and a train take a development pin at a release alone, as they take a runtime pin, whatever the package:
   one of preflight or shakedown at a commit is refused too, by name. Between releases a development pin may still name a
   commit.
+- A train reads no `"policy"` in its members' `ci/preflight.json`: members that name none, or different ones, are released
+  together, each proved by its own gate and runs.
 
 ### Added
 
