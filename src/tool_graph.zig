@@ -319,7 +319,7 @@ fn fingerprintIn(digest: u64, old: u64) u64 {
     std.mem.writeInt(u32, &bytes, id, .little);
     var new: u32 = @truncate(std.hash.Wyhash.hash(digest, &bytes));
     while (new == 0 or new == std.math.maxInt(u32) or new == id) new +%= 1;
-    return old >> 32 << 32 | new;
+    return ((old >> 32) << 32) | new;
 }
 
 test "a copy's fingerprint keeps the name's checksum, and its low half is one Zig takes, not the original's, and another in another graph" {
@@ -350,12 +350,12 @@ const Packages = @import("packages_fixture.zig").Packages;
 const a44: [44]u8 = @splat('A');
 
 /// The tools of `app`, in `p`, resolved.
-fn toolsOf(p: *const Packages) ![]const Tool {
+fn toolsOf(p: *Packages) ![]const Tool {
     return resolveAll(try p.input("app"), try p.stored());
 }
 
 /// The manifest in the copy `path`, relative to `directory` in `app`.
-fn copied(p: *const Packages, path: []const u8) !manifest.Manifest {
+fn copied(p: *Packages, path: []const u8) !manifest.Manifest {
     return (try store.manifestAt(p.io, p.a, try p.path(try p.a.print("app/{s}/{s}", .{ directory, path })))).?;
 }
 
@@ -441,9 +441,9 @@ test "one graph has one directory, made once, and another graph has its own, eac
     try p.write("app", "app", "0.1.0", try a.print(".tools = .{{ {s} }}", .{gate}));
     const first = try (try toolsOf(&p))[0].write();
     const kept = try a.print("app/{s}/{s}/kept", .{ directory, first });
-    try p.tmp.dir.writeFile(p.io, .{ .sub_path = kept, .data = "" });
+    try p.dir().writeFile(p.io, .{ .sub_path = kept, .data = "" });
     try std.testing.expectEqualStrings(first, try (try toolsOf(&p))[0].write());
-    try p.tmp.dir.access(p.io, kept, .{});
+    try p.dir().access(p.io, kept, .{});
     try p.write("app", "app", "0.1.0", try a.print(".tools = .{{ {s} }}", .{next}));
     const second = try (try toolsOf(&p))[0].write();
     try std.testing.expect(!std.mem.eql(u8, first, second));
@@ -506,7 +506,7 @@ test "a tool that is a member of the workspace is its tree, on the members' tree
     try p.write("app", "app", "0.1.0", try a.print(".tools = .{{ {s} }}", .{gate}));
     try p.write("c", "c", "0.1.0", "");
     try p.write("gate", "gate", "0.2.0", try a.print("{s}, .dev_dependencies = .{{ {s} }}", .{ shipped, developed }));
-    for ([_][]const u8{ "app", "c", "gate" }) |member| try p.tmp.dir.writeFile(p.io, .{ .sub_path = try a.print("{s}/src/root.zig", .{member}), .data = "// the tree's\n" });
+    for ([_][]const u8{ "app", "c", "gate" }) |member| try p.dir().writeFile(p.io, .{ .sub_path = try a.print("{s}/src/root.zig", .{member}), .data = "// the tree's\n" });
     var input = try p.input("app");
     input.members = &.{ try p.path("c"), try p.path("gate") };
 
@@ -522,10 +522,10 @@ test "a tool that is a member of the workspace is its tree, on the members' tree
     try std.testing.expectEqualStrings("gate-0.2.0", std.Io.Dir.path.basename(path));
     const copies = std.Io.Dir.path.dirname(path).?; // safe: a tool's copy is in its graph's directory
     for ([_][]const u8{ "gate-0.2.0", "c-0.1.0", "app-0.1.0" }) |name| {
-        try std.testing.expectEqualStrings("// the tree's\n", try p.tmp.dir.readFileAlloc(p.io, try a.print("app/{s}/{s}/{s}/src/root.zig", .{ directory, copies, name }), a, .limited(1 << 16)));
+        try std.testing.expectEqualStrings("// the tree's\n", try p.dir().readFileAlloc(p.io, try a.print("app/{s}/{s}/{s}/src/root.zig", .{ directory, copies, name }), a, .limited(1 << 16)));
     }
     // What it is only developed with it is not built from.
-    try std.testing.expectError(error.FileNotFound, p.tmp.dir.access(p.io, try a.print("app/{s}/{s}/d-0.1.0", .{ directory, copies }), .{}));
+    try std.testing.expectError(error.FileNotFound, p.dir().access(p.io, try a.print("app/{s}/{s}/d-0.1.0", .{ directory, copies }), .{}));
 
     // A train that builds every member from its tree names none, and the tool is its pin still.
     try p.environ.put(workspace.pinned_variable, "");
@@ -533,7 +533,7 @@ test "a tool that is a member of the workspace is its tree, on the members' tree
     try std.testing.expectEqualStrings("gate-0.1.0", std.Io.Dir.path.basename(released));
     for ([_][]const u8{ "gate", "c", "app" }) |name| {
         const root_file = try a.print("app/{s}/{s}/{s}-0.1.0/src/root.zig", .{ directory, std.Io.Dir.path.dirname(released).?, name }); // safe: as above
-        try std.testing.expectEqualStrings("pub const version = \"0.1.0\";\n", try p.tmp.dir.readFileAlloc(p.io, root_file, a, .limited(1 << 16)));
+        try std.testing.expectEqualStrings("pub const version = \"0.1.0\";\n", try p.dir().readFileAlloc(p.io, root_file, a, .limited(1 << 16)));
     }
 }
 
@@ -610,12 +610,12 @@ test "a tool by path is copied again when its files change, and not before" {
     const path = try (try toolsOf(&p))[0].write();
     const source = try a.print("app/{s}/{s}/src/root.zig", .{ directory, path });
     const kept = try a.print("app/{s}/{s}/kept", .{ directory, path });
-    try p.tmp.dir.writeFile(p.io, .{ .sub_path = kept, .data = "" });
+    try p.dir().writeFile(p.io, .{ .sub_path = kept, .data = "" });
     _ = try (try toolsOf(&p))[0].write();
-    try p.tmp.dir.access(p.io, kept, .{});
-    try p.tmp.dir.writeFile(p.io, .{ .sub_path = "app/gate/src/root.zig", .data = "// edited\n" });
+    try p.dir().access(p.io, kept, .{});
+    try p.dir().writeFile(p.io, .{ .sub_path = "app/gate/src/root.zig", .data = "// edited\n" });
     try std.testing.expectEqualStrings(path, try (try toolsOf(&p))[0].write());
-    try std.testing.expectEqualStrings("// edited\n", try p.tmp.dir.readFileAlloc(p.io, source, a, .limited(1 << 16)));
+    try std.testing.expectEqualStrings("// edited\n", try p.dir().readFileAlloc(p.io, source, a, .limited(1 << 16)));
 }
 
 test "a tool built from the package's own directory is refused, and so is one with no manifest" {
@@ -625,7 +625,7 @@ test "a tool built from the package's own directory is refused, and so is one wi
     var p: Packages = try .init(a);
     defer p.deinit();
     try p.write("app/gate", "gate", "0.1.0", ".dependencies = .{ .app = .{ .path = \"..\" } }");
-    try p.tmp.dir.createDirPath(p.io, "app/files");
+    try p.dir().createDirPath(p.io, "app/files");
     for ([_][]const u8{
         ".gate = .{ .path = \"gate\" }",
         ".files = .{ .path = \"files\" }",

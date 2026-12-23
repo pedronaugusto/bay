@@ -640,7 +640,7 @@ test "a root outside the package is resolved from its own directory, and what ba
     const forked = try r.forks(.package);
     try std.testing.expectEqual(1, forked.len);
     try std.testing.expect(std.mem.startsWith(u8, forked[0], try a.print("--fork={s}", .{try p.path("app/" ++ forks_directory)})));
-    try std.testing.expectError(error.FileNotFound, p.tmp.dir.access(p.io, "elsewhere/gate/.zig-cache", .{}));
+    try std.testing.expectError(error.FileNotFound, p.dir().access(p.io, "elsewhere/gate/.zig-cache", .{}));
 }
 
 test "what a root only develops with decides nothing of an install of it" {

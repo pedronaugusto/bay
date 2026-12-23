@@ -5,6 +5,7 @@
 //! directory, so `bay uninstall` removes exactly that and `--update` follows the
 //! ref an install came from.
 const std = @import("std");
+const aegis = @import("aegis");
 const strand = @import("strand");
 const intake = @import("intake.zig");
 const airlock = @import("airlock");
@@ -246,7 +247,7 @@ fn one(c: Context, source: []const u8, given_prefix: []const u8, given_name: ?[]
     for (tree.links) |link| {
         if (std.Io.Dir.path.dirname(link.path)) |parent| try prefix_dir.createDirPath(c.io, parent);
         try moveAside(c, prefix_dir, link.path);
-        prefix_dir.symLinkAtomic(c.io, link.target, link.path, .{ .is_directory = link.to_directory }) catch |err|
+        _ = airlock.symLink(c.io, prefix_dir, link.target, link.path, .{ .target_kind = if (link.to_directory) .directory else .file }) catch |err|
             try say.fail(c.io, "could not put the link {s} in {s}: {t}", .{ link.path, prefix, err });
     }
     const record: Record = .{ .name = name, .source = recorded, .prefix = prefix, .files = files };
@@ -258,7 +259,7 @@ fn one(c: Context, source: []const u8, given_prefix: []const u8, given_name: ?[]
 }
 
 /// How often an install looks again whether the one it waits for is done.
-const poll: Io.Duration = .fromMilliseconds(100);
+const poll: Io.Duration = aegis.units.Duration(.millisecond, u32).fromRaw(100).toIoDuration();
 
 /// The list of what is installed, held from its reading to its writing, and while the files it
 /// names change: whoever holds it is the only one to change either.
