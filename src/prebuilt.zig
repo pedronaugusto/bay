@@ -485,13 +485,13 @@ test "a download is kept by its digest once its bytes are on the disk, and one t
         if (!synced) {
             try testing.expectError(error.InputOutput, got);
             try testing.expectError(error.FileNotFound, tmp.dir.access(io, name, .{}));
-            try testing.expectEqual(0, disk.count(.rename));
+            try testing.expectEqual(0, disk.count(.sync_dir));
             continue;
         }
         try testing.expectEqualSlices(u8, &digest, &(try got).expected.sha256);
         try testing.expectEqualStrings(archived, try tmp.dir.readFileAlloc(io, name, a, .limited(1024)));
-        // Its name is synced after it, by the same rename.
-        try testing.expect(disk.count(.rename) != 0);
+        // The directory that holds its name is synced after the rename.
+        try testing.expect(disk.count(.sync_dir) != 0);
     }
 }
 
