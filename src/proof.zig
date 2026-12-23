@@ -519,7 +519,7 @@ const Member = std.meta.Elem(@FieldType(strand.json.Value, "object"));
 
 /// The jobs of `tier` in ci.yml, each entry of its matrices in order. A job's work is its matrix
 /// and its entry less what names or bounds it (`name`, `job_timeout`, `cache_key`), as canonical
-/// JSON (RFC 8785): the ci tier's test job and the release tier's with the same step, arguments
+/// JSON (RFC 8785), a number as its spelling: the ci tier's test job and the release tier's with the same step, arguments
 /// and machine are one job, and the release tier's source checks, which take `-Dci-release`, are
 /// not the ci tier's of the same name. A job named for a shard is that shard's alone, `shard` a
 /// part of its work. A tier ci.yml holds no matrix of has no job; a matrix bay cannot read is said
@@ -544,7 +544,14 @@ pub fn jobsOf(a: std.mem.Allocator, ci: []const u8, tier: []const u8, problem: *
                 if (std.mem.eql(u8, member.key, "name")) name = switch (member.value) {
                     .string => |text| text,
                     else => return notJobs(a, tier, kind, problem),
-                } else if (!std.mem.eql(u8, member.key, "job_timeout") and !std.mem.eql(u8, member.key, "cache_key")) try kept.append(a, member);
+                } else if (!std.mem.eql(u8, member.key, "job_timeout") and !std.mem.eql(u8, member.key, "cache_key")) try kept.append(a, .{
+                    .key = member.key,
+                    .value = switch (member.value) {
+                        // Canonical JSON writes no number as it is spelled, and to tell two jobs apart the spelling is all it takes.
+                        .number => |spelling| .{ .string = spelling },
+                        else => |value| value,
+                    },
+                });
             }
             var work: Io.Writer.Allocating = .init(a);
             work.writer.print("{s} ", .{kind}) catch return error.OutOfMemory;
@@ -591,6 +598,10 @@ test "a job is its work: the same step, arguments and machine in two tiers is on
     try std.testing.expect(!std.mem.eql(u8, in_ci[0].work, in_release[1].work));
     // The same entry in the run matrix is a job of its own.
     try std.testing.expect(!std.mem.eql(u8, in_release[0].work, in_release[2].work));
+    // A number is part of the work, as any other of its members.
+    const counted = try jobsOf(a, "      ci-matrix: >-\n        {\"include\":[{\"name\":\"one\",\"compiles\":1},{\"name\":\"another\",\"compiles\":1},{\"name\":\"two\",\"compiles\":2}]}\n", "ci", &problem);
+    try std.testing.expectEqualStrings(counted[0].work, counted[1].work);
+    try std.testing.expect(!std.mem.eql(u8, counted[0].work, counted[2].work));
     try std.testing.expectEqual(0, (try jobsOf(a, ci, "nightly", &problem)).len);
     try std.testing.expectError(error.Unreadable, jobsOf(a, "      ci-matrix: >-\n        {\"include\":[1]}\n", "ci", &problem));
 }
