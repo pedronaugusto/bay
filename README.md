@@ -262,11 +262,12 @@ linter, leave the linter out. `bay tidy` moves no tool's pin, a member's or not.
 
 `bay --workspace <command>` runs a command in every member, each after the members it
 ships with and the members in its `.dev_dependencies`, and members with nothing between
-them at once (`--jobs <n>` at most; one per CPU by default). A development dependency
-that would close a ring, as a tool developed with a released copy of a package that
-ships it, is left out of the order: that member uses the release it pins. A member in
-another's `.tools` holds up neither. A member that fails skips the members that depend on
-it, and the rest go on. `bay --workspace release` releases them in that order (below).
+them at once: `--jobs <n>` at most, else what the variable `BAY_JOBS` says, else one per
+CPU. A `BAY_JOBS` that is no count is refused. A development dependency that would close a
+ring, as a tool developed with a released copy of a package that ships it, is left out of
+the order: that member uses the release it pins. A member in another's `.tools` holds up
+neither. A member that fails skips the members that depend on it, and the rest go on.
+`bay --workspace release` releases them in that order (below).
 
 ```sh
 bay --workspace test
@@ -469,15 +470,14 @@ proved by its own gate and runs, whatever the others' are. Each is on its remote
 default branch or its line's maintenance branch, clean and not behind it, or nothing
 moves; then the batch is built once in the workspace at the commits it releases: the dry
 run's plan, each member's release commit made in a copy, pinned as the train pins it, and
-built (`bay fetch`, `bay check`) in the member's own Zig cache.
-Members with nothing between them build at once, each as soon as the batch members it
-needs have built, within the train's `--jobs <n>` (the cores the machine gave it,
-`HEAVY_CORES`, else one per CPU, by default), at least four jobs a build and each given
-its share; each member's output is written whole, in train order. A copy built before at
-the same inputs (its tree, the trees of the members it builds with, its Zig and bay) is
-not built again, so a train run again once a member is fixed builds only what changed;
-what was built is forgotten once a train releases every member. Then, in dependency
-order, one member at a time, each is pinned at the version commits of the batch members
+built (`bay fetch`, `bay check`) in the member's own Zig cache. Members with nothing
+between them build at once, each as soon as the batch members it needs have built, within
+the train's `--jobs <n>` (`BAY_JOBS`, else one per CPU, by default), at least four jobs a
+build and each given its share; each member's output is written whole, in train order. A
+copy built before at the same inputs (its tree, the trees of the members it builds with,
+its Zig and bay) is not built again, so a train run again once a member is fixed builds
+only what changed; what was built is forgotten once a train releases every member. Then,
+in dependency order, one member at a time, each is pinned at the version commits of the batch members
 it depends on, as their tags will pin them: `?ref=vX.Y.Z#<commit>`, which Zig fetches by
 its commit before the tag exists. Its re-pinned dependencies are named in its CHANGELOG
 (`- Pins a 0.3.1.` under `### Changed`), what its build makes from its pins made again
@@ -583,7 +583,8 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 
 `bay --help` and `bay <command> --help` say what each takes. `bay --locked <command>` refuses to write a manifest. `add`, `remove`, `update` and `upgrade`
 tidy after they write, once for all they pinned. `bay --workspace [--jobs <n>] <command>` runs the command in
-every member of the workspace, after the members in its `.dependencies` and `.dev_dependencies`.
+every member of the workspace, after the members in its `.dependencies` and `.dev_dependencies`; `BAY_JOBS` is what
+`--jobs` is when not given.
 
 ## Manifest fields
 

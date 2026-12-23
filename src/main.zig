@@ -37,7 +37,7 @@ const ensign = @import("ensign");
 pub const Cli = struct {
     locked: bool = false,
     workspace: bool = false,
-    jobs: ?aegis.int.Ranged(u16, 1, 4096) = null,
+    jobs: ?each.Jobs = null,
     command: ?union(enum) {
         build: Pass,
         dev: Pass,
@@ -75,7 +75,7 @@ pub const Cli = struct {
         .options = .{
             .locked = .{ .global = true, .help = "Refuse to change a manifest, as CI should" },
             .workspace = .{ .help = "Run the command in every member of the workspace, each after the members it ships with and is developed with" },
-            .jobs = .{ .short = 'j', .help = "With --workspace, run at most this many members at once; one per CPU by default. A train (release) builds its plan's members at once within this many jobs, each with its share; the cores the machine gave it (HEAVY_CORES), else one per CPU, by default" },
+            .jobs = .{ .short = 'j', .help = "With --workspace, run at most this many members at once; a train (release) builds its plan's members at once within this many jobs, each with its share. BAY_JOBS, else one per CPU, by default" },
         },
         .commands = .{
             .build = .{ .help = "Run zig build, the package's install step, with the arguments given" },
@@ -349,7 +349,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         var member = cli;
         member.workspace = false;
         member.jobs = null;
-        const jobs: ?usize = if (cli.jobs) |j| j.raw() else null;
+        const jobs = try each.jobsAtOnce(io, environ, cli.jobs);
         // A command that writes pins writes every member before any tidies: a member
         // tidied first would resolve against members not yet moved, and refuse them.
         const writes = deferTidy(&member);
@@ -457,9 +457,7 @@ fn releaseCommand(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Ma
     if (cli.workspace) {
         if (args.no_push) try say.fail(io, "a train lands each version commit before the next member pins it: --no-push is for one package", .{});
         const here = try Io.Dir.cwd().realPathFileAlloc(io, ".", a);
-        // Its plan's member builds share `--jobs` at once (`release.trainJobs`).
-        const jobs: ?usize = if (cli.jobs) |j| j.raw() else null;
-        return release.train(.{ .io = io, .a = a, .environ = environ, .package = here }, .{ .dry_run = args.dry_run, .jobs = jobs });
+        return release.train(.{ .io = io, .a = a, .environ = environ, .package = here }, .{ .dry_run = args.dry_run, .jobs = try each.jobsAtOnce(io, environ, cli.jobs) });
     }
     _ = try release.run(.{ .io = io, .a = a, .environ = environ, .package = try findPackage(io, a) }, .{ .dry_run = args.dry_run, .no_push = args.no_push });
     return 0;

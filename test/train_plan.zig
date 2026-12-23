@@ -25,8 +25,13 @@ test "a train's plan is what its run tags: a first release the manifest's versio
     try w.package("old", "0.1.0", "");
     try w.change("old", "### Added\n\n- More.\n");
     try w.f.write(".", "bay.work", ".{ .members = .{ \"new\", \"old\" } }\n");
+    // Four jobs are one build's share, so the two build one after the other: the cores another
+    // program was given say nothing of bay's.
+    try w.f.env.put("BAY_JOBS", "4");
+    try w.f.env.put("HEAVY_CORES", "8");
     const plan = try w.f.bay(".", &.{ "--workspace", "release" });
     try std.testing.expect(succeeded(plan));
+    try expectContains(plan.stdout, "the members built at once, 1 at most, 4 jobs each:\n");
     for ([_][]const u8{ "new 0.1.0 -> 0.1.0 (feature, its first release): its [Unreleased] section\n", "old 0.1.0 -> 0.1.1 (feature): its [Unreleased] section\n" }) |line| if (!contains(plan.stdout, line)) {
         std.debug.print("expected the line:\n{s}in the plan:\n{s}\n", .{ line, plan.stdout });
         return error.TestUnexpectedResult;

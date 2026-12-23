@@ -101,7 +101,8 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   none. In a train, told by `BAY_TRAIN_PINNED` in the environment, which names the members built at their pins and is
   set where there are none, every tool is its pin.
 - `bay --workspace [--jobs n] <command>` runs the command in every member, a member's normal dependencies first and
-  independent members at once; a failure skips the members that depend on it. `.tools` is no edge of that order: a build
+  independent members at once, as many as `--jobs`, else `BAY_JOBS`, else the CPUs say; a failure skips the members that
+  depend on it. `.tools` is no edge of that order: a build
   copies the tool's tree as it stands, and a train builds it from its pin.
 
 ## Toolchain and fetching

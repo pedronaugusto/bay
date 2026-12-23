@@ -12,6 +12,43 @@ const say = @import("say.zig");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
 
+/// A count of jobs, as `--jobs` and `BAY_JOBS` take it.
+pub const Jobs = aegis.int.Ranged(u16, 1, 4096);
+
+/// What `--jobs` is where it is not given.
+pub const jobs_variable = "BAY_JOBS";
+
+/// The jobs a workspace's command, or its train, has at once: `given` by `--jobs`, else by
+/// `BAY_JOBS`, else one per CPU. A `BAY_JOBS` that is no such count is refused by name: taken for
+/// none, a machine told to run two at once would run one per CPU.
+pub fn jobsAtOnce(io: Io, environ: *const std.process.Environ.Map, given: ?Jobs) say.Failure!usize {
+    if (given) |jobs| return jobs.raw();
+    const text = environ.get(jobs_variable) orelse return std.Thread.getCpuCount() catch 1;
+    const jobs = counted(text) orelse try say.fail(io, jobs_variable ++ " is \"{s}\", which is no count from {d} to {d}: it is how many jobs bay --workspace has at once where --jobs is not given", .{ text, Jobs.minimum, Jobs.maximum });
+    return jobs.raw();
+}
+
+fn counted(text: []const u8) ?Jobs {
+    return Jobs.init(std.fmt.parseInt(u16, text, 10) catch return null) catch null;
+}
+
+test "the jobs of a workspace's command are --jobs's, else BAY_JOBS's, else one per CPU, and a BAY_JOBS that is no count is refused" {
+    const io = std.testing.io;
+    var environ: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ.deinit();
+    // The cores another program was given are not bay's to read.
+    try environ.put("HEAVY_CORES", "4096");
+    try std.testing.expectEqual(std.Thread.getCpuCount() catch 1, try jobsAtOnce(io, &environ, null));
+    try environ.put(jobs_variable, "3");
+    try std.testing.expectEqual(3, try jobsAtOnce(io, &environ, null));
+    try std.testing.expectEqual(5, try jobsAtOnce(io, &environ, .literal(5)));
+    for ([_][]const u8{ "", "0", "4097", "-1", "all" }) |none| {
+        try environ.put(jobs_variable, none);
+        try std.testing.expectError(error.Reported, jobsAtOnce(io, &environ, null));
+        try std.testing.expectEqual(5, try jobsAtOnce(io, &environ, .literal(5)));
+    }
+}
+
 const Member = struct {
     directory: []const u8,
     name: []const u8,
@@ -64,12 +101,12 @@ const Terminal = struct {
     written: usize = 0,
 };
 
-pub fn run(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, jobs: ?usize, command: []const []const u8) !u8 {
+/// `command` in every member of the workspace, at most `jobs` (`jobsAtOnce`) at once.
+pub fn run(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, jobs: usize, command: []const []const u8) !u8 {
     if (command.len == 0) try say.fail(io, "--workspace needs a command to run in each member", .{});
     const here = try Io.Dir.cwd().realPathFileAlloc(io, ".", a);
     const directories = try workspace.all(io, a, here) orelse try say.fail(io, "no {s} here or in any directory above", .{workspace.file_name});
     const members = try order(io, a, directories);
-    const width = (jobs orelse std.Thread.getCpuCount()) catch 1;
     const ended = try a.alloc(?Ended, members.len);
     @memset(ended, null);
     var state: Run = .{
@@ -78,7 +115,7 @@ pub fn run(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map
         .bay = environ.get("BAY").?, // safe: main sets BAY before any command
         .command = command,
         .members = members,
-        .board = .init(.{ .ended = ended, .free = @max(width, 1) }),
+        .board = .init(.{ .ended = ended, .free = @max(jobs, 1) }),
     };
     var group: Io.Group = .init;
     for (0..members.len) |index| group.concurrent(io, one, .{ &state, index }) catch |err| {

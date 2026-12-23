@@ -78,10 +78,9 @@ pub const Options = struct {
     /// development build's package by its directory, and a check in the tree compiled it all
     /// again.
     as_planned: bool = false,
-    /// A train's builds at once, at most (`--jobs`): its plan's member builds share them, each
-    /// built with its share. Null: the cores the machine gave the train (`HEAVY_CORES`), else
-    /// its CPUs.
-    jobs: ?usize = null,
+    /// A train's builds at once, at most (`each.jobsAtOnce`): its plan's member builds share them,
+    /// each built with its share. Read by a train alone.
+    jobs: usize = 1,
 };
 
 pub const Outcome = union(enum) {
@@ -2673,7 +2672,7 @@ fn reached(c: Context, cars: []const each.Car) ![]const []const []const u8 {
 /// releases before it, those there now and those the batch makes; the release its section
 /// and its moved pins make, landed, proved and tagged; and the development pins the closing
 /// pass moves after it.
-fn trainPlan(c: Context, cars: []const each.Car, jobs: ?usize) !u8 {
+fn trainPlan(c: Context, cars: []const each.Car, jobs: usize) !u8 {
     try say.out(c.io, "first: this plan, each member's release commit made in a copy with the pins the train writes and built in the workspace (bay fetch, bay check); nothing moves before every one builds\n", .{});
     const versions = try c.a.alloc(?std.SemanticVersion, cars.len);
     @memset(versions, null);
@@ -2826,10 +2825,10 @@ fn planText(a: std.mem.Allocator, spec: PlanSpec) ![]const u8 {
 /// builds with (`-j`): named by bay for its own children, never a person's.
 const build_jobs_variable = "BAY_TRAIN_BUILD_JOBS";
 
-/// Where a plan's member build is told its share: bay's own variable and those of the tools it
-/// runs (`planBuilds`). How many run at once, nothing of what is built, so the key of what a
+/// Where a plan's member build is told its share: bay's own variables and that of the tool its
+/// steps run (`planBuilds`). How many run at once, nothing of what is built, so the key of what a
 /// build is made of (`Proven.inputs`) leaves them out.
-const job_share_variables = [_][]const u8{ build_jobs_variable, "HEAVY_CORES", "PREFLIGHT_JOBS" };
+const job_share_variables = [_][]const u8{ build_jobs_variable, each.jobs_variable, "PREFLIGHT_JOBS" };
 
 /// The variables a copy's build reads, which a train's plan keys it on (`Proven.inputs`), as Go
 /// keys on its GO* variables: bay's (`BAY`, the bay the build runs, and `BAY_*`), preflight's
@@ -2854,16 +2853,7 @@ fn keyed(name: []const u8) bool {
 
 test "a train's plan keys a copy on bay's, preflight's and Zig's variables, but the share of the train's jobs" {
     for ([_][]const u8{ "BAY", "BAY_TRAIN_PINNED", "PREFLIGHT_TIER", "ZIG", "ZIG_GLOBAL_CACHE_DIR" }) |name| try std.testing.expect(keyed(name));
-    for ([_][]const u8{ "BAY_TRAIN_BUILD_JOBS", "HEAVY_CORES", "PREFLIGHT_JOBS", "TERM", "SHLVL", "PWD", "SSH_AUTH_SOCK", "PATH", "HOME", "ZIGGY", "BAYS" }) |name| try std.testing.expect(!keyed(name));
-}
-
-/// The jobs a train builds with at once: `jobs`, else the cores the machine gave it
-/// (`HEAVY_CORES`, as preflight reads it), else its CPUs.
-fn trainJobs(c: Context, jobs: ?usize) usize {
-    if (jobs) |n| return @max(n, 1);
-    // A value that is no count names no cores: the CPUs answer.
-    if (c.environ.get("HEAVY_CORES")) |given| if (std.fmt.parseInt(usize, given, 10) catch null) |n| return @max(n, 1);
-    return std.Thread.getCpuCount() catch 1;
+    for ([_][]const u8{ "BAY_TRAIN_BUILD_JOBS", "BAY_JOBS", "PREFLIGHT_JOBS", "TERM", "SHLVL", "PWD", "SSH_AUTH_SOCK", "PATH", "HOME", "ZIGGY", "BAYS" }) |name| try std.testing.expect(!keyed(name));
 }
 
 /// How many member builds a plan runs at once out of `jobs`, and each one's share of them:
@@ -2877,8 +2867,8 @@ fn planWidth(jobs: usize, members: usize) struct { width: usize, share: usize } 
 /// batch members it needs have built, a member whose need failed skipped: each a bay of its
 /// own (`planMember`), its output written whole, in train order. Any that fails stops the
 /// plan, every one named.
-fn planBuilds(c: Context, cars: []const each.Car, builds: []const PlanBuild, kept: []const u8, jobs: ?usize) !void {
-    const sized = planWidth(trainJobs(c, jobs), builds.len);
+fn planBuilds(c: Context, cars: []const each.Car, builds: []const PlanBuild, kept: []const u8, jobs: usize) !void {
+    const sized = planWidth(jobs, builds.len);
     const share = try c.a.print("{d}", .{sized.share});
     const bay = c.environ.get("BAY").?; // safe: main sets BAY before any command
     const tasks = try c.a.alloc(each.Task, builds.len);

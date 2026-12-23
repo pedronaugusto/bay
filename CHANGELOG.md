@@ -20,6 +20,7 @@
   commit.
 - A train reads no `"policy"` in its members' `ci/preflight.json`: members that name none, or different ones, are released
   together, each proved by its own gate and runs.
+- `HEAVY_CORES` is not read: `BAY_JOBS`, or `--jobs`, says how many jobs a train's builds share.
 
 ### Added
 
@@ -39,6 +40,8 @@
 - `bay release` holds a tool's pin to a version tag, at the commit and the hash it has there, never to a bare commit. A
   release and a train build every tool from its pin and move none; `bay pin <tool> <version>` moves one, named in the
   CHANGELOG as `- Developed with <tool> <version>.`
+- `BAY_JOBS` is what `--jobs` is for `bay --workspace <command>` and a train where it is not given, in place of one per
+  CPU. A value that is no count is refused, naming the variable. Another count builds nothing of a train again.
 
 ### Fixed
 

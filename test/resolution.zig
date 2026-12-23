@@ -199,6 +199,13 @@ test "a command runs in every workspace member after what it ships with, and a f
     // c went before a and side, which ship with it.
     try std.testing.expect(std.mem.find(u8, result.stderr, "bay: c: ok").? < std.mem.find(u8, result.stderr, "bay: side: ok").?);
     try std.testing.expect(std.mem.find(u8, result.stderr, "bay: 2 of 4 members ok") != null);
+    // A count of jobs that is none is refused by its variable's name, no member run.
+    try f.env.put("BAY_JOBS", "all");
+    const uncounted = try f.bay(".", &.{ "--workspace", "build" });
+    try std.testing.expect(refused(uncounted));
+    try std.testing.expect(std.mem.find(u8, uncounted.stderr, "BAY_JOBS is \"all\", which is no count") != null);
+    try std.testing.expect(std.mem.find(u8, uncounted.stderr, "bay: c: ok") == null);
+    try f.env.put("BAY_JOBS", "2");
     // A ring of members that ship with each other cannot be ordered.
     try f.package("a", "a", "0.1.0", ".top = .{ .path = \"../top\" },", &.{}, "");
     try std.testing.expect(std.mem.find(u8, (try f.bay(".", &.{ "--workspace", "build" })).stderr, "depend on each other") != null);
