@@ -55,6 +55,16 @@ pub const Store = struct {
         return store;
     }
 
+    /// The store as another root resolved for the package reads it: the same places, a NuGet pin
+    /// checked by `cloak`, that root's own (null for bay's).
+    pub fn under(store: *const Store, cloak: ?nuget_signature.Cloak) !*Store {
+        const other = try store.a.create(Store);
+        other.* = store.*;
+        other.cloak = cloak;
+        other.found = .empty;
+        return other;
+    }
+
     /// The revision at a place, for selection: fetched and read.
     pub fn load(store: *Store, place: select.Place) !select.Revision {
         const directory = switch (place) {
@@ -243,17 +253,22 @@ pub fn developedAt(io: Io, a: std.mem.Allocator, directory: []const u8) !select.
 }
 
 fn read(io: Io, a: std.mem.Allocator, directory: []const u8, place: select.Place, developed: bool) !select.Revision {
+    const parsed = try manifestAt(io, a, directory) orelse return placed(place);
+    return revisionOf(io, a, directory, place, parsed, developed);
+}
+
+/// The manifest of the package in `directory`; null for a directory with none.
+pub fn manifestAt(io: Io, a: std.mem.Allocator, directory: []const u8) !?manifest.Manifest {
     const path = try std.Io.Dir.path.join(a, &.{ directory, "build.zig.zon" });
     const text = if (intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(1 << 20))) |taken| taken.readForParse() else |err| switch (err) {
-        error.FileNotFound => return placed(place),
+        error.FileNotFound => return null,
         else => |e| return e,
     };
-    const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
+    return manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
         error.InvalidManifest => try say.fail(io, "{s} is not a manifest bay can read", .{path}),
         error.AbsolutePath, error.NamedTwice => |refused| try say.fail(io, "{s}: {s}", .{ path, manifest.why(refused) }),
         error.OutOfMemory => |e| return e,
     };
-    return revisionOf(io, a, directory, place, parsed, developed);
 }
 
 /// The revision `parsed`, the manifest of the package in `directory` as it

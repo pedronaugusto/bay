@@ -1497,6 +1497,7 @@ test {
     _ = store;
     _ = tidying;
     _ = toolchain;
+    _ = @import("tool_graph.zig");
     _ = @import("tree.zig");
     _ = @import("upstream.zig");
     _ = workspace;

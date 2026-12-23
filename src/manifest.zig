@@ -432,22 +432,41 @@ pub fn remove(gpa: std.mem.Allocator, source: [:0]const u8, kind: Kind, name: []
 /// `source` with the package's `.version` set to `version`, nothing else moved:
 /// only the string is replaced, so the file keeps its layout and comments.
 pub fn setVersion(gpa: std.mem.Allocator, source: [:0]const u8, version: std.SemanticVersion) ![:0]u8 {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const tree = try Ast.parse(a, source, .{ .mode = .zon });
+    const text = try gpa.print("\"{f}\"", .{version});
+    defer gpa.free(text);
+    return setToken(gpa, source, "version", .string_literal, text);
+}
+
+/// `source` with the package's `.fingerprint` set to `fingerprint`, nothing else moved.
+pub fn setFingerprint(gpa: std.mem.Allocator, source: [:0]const u8, fingerprint: u64) ![:0]u8 {
+    const text = try gpa.print("0x{x}", .{fingerprint});
+    defer gpa.free(text);
+    return setToken(gpa, source, "fingerprint", .number_literal, text);
+}
+
+/// `source` with the value of its field `name`, one token of kind `tag`, written `text`.
+fn setToken(gpa: std.mem.Allocator, source: [:0]const u8, name: []const u8, tag: std.zig.Token.Tag, text: []const u8) ![:0]u8 {
+    var tree = try Ast.parse(gpa, source, .{ .mode = .zon });
+    defer tree.deinit(gpa);
     if (tree.errors.len != 0) return error.InvalidManifest;
     var buffer: [2]Ast.Node.Index = undefined;
     const root = tree.fullStructInit(&buffer, tree.nodeData(.root).node) orelse return error.InvalidManifest;
     for (root.ast.fields) |field| {
-        if (!std.mem.eql(u8, fieldName(tree, field), "version")) continue;
+        if (!std.mem.eql(u8, fieldName(tree, field), name)) continue;
         const token = tree.firstToken(field);
-        if (tree.tokenTag(token) != .string_literal or tree.lastToken(field) != token) return error.InvalidManifest;
+        if (tree.tokenTag(token) != tag or tree.lastToken(field) != token) return error.InvalidManifest;
         const start = tree.tokenStart(token);
-        const edited = try splice(a, source, .{ .start = start, .end = start + tree.tokenSlice(token).len }, try a.print("\"{f}\"", .{version}));
-        return gpa.dupeSentinel(u8, edited, 0);
+        return splice(gpa, source, .{ .start = start, .end = start + tree.tokenSlice(token).len }, text);
     }
     return error.InvalidManifest;
+}
+
+test "a manifest's fingerprint is set and nothing else moves" {
+    const a = std.testing.allocator;
+    const text = try setFingerprint(a, ".{\n    .name = .x,\n    .fingerprint = 0xd8fa4f9a_00000001, // the package\n    .dependencies = .{},\n}\n", 0xd8fa4f9a00000002);
+    defer a.free(text);
+    try std.testing.expectEqualStrings(".{\n    .name = .x,\n    .fingerprint = 0xd8fa4f9a00000002, // the package\n    .dependencies = .{},\n}\n", text);
+    try std.testing.expectError(error.InvalidManifest, setFingerprint(a, ".{ .name = .x }", 1));
 }
 
 test "a manifest's version is set and nothing else moves" {

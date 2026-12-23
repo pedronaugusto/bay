@@ -85,11 +85,8 @@ pub const Resolution = struct {
     /// so a step of the build that runs bay in the package takes it in turn.
     pub fn forks(r: Resolution, build: Build) ![]const []const u8 {
         const a = r.input.a;
-        const io = r.input.io;
-        const held = try std.Io.Dir.path.join(a, &.{ r.input.package, forks_directory });
-        try Io.Dir.cwd().createDirPath(io, held);
-        const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ held, "write.lock" }), .{ .lock = .exclusive, .truncate = false });
-        defer lock.close(io);
+        const lock = try lockCopies(r.input);
+        defer lock.close(r.input.io);
         var arguments: std.ArrayList([]const u8) = .empty;
         for (try r.reachable(build)) |key| {
             const directory = try r.forkFor(key) orelse continue;
@@ -138,7 +135,7 @@ pub const Resolution = struct {
         if (r.graph.mains.contains(key) and revision.place == .directory) {
             // The root's own pins agree, or its build stops before any fork.
             if (rewrites.len == 0 or std.mem.eql(u8, revision.place.directory, r.input.root)) return revision.place.directory;
-            return try writeWorkingFork(r.input, revision, rewrites);
+            return try writeWorkingFork(r.input, r.store, revision, rewrites);
         }
         if (rewrites.len == 0) return null;
         return try writeFork(r.input, r.store, place.remote, rewrites);
@@ -415,40 +412,70 @@ fn raisesOf(r: Resolution, list: *std.ArrayList(manifest.Repin), directory: []co
 /// its hash and the rewrites, so an unchanged selection reuses it.
 fn writeFork(input: Input, packages: *store.Store, remote: select.Place.Remote, rewrites: []const manifest.Dependency) ![]const u8 {
     const directory = try std.Io.Dir.path.join(input.a, &.{ input.package, forks_directory, try input.a.print("{s}-{x}", .{ remote.hash, digestOf(rewrites) }) });
-    if (Io.Dir.cwd().access(input.io, directory, .{})) |_| return directory else |err| switch (err) {
-        error.FileNotFound => {},
-        else => |e| return e,
-    }
-    try materialize(input, try packages.directoryOf(remote), directory, rewrites);
+    try copyPackage(input, packages, .{ .remote = remote }, directory, &.{.{ .pins = rewrites }});
     return directory;
 }
 
-/// A copy of a main module's working tree with `rewrites` in its manifest, made again only
+/// A copy of a main module's working tree with `rewrites` in its manifest.
+fn writeWorkingFork(input: Input, packages: *store.Store, main: select.Revision, rewrites: []const manifest.Dependency) ![]const u8 {
+    const directory = try std.Io.Dir.path.join(input.a, &.{ input.package, forks_directory, try input.a.print("{s}-working-{x}", .{ main.identity.name, digestOf(rewrites) }) });
+    try copyPackage(input, packages, main.place, directory, &.{.{ .pins = rewrites }});
+    return directory;
+}
+
+/// What a copy says in a manifest where its original says something else.
+pub const Rewrite = struct {
+    /// The manifest's directory in the package: its own, or that of a package nested in it.
+    within: []const u8 = "",
+    /// The entries of `.dependencies` that change.
+    pins: []const manifest.Dependency,
+    fingerprint: ?u64 = null,
+};
+
+/// The lock one bay holds in the package `input` names while it writes copies there, a build's
+/// forks or a tool's packages; closing it lets it go.
+pub fn lockCopies(input: Input) !Io.File {
+    const held = try std.Io.Dir.path.join(input.a, &.{ input.package, forks_directory });
+    try Io.Dir.cwd().createDirPath(input.io, held);
+    return Io.Dir.cwd().createFile(input.io, try std.Io.Dir.path.join(input.a, &.{ held, "write.lock" }), .{ .lock = .exclusive, .truncate = false });
+}
+
+/// Makes `directory` a copy of the package at `place` with `rewrites` in its manifests. What a
+/// hash names never changes, so its copy is made once. A working tree's is made again only
 /// when the tree has changed since: the digest of what it was made from is kept beside it
-/// (`<fork>.digest`), and a fork whose digest is the tree's is left as it is. A build reads
-/// the fork while it compiles, and another resolve in the package (a step of the build that
+/// (`<copy>.digest`), and a copy whose digest is the tree's is left as it is. A build reads
+/// the copy while it compiles, and another resolve in the package (a step of the build that
 /// runs bay) would otherwise replace its files under it ("file contents changed during
 /// update").
-fn writeWorkingFork(input: Input, main: select.Revision, rewrites: []const manifest.Dependency) ![]const u8 {
+pub fn copyPackage(input: Input, packages: *store.Store, place: select.Place, directory: []const u8, rewrites: []const Rewrite) !void {
     const a = input.a;
-    const directory = try std.Io.Dir.path.join(a, &.{ input.package, forks_directory, try a.print("{s}-working-{x}", .{ main.identity.name, digestOf(rewrites) }) });
+    const source = switch (place) {
+        .remote => |remote| {
+            if (try exists(input.io, directory)) return;
+            return materialize(input, try packages.directoryOf(remote), directory, rewrites);
+        },
+        .directory => |source| source,
+    };
     const marker = try a.print("{s}.digest", .{directory});
-    const digest = try a.print("{x}", .{try treeDigest(input.io, a, main.place.directory)});
+    const digest = try a.print("{x}", .{try treeDigest(input.io, a, source)});
     const made = if (intake.readFile(input.io, Io.Dir.cwd(), marker, a, .fromRaw(64))) |kept| std.mem.eql(u8, kept.readForParse(), digest) else |err| switch (err) {
         error.FileNotFound => false,
         else => |e| return e,
     };
-    if (made) if (Io.Dir.cwd().access(input.io, directory, .{})) |_| return directory else |err| switch (err) {
-        error.FileNotFound => {},
-        else => |e| return e,
-    };
+    if (made and try exists(input.io, directory)) return;
     Io.Dir.cwd().deleteFile(input.io, marker) catch |err| switch (err) {
         error.FileNotFound => {},
         else => |e| return e,
     };
-    try materialize(input, main.place.directory, directory, rewrites);
+    try materialize(input, source, directory, rewrites);
     try Io.Dir.cwd().writeFile(input.io, .{ .sub_path = marker, .data = digest });
-    return directory;
+}
+
+fn exists(io: Io, path: []const u8) !bool {
+    if (Io.Dir.cwd().access(io, path, .{})) |_| return true else |err| switch (err) {
+        error.FileNotFound => return false,
+        else => |e| return e,
+    }
 }
 
 /// A digest of the files `copyTree` copies from `root`: each one's path, kind and contents (a
@@ -512,17 +539,20 @@ fn digestOf(rewrites: []const manifest.Dependency) u64 {
     return digest.final();
 }
 
-/// Copies `source` to `directory` with `rewrites` in its manifest: written
-/// beside and then renamed over any older copy, so a fork is never seen half made.
-fn materialize(input: Input, source: []const u8, directory: []const u8, rewrites: []const manifest.Dependency) !void {
+/// Copies `source` to `directory` with `rewrites` in its manifests: written
+/// beside and then renamed over any older copy, so a copy is never seen half made.
+fn materialize(input: Input, source: []const u8, directory: []const u8, rewrites: []const Rewrite) !void {
     const a = input.a;
     const partial = try a.print("{s}.partial", .{directory});
     try Io.Dir.cwd().deleteTree(input.io, partial);
     try copyTree(input.io, a, source, partial);
-    const manifest_path = try std.Io.Dir.path.join(a, &.{ partial, "build.zig.zon" });
-    var text = try a.dupeSentinel(u8, (try intake.readFile(input.io, Io.Dir.cwd(), manifest_path, a, .fromRaw(1 << 20))).readForParse(), 0);
-    for (rewrites) |rewrite| text = try manifest.put(a, text, .normal, rewrite);
-    try Io.Dir.cwd().writeFile(input.io, .{ .sub_path = manifest_path, .data = text });
+    for (rewrites) |rewrite| {
+        const manifest_path = try std.Io.Dir.path.join(a, &.{ partial, rewrite.within, "build.zig.zon" });
+        var text = try a.dupeSentinel(u8, (try intake.readFile(input.io, Io.Dir.cwd(), manifest_path, a, .fromRaw(1 << 20))).readForParse(), 0);
+        for (rewrite.pins) |pin| text = try manifest.put(a, text, .normal, pin);
+        if (rewrite.fingerprint) |fingerprint| text = try manifest.setFingerprint(a, text, fingerprint);
+        try Io.Dir.cwd().writeFile(input.io, .{ .sub_path = manifest_path, .data = text });
+    }
     try Io.Dir.cwd().deleteTree(input.io, directory);
     try Io.Dir.cwd().rename(partial, Io.Dir.cwd(), directory, input.io);
 }
@@ -661,7 +691,9 @@ test "a tree laid over another holds its own files and links, and none of the ot
     try clearTree(io, a, try std.Io.Dir.path.join(a, &.{ root, "none" }));
 }
 
-fn beside(name: []const u8) bool {
+/// Whether a copy leaves out what is named `name`: what building and version control keep
+/// beside a package's files.
+pub fn beside(name: []const u8) bool {
     for ([_][]const u8{ ".git", ".zig-cache", "zig-out", "zig-pkg" }) |kept| if (std.mem.eql(u8, name, kept)) return true;
     return false;
 }
