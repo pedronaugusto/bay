@@ -8,8 +8,10 @@ it names.
 Zig fetches, hashes, caches and builds. bay decides what Zig fetches and writes the
 packages Zig builds, adding what a Zig manifest has no words for:
 
-- **Development dependencies**: test frameworks, linters and CI tools a package is
+- **Development dependencies**: the test and benchmark libraries a package is
   developed with, kept out of what it ships.
+- **Tools**: the linters, generators and CI programs its development runs, each built
+  from the versions it was released with, whatever the package itself pins.
 - **One version of each package**: when two dependencies pin different revisions
   of a third, bay selects one, so a type that crosses between them is one type.
 - **Workspaces**: several packages developed together, each built from its local
@@ -50,22 +52,25 @@ what changed and what to write instead; a patch release never breaks.
 ```sh
 bay new example && cd example
 bay add git+https://github.com/owner/library#v1.2.0   # a dependency it ships
-bay add --dev git+https://github.com/owner/checker    # a tool it is developed with
-bay test                                               # zig build test, with both
+bay add --dev git+https://github.com/owner/harness    # a library its tests compile against
+bay add --tool git+https://github.com/owner/checker   # a program its development runs
+bay test                                               # zig build test, with all three
 bay tree                                               # what it builds with
 bay update                                             # library to its newest v1 release, never v2
 ```
 
 An existing package adopts bay with `bay init` at its root, which adds an empty
 `.dev_dependencies` and a `dev` function and changes nothing else. Move a tool out of
-`.dependencies` with `bay remove <name>` and `bay add --dev <url>`, and its steps
+`.dependencies` with `bay remove <name>` and `bay add --tool <url>`, and its steps
 from `build` into `dev`. Projects that depend on yours never see the difference.
 
 ## Development dependencies
 
 `.dev_dependencies` sits beside `.dependencies`, with the same entries. Zig ignores
-it, so a package that depends on yours never fetches what is in it, and a tool that
-is itself developed with your package forms no cycle.
+it, so a package that depends on yours never fetches what is in it, and a library that
+is itself developed with your package forms no cycle. It is for what the tests and
+benchmarks compile against, one graph with the package; a program the development only
+runs goes in `.tools` (below).
 
 ```zig
 .{
@@ -76,9 +81,15 @@ is itself developed with your package forms no cycle.
     .paths = .{ "build.zig", "build.zig.zon", "src" },
     .dependencies = .{},
     .dev_dependencies = .{
+        .harness = .{
+            .url = "git+https://example.org/harness?ref=v0.3.0#...",
+            .hash = "harness-0.3.0-...",
+        },
+    },
+    .tools = .{
         .checker = .{
-            .url = "git+https://example.org/checker?ref=main#...",
-            .hash = "checker-0.3.0-...",
+            .url = "git+https://example.org/checker?ref=v1.2.0#...",
+            .hash = "checker-1.2.0-...",
         },
     },
 }
@@ -93,7 +104,8 @@ pub fn build(b: *std.Build) void {
 }
 
 pub fn dev(b: *std.Build, tools: type) void {
-    // tools.checker is the checker's build.zig; the package is a dependency here.
+    // tools.<name> is the build.zig of each dev dependency and each tool; the package is
+    // a dependency here.
     tools.checker.addChecks(b, b.dependency("example", .{}));
 }
 ```
@@ -101,7 +113,8 @@ pub fn dev(b: *std.Build, tools: type) void {
 `bay <step>` runs the step from the package's own build, or, when it has none by
 that name, from its development build. In `dev`, the package is
 `b.dependency("example", ...)`, and a dependency it ships is reached by its own name,
-the same package Zig gives the package. A dependency that is both shipped and used in
+the same package Zig gives the package. `b.dependency("<name>", ...)` finds a dev
+dependency and a tool as well. A dependency that is both shipped and used in
 development is listed once, in `.dependencies`.
 
 `bay fix` rewrites the sources as the build's `fix` step does, as `cargo fix` and `go fix`
@@ -110,6 +123,31 @@ do: with preflight's, glint's deterministic fixes, the Zig release's deprecation
 took out of the language). It runs the step again while a pass changes the package's `.zig`
 and `.zon` files, as a fix may expose another and each pass's types are compiled from the code
 the one before wrote, and stops at the first pass that changes nothing.
+
+## Tools
+
+`.tools` names what the development build runs, or whose build script it calls: a linter,
+a generator, the checks of a CI. An entry has the fields of any dependency (`.url` and
+`.hash`, or `.path`; `.lazy`), and `dev` reaches it as it reaches a dev dependency.
+
+Each tool is resolved in a graph of its own, as `bay install` resolves it: with its own
+dependencies, `.overrides` and `.coexist`, and without its dev dependencies. Nothing the
+package pins reaches the tool, nothing the tool pins moves or refuses a pin of the package,
+and two tools share nothing. A tool that pins `library` 0.5 is built with it in a package
+that ships `library` 0.6, or that is `library`. The Zig is the package's, as one
+`zig build` runs both.
+
+A type of a package never crosses between a tool and the package's own code, since each may
+have the package at another version. A package whose types the tests handle is a dev
+dependency. So is a build helper at a `.path` that depends on the package's own directory:
+bay refuses it in `.tools`. A name in `.tools` is in neither of the other two lists.
+
+`bay add --tool <url>` pins one, and moves there a name now in `.dev_dependencies`.
+`bay update` and `bay outdated` follow the tool's own pin; what is inside a tool moves with
+the tool's next release. `bay tree` shows each tool's graph in a section of its own,
+`bay audit` reads them all and names the tool that brings a finding, `bay licenses --dev`
+lists their packages, and `bay fetch` and `bay vendor` bring them. The package's own build,
+which is what a consumer gets, never reads `.tools`.
 
 ## One version of each package
 
@@ -151,7 +189,7 @@ branch, or any ref that moves, is refused for both, and the refusal says which c
 Until preflight 0.20.0 and shakedown 0.8.0 are released (read from the repositories of
 the package's own pins on them), a development pin may also be at an exact commit, its
 hash proved as every pin's is; `bay release` names each such pin in its output. A runtime
-pin is held to a version tag throughout. A version tag named beside a commit
+pin and a tool's are held to a version tag throughout. A version tag named beside a commit
 (`?ref=v1.2.3#<commit>`) says the commit is that release, so any pin that names one, a
 development pin too, is refused where its repository has no such tag or has it at another
 commit; a pin of an unreleased commit names the commit alone. `bay audit` checks the same
@@ -171,7 +209,7 @@ stays as it is and bay says so.
 
 | Case | What bay does |
 | --- | --- |
-| The package is also a dependency of its own tools | The working tree wins over every revision of it: one copy, the one under test |
+| The package is also a dependency of what it is developed with | The working tree wins over every revision of it: one copy, the one under test. A tool in `.tools` keeps the release it pins |
 | Two contents claim one version | Between releases, ordered by their commits (below); two releases are refused, naming who pins each, unless the package pins one itself |
 | Commit pins of one package on one line | The newest commit, the one every other pinned commit (or release tag) is an ancestor of |
 | Commit pins that diverge | Refused, naming each commit and who pins it: pin a commit that contains them all |
@@ -216,17 +254,23 @@ a tool one member develops with can raise the floor another member ships with, a
 a Go workspace. `bay tidy` writes only the package's own manifests; `bay --workspace
 tidy` tidies every member.
 
+A member named in another's `.tools` is built from its directory too, as its own directory
+builds it in the workspace: on the members' trees, with its own development in its graph. A
+tool that is no member is built as it was released and sees no member. To develop a linter
+and try it on a package, list both in `bay.work`; to check the package with the released
+linter, leave the linter out. `bay tidy` moves no tool's pin, a member's or not.
+
 `bay --workspace <command>` runs a command in every member, each after the members it
-ships with and the members it is developed with (a linter or CI tool released in the
-same workspace), and members with nothing between them at once (`--jobs <n>` at most;
-one per CPU by default). A development dependency that would close a ring, as a tool
-developed with a released copy of a package that ships it, is left out of the order:
-that member uses the release it pins. A development tool whose release ends the
-allowance of development pins at a commit goes after the members it is developed with,
-whatever order the workspace lists them in: its own development pins are releases, and
-theirs may stay at its unreleased head until it is out. A member that fails skips the members that
-depend on it, and the rest go on. `bay --workspace release` releases them in that order
-(below).
+ships with and the members in its `.dev_dependencies`, and members with nothing between
+them at once (`--jobs <n>` at most; one per CPU by default). A development dependency
+that would close a ring, as a tool developed with a released copy of a package that
+ships it, is left out of the order: that member uses the release it pins. A development
+tool whose release ends the allowance of development pins at a commit goes after the
+members it is developed with, whatever order the workspace lists them in: its own
+development pins are releases, and theirs may stay at its unreleased head until it is
+out. A member in another's `.tools` holds up neither. A member that fails skips the
+members that depend on it, and the rest go on. `bay --workspace release` releases them
+in that order (below).
 
 ```sh
 bay --workspace test
@@ -357,27 +401,29 @@ without becoming the repository's latest. A branch with no upstream goes where
 the one remote there is, and keeps that as its upstream.
 
 On GitHub, where the package's `ci.yml` (preflight's) dispatches the `release` tier, a
-release is proved by the runs of the head it is cut from, the head of the default branch on
-the remote: every job of its release tier must have run green there, in any run, which is
-its ci and nightly runs where the nightly runs every release-only job, else its release run.
-bay reads them with your own login (`GITHUB_TOKEN`, else `gh auth token`; bay keeps no token)
-before it makes anything, finding each tier's by the artifact preflight's `proof` job uploads
-once that tier's gate is green (`preflight-<tier>-<commit>`), which counts only where the run
-that made it is of the repository's own code; a job no green run holds is named, with the
-tiers that run it and the `gh workflow run` that dispatches them, and nothing is made. The
-version commit must be that head cut: every file the same but the manifest's `.version`, the
-CHANGELOG's `[Unreleased]` section become the version's and, in a train, a pin moved from a
-commit onto that commit cut, read in that member's own clone. A change not landed is refused
-there (land it, its runs green, then release), the branch put back. The version commit is then
-configured and built here (`bay fetch`, then its `check` step), lands on the default branch,
-and gets an annotated tag whose `Proved-by:` lines name those runs. No run is made for a
-release, as Go's and Rust's releases tag a commit their CI ran green. A version the CHANGELOG
-releases and no tag names is a release under way: a fix lands on it with its line in that
-version's own section, and once the fix's head has its runs, the next `bay release` tags it,
-never cutting the version again (an entry under `[Unreleased]` meanwhile is refused). A
-package with no such tiers on GitHub is gated here instead, by its own `gate` step
-(preflight's, from its development build) and on the machines below, before its version
-commit lands and is tagged; a red gate leaves the branch where it was.
+release is proved by the runs of the head it is cut from, the head of the default branch
+on the remote: every job of its release tier must have run green there, in any run,
+which is its ci and nightly runs where the nightly runs every release-only job, else its
+release run. bay reads them with your own login (`GITHUB_TOKEN`, else `gh auth token`;
+bay keeps no token) before it makes anything, finding each tier's by the artifact
+preflight's `proof` job uploads once that tier's gate is green
+(`preflight-<tier>-<commit>`), which counts only where the run that made it is of the
+repository's own code; a job no green run holds is named, with the tiers that run it and
+the `gh workflow run` that dispatches them, and nothing is made. The version commit must
+be that head cut: every file the same but the manifest's `.version`, the CHANGELOG's
+`[Unreleased]` section become the version's and, in a train, a pin moved from a commit
+onto that commit cut, read in that member's own clone. No tool's pin moves. A change not
+landed is refused there (land it, its runs green, then release), the branch put back.
+The version commit is then configured and built here (`bay fetch`, then its `check`
+step), lands on the default branch, and gets an annotated tag whose `Proved-by:` lines
+name those runs. No run is made for a release, as Go's and Rust's releases tag a commit
+their CI ran green. A version the CHANGELOG releases and no tag names is a release under
+way: a fix lands on it with its line in that version's own section, and once the fix's
+head has its runs, the next `bay release` tags it, never cutting the version again (an
+entry under `[Unreleased]` meanwhile is refused). A package with no such tiers on GitHub
+is gated here instead, by its own `gate` step (preflight's, from its development build)
+and on the machines below, before its version commit lands and is tagged; a red gate
+leaves the branch where it was.
 
 The GitHub Release follows the tag, its notes the section and the runs. `bay audit releases`
 checks each release tag of the repository so: annotated, its runs of the repository's own
@@ -422,33 +468,35 @@ command runs (the login's home, over ssh):
 The version commit reaches each as a git bundle on that command's stdin, and every machine
 gates at once with this one, its lines named; the tag waits for all of them.
 
-`bay --workspace release` releases the workspace's members together, as one batch, so they
-must be gated alike: each names the same `"policy"` in its `ci/preflight.json`, whatever its
-value (a member with none, or another, is refused by name), and each is on its
-remote's default branch or its line's maintenance branch, clean and not behind it, or
-nothing moves; then the batch is built
-once in the workspace at the commits it releases: the dry run's plan, each member's release
-commit made in a copy, pinned as the train pins it, and built (`bay fetch`, `bay check`) in
-the member's own Zig cache. Members with nothing between them build at once, each as soon as
-the batch members it needs have built, within the train's `--jobs <n>` (the cores the machine
-gave it, `HEAVY_CORES`, else one per CPU, by default), at least four jobs a build and each
-given its share; each member's output is written whole, in train order. A copy built before at the same inputs (its tree, the trees of
-the members it builds with, its Zig and bay) is not built again, so a train run again once a
-member is fixed builds only what changed; what was built is forgotten once a train releases
-every member. Then, in dependency order, one member at a time, each
-is pinned at the version commits of the batch members it depends on, as their tags will
-pin them: `?ref=vX.Y.Z#<commit>`, which Zig fetches by its commit before the tag exists.
-Its re-pinned dependencies are named in its CHANGELOG (`- Pins a 0.3.1.` under `### Changed`),
-what its build makes from its pins made again (its `generate` step, when either build has
-one: preflight's makes the CI caller, which names the preflight the member pins), and
-committed; then its version commit is made, checked and landed as `bay release` lands one.
-Each is checked on what its release publishes: the batch members whose version commits
-are made are at those commits, which are their trees, and every other member builds at the
-pins, not from its tree; a development pin on such a member at a commit its origin holds
-on no branch or tag is refused. A member whose only change is development pins is checked
-and pushed with no tag; a member that fails stops the members that depend on it. It goes back
-to where its turn began, and what you changed in its tree meanwhile stays; one with such
-changes before its turn is refused and left as it is.
+`bay --workspace release` releases the workspace's members together, as one batch, so
+they must be gated alike: each names the same `"policy"` in its `ci/preflight.json`,
+whatever its value (a member with none, or another, is refused by name), and each is on
+its remote's default branch or its line's maintenance branch, clean and not behind it,
+or nothing moves; then the batch is built once in the workspace at the commits it
+releases: the dry run's plan, each member's release commit made in a copy, pinned as the
+train pins it, and built (`bay fetch`, `bay check`) in the member's own Zig cache.
+Members with nothing between them build at once, each as soon as the batch members it
+needs have built, within the train's `--jobs <n>` (the cores the machine gave it,
+`HEAVY_CORES`, else one per CPU, by default), at least four jobs a build and each given
+its share; each member's output is written whole, in train order. A copy built before at
+the same inputs (its tree, the trees of the members it builds with, its Zig and bay) is
+not built again, so a train run again once a member is fixed builds only what changed;
+what was built is forgotten once a train releases every member. Then, in dependency
+order, one member at a time, each is pinned at the version commits of the batch members
+it depends on, as their tags will pin them: `?ref=vX.Y.Z#<commit>`, which Zig fetches by
+its commit before the tag exists. Its re-pinned dependencies are named in its CHANGELOG
+(`- Pins a 0.3.1.` under `### Changed`), what its build makes from its pins made again
+(its `generate` step, when either build has one: preflight's makes the CI caller, which
+names the preflight the member pins), and committed; then its version commit is made,
+checked and landed as `bay release` lands one. Each is checked on what its release
+publishes: the batch members whose version commits are made are at those commits, which
+are their trees, and every other member builds at the pins, not from its tree; a
+development pin on such a member at a commit its origin holds on no branch or tag is
+refused. A tool in `.tools` is built from its pin, a member of the batch or not, and the
+train moves no such pin. A member whose only change is development pins is checked and
+pushed with no tag; a member that fails stops the members that depend on it. It goes
+back to where its turn began, and what you changed in its tree meanwhile stays; one with
+such changes before its turn is refused and left as it is.
 
 Each member is proved as `bay release` proves one, before it is made: the runs of the head
 it is cut from read on GitHub, and its version commit that head cut, each pin it moved onto a
@@ -476,8 +524,9 @@ a pin elsewhere on a commit a release will not contain is refused before anythin
 and each member refused where its run would refuse it, a checkout off its remote's default
 branch among them.
 
-`bay pin <dependency> <version>` moves one package onto a dependency's release as the train
-moves a member: pinned at the tag, tidied, the re-pin named and committed, then released
+`bay pin <dependency> <version>` moves one package onto the release of a dependency or a tool
+as the train moves a member: pinned at the tag, tidied, the re-pin named (`- Pins a 0.3.1.`,
+or `- Developed with checker 1.3.0.` for a tool) and committed, then released
 when `[Unreleased]` held entries before it, or gated and pushed with no tag when the re-pin
 is all there is, its entry waiting for the next release.
 
@@ -513,23 +562,23 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay <step> [args]` | The step from the package's build, or else its development build |
 | `bay fix [args]` | The `fix` step, again until a pass changes no `.zig` or `.zon` file of the package |
 | `bay dev [args]` | `zig build` in the development build, as given |
-| `bay add [--dev] [--lazy] [--name <name>] <url or dir>...` | Pin dependencies through `zig fetch`, then tidy once; a repository's URL (`https://github.com/owner/repo`) is pinned at its newest release; a name already pinned stays in its list, `--dev` picks the list of a new one; a `bay+https://` URL is a prebuilt, given its `--name`, its publisher (`--minisign`, `--openpgp`, `--nuget` or `--no-publisher`) and, when it holds several licence files, `--license` |
-| `bay remove [--dev] <name>` | Drop a dependency from the list that holds it; `--dev` where it is in both |
+| `bay add [--dev \| --tool] [--lazy] [--name <name>] <url or dir>...` | Pin dependencies through `zig fetch`, then tidy once; a repository's URL (`https://github.com/owner/repo`) is pinned at its newest release; a name already pinned stays in its list, `--dev` or `--tool` picks the list of a new one, and `--tool` moves one from `.dev_dependencies`; a `bay+https://` URL is a prebuilt, given its `--name`, its publisher (`--minisign`, `--openpgp`, `--nuget` or `--no-publisher`) and, when it holds several licence files, `--license` |
+| `bay remove [--dev \| --tool] <name>` | Drop a dependency from the list that holds it; `--dev` where it ships and is developed with; `--tool`, from `.tools` alone |
 | `bay update [name [bay+url]...]` | Pin what each recorded ref names now: a branch at its head, a release tag at the newest release on its line; a prebuilt's name followed by a `bay+` URL moves it there |
 | `bay upgrade [name...]` | Pin each at the newest release tag of its repository, across lines, whether it was pinned at a tag or a commit; a repository with no release tag stays |
-| `bay tidy` | Pin each package at the version selection picks, and in a workspace each member at its release; nested manifests take the package's pins |
-| `bay list` | Both lists, with their pins |
-| `bay tree [--why <name>] [--duplicates]` | The resolved graph; the paths to one package; the packages pinned at several revisions, and by whom |
-| `bay outdated` | Packages the builds use with a newer release on their remote, or at a version their newest release retracts |
-| `bay licenses [--dev]` | Each package a build contains, with the license its files state; `--dev` adds the development tools |
-| `bay audit` | Each package the builds select, checked against its repository's published security advisories (GitHub; `GITHUB_TOKEN` when set) and its own retractions, and each pin that names a version tag beside its commit, against its repository's tags; fails on any finding, and where a package's newest release could not be read |
+| `bay tidy` | Pin each package at the version selection picks, and in a workspace each member at its release; nested manifests take the package's pins; a tool's own pin stays |
+| `bay list` | Every list, with its pins |
+| `bay tree [--why <name>] [--duplicates]` | The resolved graph, then each tool's; in each, the paths to one package; the packages pinned at several revisions, and by whom |
+| `bay outdated` | Packages the builds use, and tools, with a newer release on their remote, or at a version their newest release retracts |
+| `bay licenses [--dev]` | Each package a build contains, with the license its files state; `--dev` adds what its development uses, the tools and their packages among it |
+| `bay audit` | Each package the builds select, the tools' own graphs included, checked against its repository's published security advisories (GitHub; `GITHUB_TOKEN` when set) and its own retractions, and each pin that names a version tag beside its commit, against its repository's tags; fails on any finding, and where a package's newest release could not be read |
 | `bay audit releases` | Each release tag of the package's GitHub repository, checked as `bay release` makes it: annotated, its `Proved-by` lines naming green runs of one commit that ran every job of its release tier, that commit the tagged one or in its history, its GitHub Release naming them; fails on any tag that falls short |
-| `bay vendor` | Every package the graph reads and the builds take on this host, into `zig-pkg`; `--all-hosts`, every package any host's build may ask for |
+| `bay vendor` | Every package the graph and each tool's read and the builds take on this host, into `zig-pkg`; `--all-hosts`, every package any host's build may ask for |
 | `bay release [--dry-run] [--no-push]` | Release the package from its CHANGELOG's `[Unreleased]` section: proved by every job of its release tier green on GitHub, in any run, on the head it is cut from where its `ci.yml` dispatches that tier (else gated here and on the machines in `machines.zon`), the version commit configured and built here and landed, and its tag pushed on it over SSH |
 | `bay --workspace release` | Release every member that changed as one batch: version commits landed in dependency order, each pinned at those before it; the heads proved on GitHub at once; each tagged as its run is green, after the members it pins |
-| `bay pin [--dry-run] <dependency> <version>` | Move the package onto a dependency's release: pinned, named in the CHANGELOG, committed, gated and pushed; released when `[Unreleased]` held entries before |
+| `bay pin [--dry-run] <dependency> <version>` | Move the package onto the release of a dependency or a tool: pinned, named in the CHANGELOG, committed, gated and pushed; released when `[Unreleased]` held entries before |
 | `bay locate [--dev]` | The package's directory, or its development build's root |
-| `bay fetch` | Fetch what both builds take on this host, lazy dependencies their configuration asks for included |
+| `bay fetch` | Fetch what both builds take on this host, lazy dependencies their configuration asks for included, and the packages the tools are built from |
 | `bay install [--prefix <dir>] [--name <name>] [--force] [<url or dir>]` | Build a package's programs (ReleaseSafe) into `<dir>/bin`, `~/.local/bin` by default; with no source, the package here |
 | `bay install --list` | What bay installed, and from where |
 | `bay install --update [name...]` | Reinstall each from its recorded branch or tag |
@@ -539,7 +588,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 
 `bay --help` and `bay <command> --help` say what each takes. `bay --locked <command>` refuses to write a manifest. `add`, `remove`, `update` and `upgrade`
 tidy after they write, once for all they pinned. `bay --workspace [--jobs <n>] <command>` runs the command in
-every member of the workspace, after what each ships with and is developed with.
+every member of the workspace, after the members in its `.dependencies` and `.dev_dependencies`.
 
 ## Manifest fields
 
@@ -547,7 +596,8 @@ All are ignored by Zig.
 
 | Field | Meaning |
 | --- | --- |
-| `.dev_dependencies` | Dependencies of the package's development only |
+| `.dev_dependencies` | Dependencies of the package's development only, one graph with the package |
+| `.tools` | What the development build runs, each in a graph of its own |
 | `.overrides` | Packages replaced for the whole graph when this package is built |
 | `.coexist = .{ .name }` | Packages whose incompatible lines may be selected side by side |
 | `.retracted = .{ "0.4.0" }` | Versions of this package a newer release withdraws: `outdated` names them in use, `update` skips them |
@@ -570,15 +620,16 @@ beside it. Installed programs run without bay.
 
 ## How it works
 
-The development build is a package bay writes under `.zig-cache/bay`. It depends on
-the package, the package's dependencies and its dev dependencies, and its `build`
-calls the package's `dev` with a `tools` type whose declarations are the dev
-dependencies' build scripts. Either build runs in the package's directory, as Cargo
-runs a crate's tests in its own, so what it runs reads the package's files by their
-path in it; the development build's root, which its paths are relative to, is what
-`bay locate --dev` names for a tool that reads a configured build. Copies for rewritten pins live under `.zig-cache/bay/forks`, and an
-archive bay must read is unpacked under `.zig-cache/bay/packages`. bay sets `BAY` to
-its own path for everything it runs.
+The development build is a package bay writes under `.zig-cache/bay`. It depends on the
+package, the package's dependencies, its dev dependencies and its tools, and its `build`
+calls the package's `dev` with a `tools` type whose declarations are the build scripts
+of the dev dependencies and the tools. Either build runs in the package's directory, as
+Cargo runs a crate's tests in its own, so what it runs reads the package's files by
+their path in it; the development build's root, which its paths are relative to, is what
+`bay locate --dev` names for a tool that reads a configured build. Copies for rewritten
+pins live under `.zig-cache/bay/forks`, the copies each tool is built from under
+`.zig-cache/bay/tools`, and an archive bay must read is unpacked under
+`.zig-cache/bay/packages`. bay sets `BAY` to its own path for everything it runs.
 
 ## License
 

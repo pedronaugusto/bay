@@ -12,8 +12,30 @@ install, tree), Bazel's bzlmod (one version by default), PubGrub (say why a grap
 `.dev_dependencies` sits beside `.dependencies`. Zig ignores the field, so no consumer sees it and nothing in it can
 form a cycle. `build()` is what ships; `pub fn dev(b, tools)` is development. bay writes the development root under
 `.zig-cache/bay`: it depends on the package, its dependencies and its dev dependencies, and calls `dev` with a `tools`
-type whose declarations are the dev dependencies' build scripts. A dependency's dev dependencies are never part of a
-graph.
+type whose declarations are the build scripts of the dev dependencies and the tools. A dependency's dev dependencies
+are never part of a graph.
+
+## Tools: a graph each
+
+`.tools` holds what the development build runs, or whose build script it calls. The package's own code handles none of
+its types, so nothing asks that the two agree on a version, and one graph for both would only make each refuse the
+other's pins. A library the tests compile against does share types with the package: it is a dev dependency.
+
+- **A tool resolves as `bay install` resolves it**: the tool is the root, with its dependencies, its `.overrides` and its
+  `.coexist`, its dev dependencies left out. Its pins raise none of the package's and are not checked against its lines.
+  The pins of the package and of the released tool are the lock; there is no lock file.
+- **Zig is given path copies.** `zig build --fork` matches a package by its name and the low half of its fingerprint,
+  whatever its hash, so a fork made for the package's graph would replace the tool's package of that name as well. Each
+  package a tool is built from is copied to `.zig-cache/bay/tools/<tool>-<digest>/<name>-<version>`, where its manifest
+  names the other copies by path and takes a new low half, made from its own and `<digest>`: another project to Zig.
+  Nothing else in a copy differs. An archive with no manifest keeps its URL and hash, as no fork can match it.
+  `<digest>` is over the selected revisions and their rewrites, so a graph is copied once. bay selects over the
+  originals; the new fingerprints exist for Zig alone.
+- **A name is in `.tools` or in the package's own graph, never both**, since `dev` reaches either by its name.
+- **A tool at a path whose graph reaches the package's own directory is refused**: it shares the package's types.
+- **A prebuilt a tool pins** is checked by the cloak the tool's own manifest pins, one the package pins by the cloak the
+  package pins, in `.tools` or another list, else by bay's.
+- **The package's own build never reads the list**, so a consumer, plain `zig build` and `bay build` resolve no tool.
 
 ## Selection
 
@@ -74,8 +96,13 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   are behind the selection is built from a copy of its tree with only those pins rewritten, so no build needs another
   member's manifest changed. In a workspace, tidy pins each member a package depends on at its release (its own
   `.version` tagged on its remote); a member with unreleased work keeps its pin.
+- A tool that is a member (told by name and fingerprint, as a pin of one is) is built as its own directory builds it in
+  the workspace: from its tree, on the members' trees, the package bay runs in among them. A tool that is no member sees
+  none. In a train, told by `BAY_TRAIN_PINNED` in the environment, which names the members built at their pins and is
+  set where there are none, every tool is its pin.
 - `bay --workspace [--jobs n] <command>` runs the command in every member, a member's normal dependencies first and
-  independent members at once; a failure skips the members that depend on it.
+  independent members at once; a failure skips the members that depend on it. `.tools` is no edge of that order: a build
+  copies the tool's tree as it stands, and a train builds it from its pin.
 
 ## Toolchain and fetching
 
@@ -93,14 +120,15 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
 
 ## Seeing and checking
 
-`bay tree` (`--why`, `--duplicates`); `--locked` refuses to change a manifest (reading remotes is allowed); `bay
-outdated` reads newer tags; `bay vendor` writes the whole graph into `zig-pkg`, which Zig reads before any network;
-`bay licenses [--dev]` lists the license each package's files state (an SPDX line, else the wording). `.retracted` in
-a package's newest release names its bad versions, read as Go reads `retract`: `outdated` reports one in use and
-`update` never moves to one; builds do not consult the network. With no advisory database for Zig, `bay audit` reads
-each selected package's published security advisories from its repository's forge, matches them against the
-version selected, adds any retracted version, and exits non-zero on a finding, or where a package's newest release
-could not be read, so CI can gate on it.
+`bay tree` (`--why`, `--duplicates`), the package's graph and then each tool's; `--locked` refuses to change a manifest
+(reading remotes is allowed); `bay outdated` reads newer tags; `bay vendor` writes the whole graph into `zig-pkg`, which
+Zig reads before any network; `bay licenses [--dev]` lists the license each package's files state (an SPDX line, else
+the wording). `.retracted` in a package's newest release names its bad versions, read as Go reads `retract`: `outdated`
+reports one in use and `update` never moves to one; builds do not consult the network. With no advisory database for
+Zig, `bay audit` reads each selected package's published security advisories from its repository's forge, matches them
+against the version selected, in the package's graph and in each tool's, naming the tool that brings one, adds any
+retracted version, and exits non-zero on a finding, or where a package's newest release could not be read, so CI can
+gate on it.
 
 ## Releasing: `bay release`
 
@@ -114,6 +142,10 @@ else reads them, and `bay audit releases` checks that it was so.
   gives CHANGELOG.md git's `union` merge driver, so concurrent branches adding lines never conflict; bay orders the
   section at release. One reader of the format, bay's `changelog` module (std only), which preflight imports, so the
   checker reads what the writer writes.
+- **A tool's pin is held as a runtime pin is**: at a version tag of its repository, at the commit the tag names, with the
+  hash its URL holds, and never at a bare commit. A release and a train build the tool from that pin and move none, so a
+  version commit that moves, adds or drops a tool is not the cut of its base. `bay pin` moves one, named in the
+  CHANGELOG as what the package is developed with (`- Developed with checker 1.3.0.`), apart from what it ships.
 - **The version** is the section's: Breaking and Removed are breaking (the minor below 1.0); from 1.0 Added and
   Deprecated move the minor; the rest the last number. An empty section releases nothing. preflight's gate checks the
   section against its API diff since the last tag, so a disagreement is a refusal, never a silent bump.

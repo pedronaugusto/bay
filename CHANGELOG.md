@@ -3,6 +3,24 @@
 ## [Unreleased]
 
 ## [0.4.1] - 2026-12-23
+### Added
+
+- `.tools` in `build.zig.zon`, beside `.dependencies` and `.dev_dependencies`: the programs and build helpers the
+  development build runs, each resolved in a graph of its own, as `bay install` resolves it. Nothing the package pins
+  reaches a tool and nothing a tool pins moves or refuses a pin of the package, so a tool may ship an
+  older line of the package, or of what the package depends on. `dev` reaches a tool as it reaches a dev dependency, by
+  `tools.<name>` and `b.dependency`. The package's own build never reads the list.
+- An older bay does not read `.tools`: the development build of a package that has one stops there at `tools.<name>`, as
+  a name `tools` does not have. Update bay first.
+- `bay add --tool <url>` pins a tool, and moves there a name in `.dev_dependencies`; `bay remove --tool <name>` removes
+  one. `bay update`, `upgrade`, `outdated` and `list` take tools as they take any pin, and `bay tidy` moves none.
+- `bay tree` shows each tool's graph in a section of its own, `bay audit` checks them and names the tool that brings a
+  finding, `bay licenses --dev` lists their packages, and `bay fetch` and `bay vendor` bring them.
+- In a workspace a tool that is a member is built from its tree, on the members' trees; one that is no member is built as
+  it was released. A member waits for no other that is only its tool.
+- `bay release` holds a tool's pin to a version tag, at the commit and the hash it has there, never to a bare commit. A
+  release and a train build every tool from its pin and move none; `bay pin <tool> <version>` moves one, named in the
+  CHANGELOG as `- Developed with <tool> <version>.`
 
 ### Fixed
 
