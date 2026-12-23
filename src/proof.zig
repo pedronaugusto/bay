@@ -7,7 +7,7 @@
 //! each pin of a workspace member moved from a commit onto that commit cut. So no run is made for a release: what its runs ran is what it tags, as Go and Rust
 //! release a commit their CI ran green. Each tier's runs at a commit are found by the artifact
 //! preflight's `proof` job uploads once its gate is green, `preflight-<tier>-<commit>`, and each
-//! such run must have ended green (`seen`).
+//! such run must be of the repository's own code and have ended green (`seen`).
 //!
 //! The runs bay dispatches itself warm a train's members' caches (`warm`), paced to the
 //! account's runners. GitHub Free runs 20 jobs at once, 5 of them on macOS, and a job left
@@ -697,14 +697,15 @@ pub const Seen = union(enum) {
 };
 
 /// The best run of `tier` at `sha` in `repository`: a run counts once preflight's `proof` job has
-/// uploaded `preflight-<tier>-<sha>`, which it does only when the tier's gate is green, and then
-/// by how the run ended. GitHub keeps an artifact 90 days: a release's base is a head landed since.
+/// uploaded `preflight-<tier>-<sha>`, which it does only when the tier's gate is green, and only
+/// where it is a run of the repository's own code (`github.Artifact.ownRun`), and then by how the
+/// run ended. GitHub keeps an artifact 90 days: a release's base is a head landed since.
 pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, tier: []const u8, problem: *github.Problem) github.Error!Seen {
     var best: Seen = .none;
     const name = try api.a.print("preflight-{s}-{s}", .{ tier, sha });
     for (try github.artifactsNamed(api, repository, name, problem)) |artifact| {
         const made = artifact.workflow_run orelse continue;
-        if (!std.mem.eql(u8, made.head_sha, sha) or !std.mem.eql(u8, artifact.name, name)) continue;
+        if (!artifact.ownRun(sha) or !std.mem.eql(u8, artifact.name, name)) continue;
         const ran = try github.run(api, repository, made.id, problem);
         if (!std.mem.eql(u8, ran.head_sha, sha)) continue;
         const now: Seen = if (!ran.completed())
@@ -717,6 +718,74 @@ pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, tier: []co
         if (best == .green) break;
     }
     return best;
+}
+
+test "a tier's proof is a run of the repository's own code: another repository's, green and listed first, counts for nothing" {
+    const download = @import("download.zig");
+    // GitHub on the loopback, a connection a request: the ci tier's artifact is of run 1, of
+    // another repository's code, and run 2, the release tier's of run 1 alone. Both runs are green.
+    const Fake = struct {
+        server: Io.net.Server,
+        sha: []const u8,
+        stopping: std.atomic.Value(bool) = .init(false),
+        /// What stopped `serve`, for the test to fail on.
+        failed: ?anyerror = null,
+
+        fn serve(s: *@This()) void {
+            s.answer() catch |err| {
+                s.failed = err;
+            };
+        }
+
+        fn answer(s: *@This()) !void {
+            const io = std.testing.io;
+            while (true) {
+                const stream = try s.server.accept(io);
+                defer stream.close(io);
+                if (s.stopping.load(.acquire)) return;
+                var in_buffer: [16 * 1024]u8 = undefined;
+                var out_buffer: [4096]u8 = undefined;
+                var in = stream.reader(io, &in_buffer);
+                var out = stream.writer(io, &out_buffer);
+                var http: std.http.Server = .init(&in.interface, &out.interface);
+                var asked = try http.receiveHead();
+                const target = asked.head.target;
+                var body_buffer: [2048]u8 = undefined;
+                const of_run = "/actions/runs/";
+                const body = if (std.mem.find(u8, target, of_run)) |at|
+                    try std.fmt.bufPrint(&body_buffer, "{{\"id\":{0s},\"head_sha\":\"{1s}\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"run {0s}\"}}", .{ target[at + of_run.len ..], s.sha })
+                else if (std.mem.find(u8, target, "preflight-ci-") != null)
+                    try std.fmt.bufPrint(&body_buffer, "{{\"artifacts\":[{{\"name\":\"preflight-ci-{0s}\",\"workflow_run\":{{\"id\":1,\"repository_id\":7,\"head_repository_id\":8,\"head_sha\":\"{0s}\"}}}},{{\"name\":\"preflight-ci-{0s}\",\"workflow_run\":{{\"id\":2,\"repository_id\":7,\"head_repository_id\":7,\"head_sha\":\"{0s}\"}}}}]}}", .{s.sha})
+                else
+                    try std.fmt.bufPrint(&body_buffer, "{{\"artifacts\":[{{\"name\":\"preflight-release-{0s}\",\"workflow_run\":{{\"id\":1,\"repository_id\":7,\"head_repository_id\":8,\"head_sha\":\"{0s}\"}}}}]}}", .{s.sha});
+                try asked.respond(body, .{ .keep_alive = false });
+            }
+        }
+    };
+    const io = std.testing.io;
+    const sha = "1111111111111111111111111111111111111111";
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    var client: download.Client = try .init(a, io, &environ);
+    defer client.deinit();
+    const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+    var fake: Fake = .{ .server = try loopback.listen(io, .{}), .sha = sha };
+    defer fake.server.deinit(io);
+    const api: github.Api = .{ .client = &client, .a = a, .base = try a.print("http://127.0.0.1:{d}", .{fake.server.socket.address.getPort()}), .token = "t" };
+    const thread = try std.Thread.spawn(.{}, Fake.serve, .{&fake});
+    var problem: github.Problem = .{};
+    const beside = seen(api, "o/r", sha, "ci", &problem);
+    const alone = seen(api, "o/r", sha, "release", &problem);
+    // The connection that ends `serve`, where it waits for a request bay does not make.
+    fake.stopping.store(true, .release);
+    const wake = try fake.server.socket.address.connect(io, .{ .mode = .stream });
+    wake.close(io);
+    thread.join();
+    try std.testing.expectEqual(null, fake.failed);
+    try std.testing.expectEqualStrings("run 2", (try beside).green);
+    try std.testing.expect(try alone == .none);
 }
 
 /// A tier as a release's proof reads it at a commit: its jobs, and what its runs there show.

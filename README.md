@@ -362,9 +362,9 @@ the remote: every job of its release tier must have run green there, in any run,
 its ci and nightly runs where the nightly runs every release-only job, else its release run.
 bay reads them with your own login (`GITHUB_TOKEN`, else `gh auth token`; bay keeps no token)
 before it makes anything, finding each tier's by the artifact preflight's `proof` job uploads
-once that tier's gate is green (`preflight-<tier>-<commit>`); a job no green run holds is
-named, with the tiers that run it and the `gh workflow run` that dispatches them, and nothing
-is made. The
+once that tier's gate is green (`preflight-<tier>-<commit>`), which counts only where the run
+that made it is of the repository's own code; a job no green run holds is named, with the
+tiers that run it and the `gh workflow run` that dispatches them, and nothing is made. The
 version commit must be that head cut: every file the same but the manifest's `.version`, the
 CHANGELOG's `[Unreleased]` section become the version's and, in a train, a pin moved from a
 commit onto that commit cut, read in that member's own clone. A change not landed is refused
@@ -380,8 +380,8 @@ package with no such tiers on GitHub is gated here instead, by its own `gate` st
 commit lands and is tagged; a red gate leaves the branch where it was.
 
 The GitHub Release follows the tag, its notes the section and the runs. `bay audit releases`
-checks each release tag of the repository so: annotated, its runs green on one commit, the
-tagged one or in its history, each holding its tier's proof and every job of the release tier
+checks each release tag of the repository so: annotated, its runs of the repository's own
+code and green on one commit, the tagged one or in its history, each holding its tier's proof and every job of the release tier
 among them, its GitHub Release naming them; the tags from before the first such release are named once,
 as history. `bay release --dry-run` prints the version, the section and the plan, and makes
 the version commit in a copy of the package (the section cut, the manifest at the new

@@ -481,14 +481,50 @@ pub fn newestRun(api: Api, repository: []const u8, branch: []const u8, head_sha:
 }
 
 /// An artifact a run uploaded, as bay reads it: its name, whether GitHub has let it expire, and
-/// the run that made it, with the commit that run ran on.
+/// the run that made it, with the commit that run ran on, the repository it ran in and the one
+/// its code is of.
 pub const Artifact = struct {
     /// GitHub's id of it, which its download is asked by; 0 where an answer leaves it out.
     id: u64 = 0,
     name: []const u8,
     expired: bool = false,
-    workflow_run: ?struct { id: u64, head_sha: []const u8 = "" } = null,
+    workflow_run: ?struct { id: u64, head_sha: []const u8 = "", repository_id: ?u64 = null, head_repository_id: ?u64 = null } = null,
+
+    /// Whether a run of the repository's own code made it, at `commit` where one is given. A
+    /// repository keeps the artifacts of the runs another one's pull request starts too, under
+    /// whatever name that code gives them, so an artifact proves a release, or is a file of one,
+    /// only where this holds. A run that does not name both repositories is refused.
+    pub fn ownRun(artifact: Artifact, commit: ?[]const u8) bool {
+        const made = artifact.workflow_run orelse return false;
+        const repository = made.repository_id orelse return false;
+        const head = made.head_repository_id orelse return false;
+        if (repository != head) return false;
+        return if (commit) |sha| std.mem.eql(u8, made.head_sha, sha) else true;
+    }
 };
+
+test "an artifact is the repository's own only where its run says its code is, at the commit asked" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { made: []const u8, own: bool, at_commit: bool }{
+        .{ .made = ",\"workflow_run\":{\"id\":5,\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"0f1e\"}", .own = true, .at_commit = true },
+        .{ .made = ",\"workflow_run\":{\"id\":5,\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"beef\"}", .own = true, .at_commit = false },
+        .{ .made = ",\"workflow_run\":{\"id\":5,\"repository_id\":1,\"head_repository_id\":1}", .own = true, .at_commit = false },
+        .{ .made = ",\"workflow_run\":{\"id\":5,\"repository_id\":1,\"head_repository_id\":2,\"head_sha\":\"0f1e\"}", .own = false, .at_commit = false },
+        // A run that names one repository of the two, or neither, and no run at all.
+        .{ .made = ",\"workflow_run\":{\"id\":5,\"repository_id\":1,\"head_repository_id\":null,\"head_sha\":\"0f1e\"}", .own = false, .at_commit = false },
+        .{ .made = ",\"workflow_run\":{\"id\":5,\"head_repository_id\":1,\"head_sha\":\"0f1e\"}", .own = false, .at_commit = false },
+        .{ .made = ",\"workflow_run\":{\"id\":5,\"head_sha\":\"0f1e\"}", .own = false, .at_commit = false },
+        .{ .made = ",\"workflow_run\":null", .own = false, .at_commit = false },
+        .{ .made = "", .own = false, .at_commit = false },
+    }) |case| {
+        const listed = try readArtifacts(a, try a.print("{{\"artifacts\":[{{\"name\":\"n\"{s}}}]}}", .{case.made}));
+        try std.testing.expectEqual(1, listed.len);
+        try std.testing.expectEqual(case.own, listed[0].ownRun(null));
+        try std.testing.expectEqual(case.at_commit, listed[0].ownRun("0f1e"));
+    }
+}
 
 /// The zip GitHub serves artifact `id` of `repository` as, up to `limit` bytes. GitHub answers
 /// `GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip` with a redirect to storage whose

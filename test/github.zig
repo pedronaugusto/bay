@@ -93,6 +93,7 @@ test "the artifacts of preflight's proof job are read with the run that made eac
         try std.testing.expectEqualStrings("preflight-ci-3728a81b489d204c2990e1b759304d2d1c8363fa", artifact.name);
         try std.testing.expect(!artifact.expired);
         try std.testing.expectEqualStrings("3728a81b489d204c2990e1b759304d2d1c8363fa", artifact.workflow_run.?.head_sha);
+        try std.testing.expect(artifact.ownRun("3728a81b489d204c2990e1b759304d2d1c8363fa"));
     }
     try std.testing.expectEqual(47023583983, artifacts[0].workflow_run.?.id);
     try std.testing.expectEqual(47003602279, artifacts[1].workflow_run.?.id);

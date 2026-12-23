@@ -436,7 +436,8 @@ pub const FakeGitHub = struct {
 pub const Ran = union(enum) { ended: []const u8, going, none };
 
 /// An artifact a run keeps, as its listing names it: `release-<file>` is one it offers its release.
-pub const Kept = struct { id: u64, name: []const u8, expired: bool = false };
+/// One made `elsewhere` is of a run of another repository's code.
+pub const Kept = struct { id: u64, name: []const u8, expired: bool = false, elsewhere: bool = false };
 
 /// The most a page of a listing holds, as bay asks GitHub for its listings.
 pub const page_size = 100;
@@ -454,7 +455,7 @@ pub fn runArtifacts(a: std.mem.Allocator, repository: []const u8, id: u64, kept:
         const on = kept[from..@min(from + page_size, kept.len)];
         var body: std.ArrayList(u8) = .empty;
         try body.print(a, "{{\"total_count\":{d},\"artifacts\":[", .{kept.len});
-        for (on, 0..) |one, n| try body.print(a, "{s}{{\"id\":{d},\"name\":\"{s}\",\"expired\":{s}}}", .{ if (n == 0) "" else ",", one.id, one.name, if (one.expired) "true" else "false" });
+        for (on, 0..) |one, n| try body.print(a, "{s}{{\"id\":{d},\"name\":\"{s}\",\"expired\":{s},\"workflow_run\":{{\"id\":{d},\"repository_id\":1,\"head_repository_id\":{s}}}}}", .{ if (n == 0) "" else ",", one.id, one.name, if (one.expired) "true" else "false", id, if (one.elsewhere) "2" else "1" });
         try body.appendSlice(a, "]}");
         const last = from + on.len == kept.len;
         const link = if (last) "" else try a.print("<{{api}}{s}?per_page={d}&page={d}>; rel=\"next\"", .{ path, page_size, page + 1 });
@@ -484,7 +485,7 @@ pub fn baseRunsKeeping(a: std.mem.Allocator, repository: []const u8, first: u64,
         try routes.appendSlice(a, try runArtifacts(a, repository, id, keeps));
         const artifact: FakeGitHub.Reply = switch (how) {
             .none => .{ .status = .ok, .body = "{\"total_count\":0,\"artifacts\":[]}" },
-            else => .{ .status = .ok, .head = head, .body = try a.print("{{\"total_count\":1,\"artifacts\":[{{\"name\":\"preflight-{s}-{{head}}\",\"expired\":false,\"workflow_run\":{{\"id\":{d},\"head_sha\":\"{{head}}\"}}}}]}}", .{ tier, id }) },
+            else => .{ .status = .ok, .head = head, .body = try a.print("{{\"total_count\":1,\"artifacts\":[{{\"name\":\"preflight-{s}-{{head}}\",\"expired\":false,\"workflow_run\":{{\"id\":{d},\"repository_id\":1,\"head_repository_id\":1,\"head_sha\":\"{{head}}\"}}}}]}}", .{ tier, id }) },
         };
         try routes.append(a, .{ .target = try a.print("/repos/{s}/actions/artifacts?name=preflight-{s}-", .{ repository, tier }), .replies = try a.dupe(FakeGitHub.Reply, &.{artifact}) });
         const status, const conclusion = switch (how) {

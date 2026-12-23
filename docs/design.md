@@ -130,9 +130,12 @@ else reads them, and `bay audit releases` checks that it was so.
   shard that runs them, are jobs of the tier as any other; a matrix of a kind bay does not know, or a release tier
   that names no job, makes the `ci.yml` unreadable and the release refused, naming it. A tier's runs at that commit
   are found by the artifact preflight's `proof` job uploads once the tier's gate is green
-  (`preflight-<tier>-<commit>`, kept 90 days), then read for how they ended, through GitHub's API with the person's own login (`GITHUB_TOKEN`, else `gh auth token`;
-  bay stores none), before anything is made; the green runs that hold the release jobs between them prove it (the ci
-  run and the nightly run, where the nightly runs every release-only job, else the release run). A job no green run
+  (`preflight-<tier>-<commit>`, kept 90 days), counted only where the run that made it is of the repository's own code
+  (its `head_repository_id` is its `repository_id`, both given): GitHub lists beside them the artifacts of runs that
+  another repository's pull request started, named as that code likes. They are then read for how they ended, through
+  GitHub's API with the person's own login (`GITHUB_TOKEN`, else `gh auth token`; bay stores none), before anything is
+  made; the green runs that hold the release jobs between them prove it (the ci run and the nightly run, where the
+  nightly runs every release-only job, else the release run). A job no green run
   holds is named, with the tiers that would run it, what their runs show and the `gh workflow run` that dispatches
   them, and the release refused. No run is made for a release, as Go's and Rust's releases tag a commit their CI ran green; nothing
   on the Mac runs a full suite.
@@ -180,7 +183,7 @@ else reads them, and `bay audit releases` checks that it was so.
   and pushed untagged, its entry waiting for the next release. The refusals of a release come first.
 - **The audit**, `bay audit releases`: every `v*` tag of the package's repository on GitHub, from the first release
   proved there on, must be an annotated tag whose `Proved-by` lines name runs of one commit, the tagged one or in
-  its history, each green and holding its tier's proof, that between them ran every job of the release tier as
+  its history, each of the repository's own code, green and holding its tier's proof, that between them ran every job of the release tier as
   `ci.yml` is at that commit, with a GitHub Release whose
   notes name the runs. Each tag that falls short is named with what it lacks, and the run fails; the tags before that first
   release are named once, as history.

@@ -14,6 +14,8 @@
   dispatch.
 - A `ci.yml` that offers a `release` of its own and holds none of preflight's matrices is no longer taken for preflight's:
   the package is gated here, as one with no `ci.yml` is.
+- An artifact proves a release only where the run that made it is of the repository's own code: `bay release` counts no
+  other for a tier and refuses a `release-<file>` of another, and `bay audit releases` names a tag whose run is not.
 - A download, and an answer of GitHub's API, whose connection ends before the bytes its `Content-Length` declares is
   refused, with its URL, the bytes received and the bytes declared. An answer of GitHub's API past the most bay keeps
   (1 MiB, a listing's page 8 MiB) is refused by its length, never read as its first part.

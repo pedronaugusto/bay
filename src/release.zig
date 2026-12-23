@@ -1163,13 +1163,20 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
                 continue;
             },
         };
-        // The tier whose gate the run passed: the one preflight's proof job named its artifact for.
+        // The tier whose gate the run passed: the one preflight's proof job named its artifact for,
+        // where the run is of the repository's own code.
         const suffix = try c.a.print("-{s}", .{ran.head_sha});
+        var foreign = false;
         const tier = for (uploaded) |artifact| {
             const rest = std.mem.cutPrefix(u8, artifact.name, "preflight-") orelse continue;
-            if (std.mem.endsWith(u8, rest, suffix) and rest.len > suffix.len) break rest[0 .. rest.len - suffix.len];
+            if (!std.mem.endsWith(u8, rest, suffix) or rest.len == suffix.len) continue;
+            if (artifact.ownRun(null)) break rest[0 .. rest.len - suffix.len];
+            foreign = true;
         } else {
-            try lacks.append(c.a, try c.a.print("its run {s} holds no preflight-<tier>-{s}: no tier's gate passed in it", .{ page, abbreviated(ran.head_sha) }));
+            try lacks.append(c.a, if (foreign)
+                try c.a.print("its run {s} is not of {s}'s own code, so its preflight-<tier>-{s} proves nothing", .{ page, repository, abbreviated(ran.head_sha) })
+            else
+                try c.a.print("its run {s} holds no preflight-<tier>-{s}: no tier's gate passed in it", .{ page, abbreviated(ran.head_sha) }));
             continue;
         };
         if (counts) try tiers.append(c.a, tier);
@@ -1303,7 +1310,8 @@ const offered = "release-";
 
 /// The files the runs that prove a release (`runs`, its tag's `Proved-by:` pages) offer it,
 /// each `release-<file>` artifact one of them keeps, as `<file>`: the one GitHub serves as a
-/// zip of that file alone. A name two runs offer is taken from the first.
+/// zip of that file alone. A name two runs offer is taken from the first; one a run not of the
+/// repository's own code offers is refused.
 fn provedFiles(c: Context, api: github.Api, repository: []const u8, runs: []const []const u8, problem: *github.Problem) ![]const github.Asset {
     const runs_at = try c.a.print("https://github.com/{s}/actions/runs/", .{repository});
     var files: std.ArrayList(github.Asset) = .empty;
@@ -1322,6 +1330,7 @@ fn provedFiles(c: Context, api: github.Api, repository: []const u8, runs: []cons
                 if (std.mem.eql(u8, file.name, name)) break true;
             } else false;
             if (taken) continue;
+            if (!artifact.ownRun(null)) try say.fail(c.io, "{s} of run {s} was not made by {s}'s own code, so it is no file of its release", .{ artifact.name, page, repository });
             const zip = github.artifactZip(api, repository, artifact.id, 1 << 30, problem) catch |err| switch (err) {
                 error.GitHub => try say.fail(c.io, "{s} of run {s} could not be downloaded: {s}", .{ artifact.name, page, problem.what }),
                 else => |e| return e,
