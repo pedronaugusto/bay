@@ -178,6 +178,24 @@ test "a re-pin makes again what the development build makes from the pins, a tid
     try std.testing.expect(!try generated.current(&f));
 }
 
+test "a repository whose newest release cannot be fetched is not added at its default branch" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    try releaseLib(&f, &.{"0.1.1"}, null);
+    // The tag v0.1.1 is listed and its files are gone; the default branch, at 0.1.0, is whole.
+    const tree = std.mem.trim(u8, (try f.run("lib", &.{ "git", "rev-parse", "v0.1.1^{tree}" })).stdout, "\r\n");
+    try std.testing.expect(succeeded(try f.run("lib", &.{ "git", "reset", "--quiet", "--hard", "v0.1.0" })));
+    try f.tmp.dir.deleteFile(f.io, try std.fs.path.join(f.a, &.{ "lib", ".git", "objects", tree[0..2], tree[2..] }));
+    const before = try manifestOf(&f, "app");
+    const unread = try f.bay("app", &.{ "add", "--name", "again", repository.url });
+    try std.testing.expect(refused(unread));
+    try std.testing.expect(std.mem.find(u8, unread.stderr, "newest release could not be read") != null);
+    try std.testing.expectEqualStrings(before, try manifestOf(&f, "app"));
+}
+
 test "--locked refuses each command that is there to write a manifest, before it writes or commits anything" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

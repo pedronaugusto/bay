@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `bay add` and `bay install` of a repository's URL are refused where its newest release is listed and cannot be
+  fetched: one failed fetch pinned or built the unreleased head of its default branch.
 - A train that warms its members' caches ends where GitHub stops answering it (a token revoked, an outage): a run it
   can read nothing of in forty looks is left to end by itself, where the train looked again for good, and every other
   train on the machine waited behind it.

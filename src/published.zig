@@ -231,9 +231,10 @@ test "a member pinned below its release moves up to it, in either list, never do
 /// (`https://host/owner/repo`, as a browser shows it) is the git repository there,
 /// and a git URL that names no ref is taken at its newest release, as `go get`
 /// takes `@latest`, whether Zig or git fetches it; with no release it is the
-/// default branch, as Zig fetches it; a repository whose tags could not be listed
-/// is refused, as it may have one. An archive URL and a URL with a ref or commit
-/// stay as given.
+/// default branch, as Zig fetches it. A repository whose tags could not be listed
+/// is refused, as it may have one, and so is one whose newest release could not be
+/// fetched: its default branch is no release of it. An archive URL and a URL with a
+/// ref or commit stay as given.
 pub fn fetchable(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, where: []const u8) ![]const u8 {
     const url = try repositoryUrl(a, where);
     if (!std.mem.startsWith(u8, url, "git+")) return url;
@@ -244,7 +245,7 @@ pub fn fetchable(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store
         .none => return url,
         .unread => |what| return switch (what) {
             .remote => error.Reported,
-            .release => url,
+            .release => try say.fail(io, "{s}'s newest release could not be read, as said above: try again, or name what to take ({s}#<tag, branch or commit>)", .{ url, url }),
         },
     }
 }
