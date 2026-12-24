@@ -36,6 +36,7 @@
   bay had left there, or built with the pin in place of the override. The copy goes once the install is done.
 - `bay install --update` moves an install made at a release to the newest one on its line, as `bay update` moves a pin: it
   built the same tag again and said it was installed.
+- `bay install --update <name>` refuses a name that is not installed, before it builds any: it did nothing and exited 0.
 - `bay install --update` replaces no file bay did not install, as an install without `--force` does not: a program the
   package's build came to install overwrote a file of the person's by that name, which `bay uninstall` then deleted.
 - `bay audit` reads the advisories of a package whose repository was renamed or moved to another owner since it was

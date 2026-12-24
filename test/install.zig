@@ -83,6 +83,10 @@ test "an update of an install replaces no file bay did not install" {
     try std.testing.expect(refused(updated));
     try std.testing.expect(std.mem.find(u8, updated.stderr, "exists and bay did not install it; --force replaces it") != null);
     try std.testing.expectEqualStrings("the person's own", try f.tmp.dir.readFileAlloc(f.io, "prefix/bin/second", f.a, .limited(1 << 10)));
+    // An update names what is installed, each name read before any is built.
+    const unknown = try f.bay(".", &.{ "install", "--update", "app", "nothing" });
+    try std.testing.expect(refused(unknown));
+    try std.testing.expect(std.mem.find(u8, unknown.stderr, "nothing is not installed; bay install --list names what is") != null);
     // Asked for, it is replaced, and then the install's own to update.
     try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix, "--force" })));
     try std.testing.expect(succeeded(try f.bay(".", &.{ "install", "--update", "app" })));

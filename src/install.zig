@@ -96,6 +96,8 @@ pub fn command(c: Context, args: Args) !u8 {
         },
         .update => {
             const records = try load(c);
+            // Each name refused before any is built.
+            for (rest) |wanted| if (find(records.items, wanted) == null) try notInstalled(c, wanted);
             for (records.items) |record| {
                 if (rest.len != 0 and !contains(rest, record.name)) continue;
                 if (std.mem.find(u8, record.source, "://") == null) {
@@ -134,6 +136,10 @@ pub fn uninstall(c: Context, name: []const u8) !u8 {
         try say.note(c.io, "{s} uninstalled", .{record.name});
         return 0;
     }
+    try notInstalled(c, name);
+}
+
+fn notInstalled(c: Context, name: []const u8) say.Failure!noreturn {
     try say.fail(c.io, "{s} is not installed; bay install --list names what is", .{name});
 }
 
