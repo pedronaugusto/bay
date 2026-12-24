@@ -633,7 +633,7 @@ pub fn artifactZip(api: Api, repository: []const u8, id: u64, limit: u64, proble
 
 fn artifactLocation(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const u8 {
     const url = try api.a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api.base, repository, id });
-    var at = url;
+    var at: []const u8 = url;
     // A place still on the API is a renamed repository's, asked in turn; one off it is the storage.
     for (0..most_redirects + 1) |_| {
         at = try artifactLocationAt(api, at, problem);
@@ -1245,8 +1245,8 @@ test "a GET whose kept-alive connection GitHub closed unanswered is asked once m
     thread.join();
     try std.testing.expectEqual(null, closing.failed);
     if (first) |_| {} else |_| std.debug.print("{s}\n", .{problem.what});
-    try std.testing.expectEqual(7, (try first).id);
-    try std.testing.expectEqual(7, (try again).id);
+    try std.testing.expectEqual(7, (try first).?.id);
+    try std.testing.expectEqual(7, (try again).?.id);
     try std.testing.expectEqual(0, (try listed).len);
     try std.testing.expectEqual(3, closing.accepted);
     try std.testing.expectEqual(5, closing.requests);
