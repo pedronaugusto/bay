@@ -173,14 +173,15 @@ fn install(io: Io, a: std.mem.Allocator, client: *download.Client, version: []co
         error.InvalidBuild => try say.fail(io, "{s} lists Zig {s} for {s} without a tarball, sha256 and size bay can read", .{ index_url, version, host }),
         error.OutOfMemory => |e| return e,
     };
-    const file = std.Io.Dir.path.basenamePosix(build.url);
+    const file = try archiveName(a, version, host);
     const signature_url = try a.print("{s}.minisig", .{build.url});
     const signature_text = try download.getAlloc(client, a, signature_url, .{ .limit = 4096 });
     const signature = minisign.Signature.parse(signature_text) catch |err|
         try say.fail(io, "{s} is not a minisign signature: {t}", .{ signature_url, err });
     var verifier = minisign.Verifier.init(signature, zig_key) catch |err|
         try say.fail(io, "{s} is not Zig's signature: {t}", .{ signature_url, err });
-    // A signature for another of Zig's files is still Zig's: the trusted comment names the file it signs.
+    // A signature for another of Zig's files is still Zig's: the trusted comment names the file it
+    // signs, held to the one asked for, never to the index's URL, which no signature covers.
     if (!minisign.signs(signature.trusted_comment, file)) try say.fail(io, "{s} signs another file than {s}: {s}", .{ signature_url, file, signature.trusted_comment });
 
     // Beside the toolchains, so the last step is a rename within one file system.
@@ -207,6 +208,11 @@ fn install(io: Io, a: std.mem.Allocator, client: *download.Client, version: []co
     };
     try Io.Dir.cwd().deleteTree(io, partial);
     try say.note(io, "Zig {s} installed in {s}", .{ version, home });
+}
+
+/// The file Zig publishes and signs as `version`'s build for `target` (`aarch64-macos`).
+fn archiveName(a: std.mem.Allocator, version: []const u8, target: []const u8) ![]const u8 {
+    return a.print("zig-{s}-{s}{s}", .{ target, version, if (std.mem.endsWith(u8, target, "-windows")) ".zip" else ".tar.xz" });
 }
 
 /// One build in ziglang.org's index.
@@ -390,6 +396,22 @@ test "a release is found by its version, a development version only as master" {
     try testing.expectError(error.InvalidIndex, lookup(a, "[]", "0.17.0", "aarch64-macos"));
     try testing.expectError(error.InvalidBuild, lookup(a, "{\"0.17.0\": {\"aarch64-macos\": {\"tarball\": \"x\", \"shasum\": \"00\", \"size\": \"1\"}}}", "0.17.0", "aarch64-macos"));
     try testing.expectEqualStrings("0.18.0-dev.146+35accc06e, 0.17.0", try known(a, recorded_index));
+}
+
+test "a build is held to the name Zig signs for the version and system asked for, whatever file the index names" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // As the index names each build it lists.
+    for ([_][2][]const u8{ .{ "0.17.0", "aarch64-macos" }, .{ "0.17.0", "x86_64-windows" }, .{ "0.18.0-dev.146+35accc06e", "aarch64-macos" } }) |asked| {
+        const build = try lookup(a, recorded_index, asked[0], asked[1]);
+        try testing.expectEqualStrings(std.Io.Dir.path.basenamePosix(build.url), try archiveName(a, asked[0], asked[1]));
+    }
+    const wanted = try archiveName(a, "0.17.1", "x86_64-linux");
+    try testing.expect(minisign.signs("timestamp:1\tfile:zig-x86_64-linux-0.17.1.tar.xz\thashed", wanted));
+    // An older build, and another system's: Zig's own, and not what was asked for.
+    for ([_][]const u8{ "zig-x86_64-linux-0.13.0.tar.xz", "zig-aarch64-linux-0.17.1.tar.xz" }) |other|
+        try testing.expect(!minisign.signs(try a.print("timestamp:1\tfile:{s}\thashed", .{other}), wanted));
 }
 
 test {

@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- The Zig bay installs is held to the name Zig signs for the version and system asked for: the signature was held to the
+  file the download index named, so an index naming another of Zig's builds had it installed as the one asked for.
 - `ZIG`, and the zig an entry of `PATH` holds, may be a path from here: bay ran it so in other directories, and the first
   package to fetch failed.
 - `bay audit releases` in a shallow clone that lacks the head a release was cut from says that, and how to bring it: it
