@@ -31,6 +31,10 @@
 
 ### Fixed
 
+- A `build.zig.zon` with a float std's reader does not take (`0x.p1`, `0.0_05e94`), or nested deeper than the stack, no
+  longer stops bay, a fetched package's among them. bay reads a manifest as Zig does, from its syntax tree: a field it does
+  not read is parsed and held to nothing more, one it reads is refused where it is given twice, and so is a manifest nested
+  more than 128 deep.
 - A prebuilt's archive and a NuGet root are on the disk before they are kept by their digest: each was renamed unsynced,
   and a machine that lost power could keep an empty file under it. Two bays that fetch one root at once each write a file
   of their own.

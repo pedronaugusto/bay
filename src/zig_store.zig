@@ -15,6 +15,7 @@ const Ast = std.zig.Ast;
 const aegis = @import("aegis");
 const airlock = @import("airlock");
 const intake = @import("intake.zig");
+const Tree = @import("zon.zig").Tree;
 
 /// A package as Zig names it: `name-version-<id, size and digest>`, or `N-V-…` for one
 /// with no manifest, and the bytes of the files it holds.
@@ -168,8 +169,10 @@ fn identityOf(io: Io, a: std.mem.Allocator, dir: Io.Dir) !Identity {
 /// (lib/compiler/Maker/Package/Manifest.zig): the fields that name a package are held to
 /// them, and a field Zig ignores is ignored. `manifest.parse` reads what bay needs of a
 /// manifest and holds it to bay's rules, so it is no judge of what Zig hashes. The
-/// dependencies, which no hash depends on, are left to the build that fetches them.
+/// dependencies, which no hash depends on, are left to the build that fetches them. Text that
+/// nests past what bay reads is refused before the parse, which recurses.
 fn identityIn(a: std.mem.Allocator, source: [:0]const u8) Error!Identity {
+    if (Tree.tooDeep(source) != null) return error.InvalidManifest;
     const ast = try Ast.parse(a, source, .{ .mode = .zon });
     if (ast.errors.len != 0) return error.InvalidManifest;
     var buffer: [2]Ast.Node.Index = undefined;
@@ -444,4 +447,19 @@ test "a manifest names its package and its paths by Zig's rules, and one Zig ref
         ".{ .name = .demo, .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3-a-prerelease-of-thirty-odd-bytes\" }",
         ".{ .name = .a_name_that_runs_past_thirty_two_bytes, .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3\" }",
     }) |refused| try std.testing.expectError(error.InvalidManifest, identityIn(a, refused));
+}
+
+test "a package's manifest is read to 128 braces deep, its own among them, and refused past that" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]usize{ 127, 128 }) |deep| {
+        var text: std.ArrayList(u8) = .empty;
+        try text.appendSlice(a, ".{ .name = .demo, .fingerprint = 0xd642dfa055dcd3e9, .version = \"1.2.3\", .x = ");
+        for (0..deep) |_| try text.appendSlice(a, ".{");
+        for (0..deep) |_| try text.append(a, '}');
+        try text.appendSlice(a, " }");
+        const read = identityIn(a, try a.dupeSentinel(u8, text.items, 0));
+        if (deep == 127) try std.testing.expectEqualStrings("demo", (try read).name) else try std.testing.expectError(error.InvalidManifest, read);
+    }
 }

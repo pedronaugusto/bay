@@ -1,10 +1,10 @@
-//! A package's `build.zig.zon`, read and edited through Zig's own ZON parser.
+//! A package's `build.zig.zon`, read and edited through Zig's own parser.
 //! `.dev_dependencies` and `.tools` sit beside `.dependencies` with the same entries;
 //! Zig ignores both fields, so a package that depends on this one never sees them.
 const std = @import("std");
 const builtin = @import("builtin");
 const Ast = std.zig.Ast;
-const Zoir = std.zig.Zoir;
+const Tree = @import("zon.zig").Tree;
 
 /// Which list a dependency belongs to: what the package ships, what its tests and
 /// benchmarks compile against, or a program or build helper its development build runs.
@@ -150,248 +150,140 @@ pub fn why(refused: Refused) []const u8 {
     };
 }
 
-/// Reads the fields bay needs. Strings are owned by `arena`.
+/// Reads the fields bay needs. Strings are owned by `arena`. The manifest is read from Zig's syntax
+/// tree, as Zig reads it: a field read here is refused where it is given twice, names and strings
+/// are read by `std.zig.string_literal`, text that is not UTF-8 or nests past 128 is refused before
+/// the parse, and a field not read here is parsed and no more. A dependency's fields are all read:
+/// one bay does not know is refused.
 pub fn parse(arena: std.mem.Allocator, source: [:0]const u8) ParseError!Manifest {
-    // Zig source is UTF-8, and std's literal parsing reads past a sequence cut short
-    // (`'\xe2\x82'` panics in `std.zig.parseCharLiteral`, Zig 0.17.0).
-    if (!std.unicode.utf8ValidateSlice(source)) return error.InvalidManifest;
-    const tree = try Ast.parse(arena, source, .{ .mode = .zon });
-    if (tree.errors.len != 0) return error.InvalidManifest;
-    const zoir = try std.zig.ZonGen.generate(arena, tree, .{});
-    if (zoir.hasCompileErrors()) return error.InvalidManifest;
-    const root = Zoir.Node.Index.root.get(&zoir);
-    if (root != .struct_literal) return error.InvalidManifest;
-    var manifest: Manifest = .{ .name = "", .minimum_zig_version = null, .normal = &.{}, .dev = &.{} };
-    var fields: Fields = .of(root.struct_literal);
-    while (fields.next(&zoir)) |entry| {
-        const field = entry.name;
-        const value = entry.value;
-        if (std.mem.eql(u8, field, "name")) {
-            if (value != .enum_literal) return error.InvalidManifest;
-            manifest.name = try arena.dupe(u8, value.enum_literal.get(&zoir));
-        } else if (std.mem.eql(u8, field, "minimum_zig_version")) {
-            manifest.minimum_zig_version = try string(arena, value);
-        } else if (std.mem.eql(u8, field, "version")) {
-            manifest.version = try string(arena, value);
-        } else if (std.mem.eql(u8, field, "zig_version")) {
-            manifest.zig_version = try string(arena, value);
-        } else if (std.mem.eql(u8, field, "fingerprint")) {
-            manifest.fingerprint = try unsigned(value);
-        } else if (std.mem.eql(u8, field, "overrides")) {
-            manifest.overrides = try dependencies(arena, &zoir, value);
-        } else if (std.mem.eql(u8, field, "coexist")) {
-            manifest.coexist = try names(arena, &zoir, value);
-        } else if (std.mem.eql(u8, field, "retracted")) {
-            manifest.retracted = try strings(arena, &zoir, value);
-        } else for (Kind.all) |kind| {
-            if (std.mem.eql(u8, field, kind.field())) manifest.slot(kind).* = try dependencies(arena, &zoir, value);
-        }
+    const tree: Tree = try .init(arena, source);
+    const root = try tree.fields(tree.root()) orelse return error.InvalidManifest;
+    const own = try Tree.field(root, "name") orelse return error.InvalidManifest;
+    var manifest: Manifest = .{ .name = try enumLiteral(&tree, own), .minimum_zig_version = null, .normal = &.{}, .dev = &.{} };
+    if (try Tree.field(root, "minimum_zig_version")) |value| manifest.minimum_zig_version = try string(&tree, value);
+    if (try Tree.field(root, "version")) |value| manifest.version = try string(&tree, value);
+    if (try Tree.field(root, "zig_version")) |value| manifest.zig_version = try string(&tree, value);
+    if (try Tree.field(root, "fingerprint")) |value| manifest.fingerprint = try unsigned(&tree, value);
+    if (try Tree.field(root, "overrides")) |value| manifest.overrides = try dependencies(&tree, value);
+    if (try Tree.field(root, "coexist")) |value| manifest.coexist = try each([]const u8, &tree, value, enumLiteral);
+    if (try Tree.field(root, "retracted")) |value| manifest.retracted = try each([]const u8, &tree, value, string);
+    for (Kind.all) |kind| {
+        if (try Tree.field(root, kind.field())) |value| manifest.slot(kind).* = try dependencies(&tree, value);
     }
-    if (manifest.name.len == 0) return error.InvalidManifest;
     for (manifest.tools) |tool| for (manifest.lists(&Kind.graph)) |others| for (others) |other| {
         if (std.mem.eql(u8, tool.name, other.name)) return error.NamedTwice;
     };
     return manifest;
 }
 
-/// A ZON list's items in order, by the `u32` index Zoir gives them.
-const Items = struct {
-    range: Zoir.Node.Index.Range,
-    index: u32 = 0,
+fn string(tree: *const Tree, node: Tree.Node) ParseError![]const u8 {
+    return try tree.string(node) orelse error.InvalidManifest;
+}
 
-    fn next(items: *Items, zoir: *const Zoir) ?Zoir.Node {
-        if (items.index == items.range.len) return null;
-        defer items.index += 1;
-        return items.range.at(items.index).get(zoir);
-    }
-};
+/// A package's name: `.aegis`.
+fn enumLiteral(tree: *const Tree, node: Tree.Node) ParseError![]const u8 {
+    return try tree.enumLiteral(node) orelse error.InvalidManifest;
+}
 
-/// A ZON struct's fields in order: each name with its value, by the `u32` index Zoir gives them.
-const Fields = struct {
-    names: []const Zoir.NullTerminatedString,
-    values: Zoir.Node.Index.Range,
-    index: u32 = 0,
-
-    const Field = struct { name: []const u8, value: Zoir.Node };
-
-    fn of(literal: @FieldType(Zoir.Node, "struct_literal")) Fields {
-        return .{ .names = literal.names, .values = literal.vals };
-    }
-
-    fn next(fields: *Fields, zoir: *const Zoir) ?Field {
-        if (fields.index == fields.values.len) return null;
-        defer fields.index += 1;
-        return .{ .name = fields.names[fields.index].get(zoir), .value = fields.values.at(fields.index).get(zoir) };
-    }
-};
-
-fn string(arena: std.mem.Allocator, node: Zoir.Node) ParseError![]const u8 {
-    if (node != .string_literal) return error.InvalidManifest;
-    return arena.dupe(u8, node.string_literal);
+/// A whole number that fits a u64.
+fn unsigned(tree: *const Tree, node: Tree.Node) ParseError!u64 {
+    return tree.unsigned(node) orelse error.InvalidManifest;
 }
 
 /// A path in a prebuilt's tree or its package, as a pin names it: one that stays inside
 /// (`tree.Inside`), as a dependency's manifest is another's word.
-fn inside(arena: std.mem.Allocator, node: Zoir.Node) ParseError![]const u8 {
-    const kept = @import("aegis").input.Untrusted([]const u8).init(try string(arena, node)).parse({}, @import("tree.zig").Inside.parse) catch return error.InvalidManifest;
+fn inside(tree: *const Tree, node: Tree.Node) ParseError![]const u8 {
+    const kept = @import("aegis").input.Untrusted([]const u8).init(try string(tree, node)).parse({}, @import("tree.zig").Inside.parse) catch return error.InvalidManifest;
     return kept.path;
 }
 
-/// A list of strings: `.{ "0.2.1", "0.3.0" }`.
-fn strings(arena: std.mem.Allocator, zoir: *const Zoir, node: Zoir.Node) ParseError![]const []const u8 {
-    const range = switch (node) {
-        .empty_literal => return &.{},
-        .array_literal => |range| range,
-        else => return error.InvalidManifest,
-    };
-    var list: std.ArrayList([]const u8) = .empty;
-    var items: Items = .{ .range = range };
-    while (items.next(zoir)) |item| try list.append(arena, try string(arena, item));
-    return list.items;
+/// A list, each item as `one` reads it: `.{ "0.2.1", "0.3.0" }`, `.{ .aegis, .glint }`.
+fn each(comptime T: type, tree: *const Tree, node: Tree.Node, comptime one: fn (*const Tree, Tree.Node) ParseError!T) ParseError![]const T {
+    const items = try tree.items(node) orelse return error.InvalidManifest;
+    const list = try tree.a.alloc(T, items.len);
+    for (items, list) |item, *slot| slot.* = try one(tree, item);
+    return list;
 }
 
-/// A list of package names: `.{ .aegis, .glint }`.
-fn names(arena: std.mem.Allocator, zoir: *const Zoir, node: Zoir.Node) ParseError![]const []const u8 {
-    const range = switch (node) {
-        .empty_literal => return &.{},
-        .array_literal => |range| range,
-        else => return error.InvalidManifest,
-    };
-    var list: std.ArrayList([]const u8) = .empty;
-    var items: Items = .{ .range = range };
-    while (items.next(zoir)) |item| {
-        if (item != .enum_literal) return error.InvalidManifest;
-        try list.append(arena, try arena.dupe(u8, item.enum_literal.get(zoir)));
-    }
-    return list.items;
+fn dependencies(tree: *const Tree, node: Tree.Node) ParseError![]const Dependency {
+    const all = try tree.entries(node) orelse return error.InvalidManifest;
+    const list = try tree.a.alloc(Dependency, all.len);
+    for (all, list) |entry, *dependency| dependency.* = try dependencyOf(tree, entry);
+    return list;
 }
 
-fn dependencies(arena: std.mem.Allocator, zoir: *const Zoir, node: Zoir.Node) ParseError![]const Dependency {
-    const entries = switch (node) {
-        .empty_literal => return &.{},
-        .struct_literal => |entries| entries,
-        else => return error.InvalidManifest,
-    };
-    var list: std.ArrayList(Dependency) = .empty;
-    var each: Fields = .of(entries);
-    while (each.next(zoir)) |entry| {
-        const value = entry.value;
-        if (value != .struct_literal) return error.InvalidManifest;
-        var url: ?[]const u8 = null;
-        var hash: ?[]const u8 = null;
-        var path: ?[]const u8 = null;
-        var lazy = false;
-        // A prebuilt's fields, each at most once.
-        var sha256: ?[32]u8 = null;
-        var size: ?u64 = null;
-        var publisher: ?Publisher = null;
-        var license: ?[]const u8 = null;
-        var fields: Fields = .of(value.struct_literal);
-        while (fields.next(zoir)) |pair| {
-            const field = pair.name;
-            if (std.mem.eql(u8, field, "sha256")) {
-                sha256 = try digest(pair.value);
-            } else if (std.mem.eql(u8, field, "size")) {
-                size = try unsigned(pair.value);
-            } else if (std.mem.eql(u8, field, "publisher")) {
-                publisher = try publisherOf(arena, zoir, pair.value);
-            } else if (std.mem.eql(u8, field, "license")) {
-                license = try inside(arena, pair.value);
-            } else switch (pair.value) {
-                .string_literal => |text| {
-                    const copy = try arena.dupe(u8, text);
-                    if (std.mem.eql(u8, field, "url")) url = copy else if (std.mem.eql(u8, field, "hash")) hash = copy else if (std.mem.eql(u8, field, "path")) path = copy else return error.InvalidManifest;
-                },
-                .true => if (std.mem.eql(u8, field, "lazy")) {
-                    lazy = true;
-                } else return error.InvalidManifest,
-                .false => if (!std.mem.eql(u8, field, "lazy")) return error.InvalidManifest,
-                else => return error.InvalidManifest,
-            }
+fn dependencyOf(tree: *const Tree, entry: Tree.Field) ParseError!Dependency {
+    var url: ?[]const u8 = null;
+    var hash: ?[]const u8 = null;
+    var path: ?[]const u8 = null;
+    var lazy = false;
+    // A prebuilt's fields.
+    var sha256: ?[32]u8 = null;
+    var size: ?u64 = null;
+    var publisher: ?Publisher = null;
+    var license: ?[]const u8 = null;
+    for (try tree.entries(entry.value) orelse return error.InvalidManifest) |pair| {
+        const field = std.meta.stringToEnum(enum { url, hash, path, lazy, sha256, size, publisher, license }, pair.name) orelse return error.InvalidManifest;
+        switch (field) {
+            .url => url = try string(tree, pair.value),
+            .hash => hash = try string(tree, pair.value),
+            .path => path = try string(tree, pair.value),
+            .lazy => lazy = tree.boolean(pair.value) orelse return error.InvalidManifest,
+            .sha256 => sha256 = try digest(tree, pair.value),
+            .size => size = try unsigned(tree, pair.value),
+            .publisher => publisher = try publisherOf(tree, pair.value),
+            .license => license = try inside(tree, pair.value),
         }
-        // Zig refuses an absolute path ("expected path relative to build root"), and bay
-        // writes each path again below the root it builds, so it refuses one here, where read.
-        if (path) |p| if (std.Io.Dir.path.isAbsolute(p)) return error.AbsolutePath;
-        const source: Source = if (path) |p| .{ .path = p } else .{ .remote = .{ .url = url orelse return error.InvalidManifest, .hash = hash orelse return error.InvalidManifest } };
-        // A `bay+` URL is a prebuilt and has every one of its fields; no other pin has any.
-        const prebuilt: ?Prebuilt = if (source == .remote and std.mem.startsWith(u8, source.remote.url, prebuilt_prefix)) .{
-            .sha256 = sha256 orelse return error.InvalidManifest,
-            .size = size orelse return error.InvalidManifest,
-            .publisher = publisher orelse return error.InvalidManifest,
-            .license = license orelse return error.InvalidManifest,
-        } else if (sha256 != null or size != null or publisher != null or license != null) return error.InvalidManifest else null;
-        try list.append(arena, .{ .name = try arena.dupe(u8, entry.name), .source = source, .lazy = lazy, .prebuilt = prebuilt });
     }
-    return list.items;
+    // Zig refuses an absolute path ("expected path relative to build root"), and bay
+    // writes each path again below the root it builds, so it refuses one here, where read.
+    if (path) |p| if (std.Io.Dir.path.isAbsolute(p)) return error.AbsolutePath;
+    const source: Source = if (path) |p| .{ .path = p } else .{ .remote = .{ .url = url orelse return error.InvalidManifest, .hash = hash orelse return error.InvalidManifest } };
+    // A `bay+` URL is a prebuilt and has every one of its fields; no other pin has any.
+    const prebuilt: ?Prebuilt = if (source == .remote and std.mem.startsWith(u8, source.remote.url, prebuilt_prefix)) .{
+        .sha256 = sha256 orelse return error.InvalidManifest,
+        .size = size orelse return error.InvalidManifest,
+        .publisher = publisher orelse return error.InvalidManifest,
+        .license = license orelse return error.InvalidManifest,
+    } else if (sha256 != null or size != null or publisher != null or license != null) return error.InvalidManifest else null;
+    return .{ .name = entry.name, .source = source, .lazy = lazy, .prebuilt = prebuilt };
 }
 
 /// What a prebuilt's URL starts with: the publisher's URL behind bay's prefix.
 pub const prebuilt_prefix = "bay+";
 
 /// A SHA-256 written as 64 hexadecimal digits.
-fn digest(node: Zoir.Node) ParseError![32]u8 {
-    if (node != .string_literal or node.string_literal.len != 64) return error.InvalidManifest;
+fn digest(tree: *const Tree, node: Tree.Node) ParseError![32]u8 {
+    const hex = try string(tree, node);
+    if (hex.len != 64) return error.InvalidManifest;
     var bytes: [32]u8 = undefined;
-    _ = std.fmt.hexToBytes(&bytes, node.string_literal) catch return error.InvalidManifest;
+    _ = std.fmt.hexToBytes(&bytes, hex) catch return error.InvalidManifest;
     return bytes;
 }
 
-/// A whole number that fits a u64.
-fn unsigned(node: Zoir.Node) ParseError!u64 {
-    return switch (node) {
-        .int_literal => |literal| switch (literal) {
-            .small => |small| std.math.cast(u64, small) orelse error.InvalidManifest,
-            .big => |big| big.toInt(u64) catch error.InvalidManifest,
-        },
-        else => error.InvalidManifest,
-    };
-}
-
 /// `.nuget`, `.none`, or `.{ .minisign = "<key>" }`, `.{ .openpgp = "<key file>" }`.
-fn publisherOf(arena: std.mem.Allocator, zoir: *const Zoir, node: Zoir.Node) ParseError!Publisher {
-    switch (node) {
-        .enum_literal => |name| {
-            const text = name.get(zoir);
-            if (std.mem.eql(u8, text, "nuget")) return .{ .nuget = null };
-            if (std.mem.eql(u8, text, "none")) return .none;
-            return error.InvalidManifest;
-        },
-        .struct_literal => |literal| {
-            var fields: Fields = .of(literal);
-            const only = fields.next(zoir) orelse return error.InvalidManifest;
-            if (fields.next(zoir) != null) return error.InvalidManifest;
-            if (std.mem.eql(u8, only.name, "nuget")) return .{ .nuget = try nugetRootOf(arena, zoir, only.value) };
-            const text = try string(arena, only.value);
-            if (std.mem.eql(u8, only.name, "minisign")) return .{ .minisign = text };
-            if (std.mem.eql(u8, only.name, "openpgp")) return .{ .openpgp = try inside(arena, only.value) };
-            return error.InvalidManifest;
-        },
-        else => return error.InvalidManifest,
+fn publisherOf(tree: *const Tree, node: Tree.Node) ParseError!Publisher {
+    if (try tree.enumLiteral(node)) |text| {
+        if (std.mem.eql(u8, text, "nuget")) return .{ .nuget = null };
+        if (std.mem.eql(u8, text, "none")) return .none;
+        return error.InvalidManifest;
     }
+    const all = try tree.entries(node) orelse return error.InvalidManifest;
+    if (all.len != 1) return error.InvalidManifest;
+    const only = all[0]; // safe: there is one
+    if (std.mem.eql(u8, only.name, "nuget")) return .{ .nuget = try nugetRootOf(tree, only.value) };
+    if (std.mem.eql(u8, only.name, "minisign")) return .{ .minisign = try string(tree, only.value) };
+    if (std.mem.eql(u8, only.name, "openpgp")) return .{ .openpgp = try inside(tree, only.value) };
+    return error.InvalidManifest;
 }
 
 /// `.{ .root = "<https url>", .root_sha256 = "<64 hex digits>" }`.
-fn nugetRootOf(arena: std.mem.Allocator, zoir: *const Zoir, node: Zoir.Node) ParseError!NugetRoot {
-    const literal = switch (node) {
-        .struct_literal => |l| l,
-        else => return error.InvalidManifest,
-    };
-    var fields: Fields = .of(literal);
-    var url: ?[]const u8 = null;
-    var sha256: ?[32]u8 = null;
-    while (fields.next(zoir)) |field| {
-        if (std.mem.eql(u8, field.name, "root") and url == null) {
-            url = try string(arena, field.value);
-            if (!std.mem.startsWith(u8, url.?, "https://")) return error.InvalidManifest;
-        } else if (std.mem.eql(u8, field.name, "root_sha256") and sha256 == null) {
-            const hex = try string(arena, field.value);
-            if (hex.len != 64) return error.InvalidManifest;
-            var bytes: [32]u8 = undefined;
-            _ = std.fmt.hexToBytes(&bytes, hex) catch return error.InvalidManifest;
-            sha256 = bytes;
-        } else return error.InvalidManifest;
-    }
-    return .{ .url = url orelse return error.InvalidManifest, .sha256 = sha256 orelse return error.InvalidManifest };
+fn nugetRootOf(tree: *const Tree, node: Tree.Node) ParseError!NugetRoot {
+    const all = try tree.entries(node) orelse return error.InvalidManifest;
+    if (all.len != 2) return error.InvalidManifest;
+    const url = try string(tree, try Tree.field(all, "root") orelse return error.InvalidManifest);
+    if (!std.mem.startsWith(u8, url, "https://")) return error.InvalidManifest;
+    return .{ .url = url, .sha256 = try digest(tree, try Tree.field(all, "root_sha256") orelse return error.InvalidManifest) };
 }
 
 /// `source` with `dependency` in the `kind` list, added or replaced in place,
@@ -818,6 +710,51 @@ test "a manifest that is not UTF-8 is refused" {
     try std.testing.expectError(error.InvalidManifest, parse(arena.allocator(), ".{ .name = .demo, .x = '\xe2\x82' }"));
 }
 
+/// The manifest `head` with a field `.x` of `times` of `open`, each closed by `close`.
+fn nested(a: std.mem.Allocator, head: []const u8, open: []const u8, times: usize, close: []const u8) ![:0]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    try text.print(a, "{s}.x = ", .{head});
+    for (0..times) |_| try text.appendSlice(a, open);
+    if (close.len == 0) try text.append(a, '1');
+    for (0..times) |_| try text.appendSlice(a, close);
+    try text.appendSlice(a, " }");
+    return a.dupeSentinel(u8, text.items, 0);
+}
+
+test "a manifest is read as Zig reads it: a field bay does not read is parsed and no more" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const head = ".{ .name = .p, .dependencies = .{ .@\"b-c\" = .{ .path = \"src\" } }, ";
+    for ([_]struct { [:0]const u8, bool }{
+        // A number is not read where its field is not: std's float reader takes neither of these.
+        .{ head ++ ".x = 0x.P0 }", true },
+        .{ head ++ ".x = 0.0_05e94 }", true },
+        .{ head ++ ".x = '\xc3' }", false },
+        .{ try nested(a, head, ".{", 127, "}"), true },
+        .{ try nested(a, head, ".{", 128, "}"), false },
+        .{ try nested(a, head, "~", 128, ""), false },
+        .{ head ++ ".dependencies = .{} }", false },
+        .{ head ++ ".x = 1, .x = 2 }", true },
+        .{ ".{ .@\"n\\x61me\" = .p, .dependencies = .{ .@\"b\\x2dc\" = .{ .path = \"s\\x72c\" } } }", true },
+        .{ ".{ .@\"n\\q\" = .p, .dependencies = .{} }", false },
+        // A dependency's fields are all read.
+        .{ ".{ .name = .p, .dependencies = .{ .a = .{ .path = \"a\", .x = 0x.P0 } } }", false },
+        .{ ".{ .name = .p, .dependencies = .{ .a = .{ .path = \"a\", .path = \"b\" } } }", false },
+        // A fingerprint is a whole number.
+        .{ ".{ .name = .p, .fingerprint = 0x.P0 }", false },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        if (case[1]) {
+            const manifest = try parse(a, case[0]);
+            try std.testing.expectEqualStrings("p", manifest.name);
+            try std.testing.expectEqual(1, manifest.normal.len);
+            try std.testing.expectEqualStrings("b-c", manifest.normal[0].name);
+            try std.testing.expectEqualStrings("src", manifest.normal[0].source.path);
+        } else try std.testing.expectError(error.InvalidManifest, parse(a, case[0]));
+    }
+}
+
 test "a dependency missing its hash is refused" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -946,6 +883,7 @@ test "any bytes parse or are refused, and a dependency put into what parses pars
         ".{ .name = .demo, .dependencies = .{ .a = .{ .url = \"git+https://example.org/a#1\", .hash = \"a-1\", .lazy = true } }, .dev_dependencies = .{ .t = .{ .path = \"../t\" } } }",
         ".{ .name = .demo, .dependencies = .{ .a = .{ .path = \"../a\" } }, .tools = .{ .t = .{ .url = \"git+https://example.org/t#1\", .hash = \"t-1\" } } }",
         ".{ .name = .demo, .paths = .{\"\"} }",
+        ".{ .name = .demo, .x = 0x.P0, .y = 0.0_05e94 }",
         ".{ .name = .demo, .dependencies = .{ .p = .{ .url = \"bay+https://example.org/p.zip\", .hash = \"N-V-p\", .sha256 = \"d1a8baa9b2309edf9fd11dff8cf3bbbfc7104f9093894ef2f2221445960a7e20\", .size = 6218920, .publisher = .{ .openpgp = \"keys/k.pgp\" }, .license = \"LICENSE\" } } }",
     };
     const property = struct {
