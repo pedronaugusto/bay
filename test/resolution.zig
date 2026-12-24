@@ -234,6 +234,25 @@ test "bay licenses lists each line of a package whose lines coexist, and what ea
     }
 }
 
+test "bay tree --why finds a package with no manifest by the name it shows, and says when nothing is called that" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.tmp.dir.createDir(f.io, "upstream", .default_dir);
+    try f.write("upstream", "api.h", "#define ANSWER 42\n");
+    try f.package("lib", "lib", "0.1.0", try f.pin("headers", "upstream"), &.{}, "");
+    try f.package("app", "app", "0.1.0", try f.pin("lib", "lib"), &.{}, "");
+    const why = try f.bay("app", &.{ "tree", "--why", "headers" });
+    try std.testing.expect(succeeded(why));
+    try std.testing.expect(std.mem.startsWith(u8, why.stdout, "app -> lib 0.1.0 "));
+    try std.testing.expect(std.mem.find(u8, why.stdout, " -> headers N-V-") != null);
+    const none = try f.bay("app", &.{ "tree", "--why", "nosuch" });
+    try std.testing.expect(succeeded(none));
+    try std.testing.expectEqualStrings("", none.stdout);
+    try std.testing.expect(std.mem.find(u8, none.stderr, "app builds with no nosuch") != null);
+}
+
 test "what a workspace's member is only developed with is no part of a package that ships with the member" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

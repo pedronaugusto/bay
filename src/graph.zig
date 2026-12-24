@@ -38,20 +38,28 @@ pub fn tree(r: resolve.Resolution, tools: []const tool_graph.Tool, options: Tree
     }
     var shown: std.array_hash_map.String(void) = .empty;
     var path: std.ArrayList([]const u8) = .empty;
+    var found = false;
     for (manifest.Kind.graph) |kind| {
         const dependencies = r.input.parsed.list(kind);
         if (dependencies.len == 0) continue;
         if (options.why == null) try say.out(r.input.io, "{s}{s}\n", .{ r.input.parsed.name, if (kind == .dev) " (development)" else "" });
-        for (try store.pins(a, r.input.root, dependencies)) |pin| try branch(r, r.input.parsed.name, pin, 1, &shown, &path, options.why);
+        for (try store.pins(a, r.input.root, dependencies)) |pin| if (try branch(r, r.input.parsed.name, pin, 1, &shown, &path, options.why)) {
+            found = true;
+        };
     }
     for (tools) |tool| {
         const own = tool.revision();
         const title = try a.print("{s}{s}", .{ r.input.parsed.name, try titled(a, tool) });
-        if (options.why == null or std.mem.eql(u8, options.why.?, own.identity.name)) try say.out(r.input.io, "{s}\n", .{title});
+        const itself = if (options.why) |name| std.mem.eql(u8, name, own.identity.name) else false;
+        if (itself) found = true;
+        if (options.why == null or itself) try say.out(r.input.io, "{s}\n", .{title});
         shown.clearRetainingCapacity();
         // A workspace member's own revision holds what it is only developed with too.
-        for (own.pins) |pin| if (!pin.dev) try branch(tool.resolution, title, pin, 1, &shown, &path, options.why);
+        for (own.pins) |pin| if (!pin.dev and try branch(tool.resolution, title, pin, 1, &shown, &path, options.why)) {
+            found = true;
+        };
     }
+    if (options.why) |name| if (!found) try say.note(r.input.io, "{s} builds with no {s}", .{ r.input.parsed.name, name });
 }
 
 /// What says a tool's graph is meant, after a name: ` (tool preflight 0.24.1)`.
@@ -60,11 +68,20 @@ fn titled(a: std.mem.Allocator, tool: tool_graph.Tool) ![]const u8 {
     return a.print(" (tool {s} {f})", .{ own.identity.name, own.version });
 }
 
+/// Whether `revision`, had by `pin`, is the package asked for as `name`: by its own name, or, a
+/// package with no manifest to name it, by the key pinning it, which is what `tree` shows.
+fn called(revision: select.Revision, pin: select.Pin, name: []const u8) bool {
+    return switch (revision.place) {
+        .remote => |remote| std.mem.eql(u8, if (store.unnamed(remote.hash)) pin.key else revision.identity.name, name),
+        .directory => std.mem.eql(u8, revision.identity.name, name),
+    };
+}
+
 /// One pin of a graph and what is below it; `from` names what the graph is of, where a path
-/// starts.
-fn branch(r: resolve.Resolution, from: []const u8, pin: select.Pin, depth: usize, shown: *std.array_hash_map.String(void), path: *std.ArrayList([]const u8), why: ?[]const u8) !void {
+/// starts. Whether it printed anything.
+fn branch(r: resolve.Resolution, from: []const u8, pin: select.Pin, depth: usize, shown: *std.array_hash_map.String(void), path: *std.ArrayList([]const u8), why: ?[]const u8) !bool {
     const a = r.input.a;
-    const revision = r.graph.resolve(pin.place) orelse return;
+    const revision = r.graph.resolve(pin.place) orelse return false;
     // A package with no manifest is known by the key pinning it and the tag its URL names.
     const line = switch (revision.place) {
         .remote => |remote| if (store.unnamed(remote.hash)) try a.print("{s} {s}", .{ try upstream.label(a, pin.key, remote.url), remote.hash }) else null,
@@ -73,22 +90,24 @@ fn branch(r: resolve.Resolution, from: []const u8, pin: select.Pin, depth: usize
     try path.append(a, line);
     defer _ = path.pop();
     if (why) |name| {
-        if (std.mem.eql(u8, revision.identity.name, name)) {
+        if (called(revision, pin, name)) {
             for (path.items, 0..) |step, i| try say.out(r.input.io, "{s}{s}", .{ if (i == 0) from else "", try a.print(" -> {s}", .{step}) });
             try say.out(r.input.io, "\n", .{});
-            return;
+            return true;
         }
     } else {
         const again = (try shown.getOrPut(a, revision.place.key())).found_existing;
         try say.out(r.input.io, "{s}{s}{s}\n", .{ try indent(a, depth), line, if (again and ships(revision)) " (*)" else "" });
-        if (again) return;
+        if (again) return true;
     }
+    var printed = why == null;
     // Selection refuses a ring, so every path ends; --why follows only those that reach the package named.
     for (revision.pins) |child| {
         if (child.dev) continue; // a member's own tools, which no build of this package contains
         if (why) |name| if (!try reaches(r, child, name, shown)) continue;
-        try branch(r, from, child, depth + 1, shown, path, why);
+        if (try branch(r, from, child, depth + 1, shown, path, why)) printed = true;
     }
+    return printed;
 }
 
 /// Whether a revision has pins beside those of its own development.
@@ -100,7 +119,7 @@ fn ships(revision: select.Revision) bool {
 /// Whether a pin leads to the package `name`; `known` keeps the places found not to.
 fn reaches(r: resolve.Resolution, pin: select.Pin, name: []const u8, known: *std.array_hash_map.String(void)) !bool {
     const revision = r.graph.resolve(pin.place) orelse return false;
-    if (std.mem.eql(u8, revision.identity.name, name)) return true;
+    if (called(revision, pin, name)) return true;
     if (known.contains(revision.place.key())) return false;
     for (revision.pins) |child| if (!child.dev and try reaches(r, child, name, known)) return true;
     try known.put(r.input.a, revision.place.key(), {});

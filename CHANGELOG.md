@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `bay tree --why` finds a package with no manifest by the name `bay tree` shows it under, and says when the package
+  builds with nothing of the name given: it printed nothing for either.
 - `bay --workspace update`, `upgrade` and `remove` of a name act in the members that pin it, and refuse one none of them
   pins before any member runs: the first member that did not pin it failed, and those that ship it were skipped. A run
   that stops says that the members it had written are not tidied.
