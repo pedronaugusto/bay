@@ -399,10 +399,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
     const package = try findPackage(io, a);
     const env: Env = .{ .io = io, .a = a, .zig = try toolchain.forPackage(io, a, environ, package), .environ = environ, .package = package, .locked = cli.locked };
     return switch (command) {
-        .add => |args| afterEdit(env, args.tidy, try add(env, args)),
-        .remove => |args| afterEdit(env, args.tidy, try removeCommand(env, args)),
-        .update => |args| afterEdit(env, args.tidy, try update(env, args.names)),
-        .upgrade => |args| afterEdit(env, args.tidy, try upgrade(env, args.names)),
+        .add, .remove, .update, .upgrade => edit(env, command),
         .list => list(env),
         .tidy => |args| if (args.dry_run) planTidy(env) else tidy(env),
         .locate => |args| locate(env, args.dev),
@@ -732,13 +729,51 @@ fn licensesCommand(env: Env, dev: bool) !u8 {
     return 0;
 }
 
-/// A writing command's manifest (null: it failed, having said why), tidied
-/// when `tidy_after`, then written once, and what the build makes from the pins
+/// The turn of the one command at a time that writes a package's pins, held from before it reads
+/// the manifest until it has written it: two at once would each write what it read with its own
+/// change, and the first one's would be gone. What the build makes from the pins is made after
+/// it is given up, since that runs the package's own steps, which may run bay.
+const Turn = struct {
+    lock: ?Io.File,
+
+    /// Under `--locked` none is taken: nothing is written.
+    fn take(env: Env) !Turn {
+        if (env.locked) return .{ .lock = null };
+        const beside = try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory });
+        try Io.Dir.cwd().createDirPath(env.io, beside);
+        const path = try std.Io.Dir.path.join(env.a, &.{ beside, "manifest.lock" });
+        const lock = Io.Dir.cwd().createFile(env.io, path, .{ .lock = .exclusive, .lock_nonblocking = true, .truncate = false }) catch |err| switch (err) {
+            error.WouldBlock => waited: {
+                try say.note(env.io, "waiting: another bay is writing the pins of {s}", .{env.package});
+                break :waited try Io.Dir.cwd().createFile(env.io, path, .{ .lock = .exclusive, .truncate = false });
+            },
+            else => |e| return e,
+        };
+        return .{ .lock = lock };
+    }
+
+    fn giveUp(turn: *Turn, io: Io) void {
+        if (turn.lock) |lock| lock.close(io);
+        turn.lock = null;
+    }
+};
+
+/// A command that writes pins: the manifest it makes (none: it failed, having said why), tidied
+/// unless it is told not to, then written once, and what the build makes from the pins
 /// with it. A graph the edit cannot resolve is refused before anything is written;
 /// untidied, the pins wait for a `bay tidy`, which makes what follows from them.
-fn afterEdit(env: Env, tidy_after: bool, text_or_failed: ?[:0]const u8) !u8 {
-    const text = text_or_failed orelse return 1;
-    if (tidy_after) return writeTidied(env, text, .when_written);
+fn edit(env: Env, command: std.meta.Child(@FieldType(Cli, "command"))) !u8 {
+    var turn: Turn = try .take(env);
+    defer turn.giveUp(env.io);
+    const tidy_after, const made: ?[:0]const u8 = switch (command) {
+        .add => |args| .{ args.tidy, try add(env, args) },
+        .remove => |args| .{ args.tidy, try removeCommand(env, args) },
+        .update => |args| .{ args.tidy, try update(env, args.names) },
+        .upgrade => |args| .{ args.tidy, try upgrade(env, args.names) },
+        else => unreachable, // unreachable: dispatch gives it these alone
+    };
+    const text = made orelse return 1;
+    if (tidy_after) return writeTidied(env, &turn, text, .when_written);
     _ = try writeChanged(env, text);
     return 0;
 }
@@ -796,13 +831,15 @@ fn writeManifestAt(env: Env, path: []const u8, text: []const u8) !void {
 /// makes from the pins is made again even when nothing moves here: the pins may
 /// have been written by a command told not to tidy, or by hand.
 fn tidy(env: Env) !u8 {
-    return writeTidied(env, try env.readManifest(), .always);
+    var turn: Turn = try .take(env);
+    defer turn.giveUp(env.io);
+    return writeTidied(env, &turn, try env.readManifest(), .always);
 }
 
 /// `text`, the package's manifest, tidied in memory and written when that
 /// changes what is on disk: nothing is written unless the graph resolves, and each tool's.
-/// Then what the build makes from the pins, `always` or `when_written`.
-fn writeTidied(env: Env, text: [:0]const u8, generate: enum { always, when_written }) !u8 {
+/// Then, `turn` given up, what the build makes from the pins, `always` or `when_written`.
+fn writeTidied(env: Env, turn: *Turn, text: [:0]const u8, generate: enum { always, when_written }) !u8 {
     const tidied = try tidying.tidied(env.input(), text);
     const parsed = try manifest.parse(env.a, tidied.text);
     if (!env.locked and parsed.tools.len != 0 and !std.mem.eql(u8, tidied.text, try env.readManifest())) {
@@ -817,6 +854,7 @@ fn writeTidied(env: Env, text: [:0]const u8, generate: enum { always, when_writt
         try say.note(env.io, "{f}: {s} {s}pinned as build.zig.zon pins it, {s}", .{ manifest.portable(file.path), move.name, if (env.locked) "would be " else "", move.to });
     const written = try writeChanged(env, tidied.text);
     for (tidied.nested) |file| try writeManifestAt(env, file.path, file.text);
+    turn.giveUp(env.io);
     if (written or tidied.nested.len != 0 or generate == .always) try regenerate(env);
     return 0;
 }

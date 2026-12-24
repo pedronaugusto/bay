@@ -256,6 +256,26 @@ test "several urls are pinned, then tidied once" {
     try std.testing.expect(std.mem.count(u8, pinned, "?ref=v0.2.0#") == 2);
 }
 
+test "two commands that write pins in one package at once take turns, and both pins are written" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try pair(&f);
+    try tagRelease(&f, "z", "z", "0.1.0", "");
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    const app = try std.fs.path.join(f.a, &.{ f.root, "app" });
+    var added: [2]std.process.Child = undefined;
+    for (&added, [_][]const u8{ "x", "z" }) |*child, name| child.* = try std.process.spawn(f.io, .{
+        .argv = &.{ f.bay_path, "add", try f.a.print("{s}#v0.1.0", .{try gitUrl(&f, name)}) },
+        .cwd = .{ .path = app },
+        .environ_map = &f.env,
+    });
+    for (&added) |*child| try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(f.io));
+    const pinned = try manifestOf(&f, "app");
+    for ([_][]const u8{ "x", "z" }) |name| try std.testing.expect(std.mem.find(u8, pinned, try f.a.print(".{s} = .{{", .{name})) != null);
+}
+
 test "upgrade pins every git dependency at its newest release, across lines, together" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

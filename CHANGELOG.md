@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- Two commands that write a package's pins at once (`bay add` in two terminals) take turns, so both pins are written:
+  each wrote the manifest it had read with its own change, and one was lost.
 - Two projects that each check a NuGet package with a cloak of their own checkout build it in turn and each run their
   own: they built at once into one folder, under one name.
 - `--locked` refuses `bay pin`, `bay release`, `bay init` and `bay new`, which write a manifest whatever it holds, but for
