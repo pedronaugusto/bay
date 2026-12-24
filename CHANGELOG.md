@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- A train's plan starts each member as soon as the ones it needs have ended: it also waited for every member listed
+  before it to write its output, so one slow build held back members that did not need it.
 - `bay upgrade` moves no pin back: an upstream with no manifest goes to the newest tag named as its own is, as `bay
   outdated` compares them (`v1.15` to `v1.16`, where it went to an older `v1.1.1`), and a pin at a commit that holds the
   newest release stays, and is said to.

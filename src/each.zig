@@ -309,14 +309,15 @@ fn ring(a: std.mem.Allocator, members: []const Member) !?[]const u8 {
 }
 
 /// One member: after what it needs, and within the runs `--jobs` allows; its end
-/// reported, then published to the members waiting on it.
+/// published to the members waiting on it, then reported, which may wait for the
+/// members before it to write (`Run.in_order`) and holds none of them back.
 fn one(state: *Run, index: usize) void {
     const member = &state.members[index];
     var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
     defer arena.deinit();
     const attempted = attempt(state, member, arena.allocator());
-    report(state, index, member, attempted);
     publish(state, index, attempted.ended);
+    report(state, index, member, attempted);
 }
 
 /// What a member's run wrote, and how it ended.
@@ -512,4 +513,32 @@ test "tasks run each once the tasks it needs ended ok, skip one whose need faile
         try std.testing.expectEqual(.ok, ended[3].outcome);
         try std.testing.expectEqual(.ok, ended[4].outcome);
     }
+}
+
+test "a task starts once those it needs end, whatever tasks before it still run" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const directory = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var environ = try std.testing.environ.createMap(a);
+    try environ.put("BAY", "bay");
+    // The first runs until the third has written a file, or gives up after some seconds; the
+    // third needs the second alone.
+    const windows = @import("builtin").target.os.tag == .windows;
+    const waits: []const []const u8 = if (windows)
+        &.{ "cmd.exe", "/c", "(for /l %i in (1,1,20) do @(if exist third exit 0) & (ping -n 2 127.0.0.1 >nul)) & exit 1" }
+    else
+        &.{ "/bin/sh", "-c", "i=0; while [ $i -lt 200 ]; do [ -e third ] && exit 0; i=$((i+1)); sleep 0.1; done; exit 1" };
+    const ok: []const []const u8 = if (windows) &.{ "cmd.exe", "/c", "exit 0" } else &.{ "/bin/sh", "-c", "exit 0" };
+    const writes: []const []const u8 = if (windows) &.{ "cmd.exe", "/c", "type nul > third" } else &.{ "/bin/sh", "-c", ": > third" };
+    const ended = try tasks(io, a, &environ, &.{
+        .{ .directory = directory, .name = "first", .needs = &.{}, .argv = waits, .environ = &environ },
+        .{ .directory = directory, .name = "second", .needs = &.{}, .argv = ok, .environ = &environ },
+        .{ .directory = directory, .name = "third", .needs = &.{1}, .argv = writes, .environ = &environ },
+    }, 2);
+    for (ended) |end| try std.testing.expectEqual(.ok, end.outcome);
+    try tmp.dir.access(io, "third", .{});
 }
