@@ -532,8 +532,9 @@ release --dry-run` makes it; each member resolved as its run on GitHub resolves 
 no workspace, its own pins and its released development tools' pins fetched, and the batch
 members before it at their version commits, made on their heads, so a pin elsewhere on a
 commit a release will not contain is refused before anything moves; and each member
-refused where its run would refuse it, a checkout off its remote's default branch among
-them.
+refused where its run would refuse it: a checkout off its remote's default branch, a base
+whose runs are not green, a pin of another member at a commit that member is not cut from.
+The dry run says what stops each and goes on to the next, as the train would.
 
 `bay pin <dependency> <version>` moves one package onto the release of a dependency or a tool
 as the train moves a member: pinned at the tag, tidied, the re-pin named (`- Pins a 0.3.1.`,

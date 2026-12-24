@@ -586,10 +586,17 @@ test "a train releases each member on the green runs of the head it is cut from;
     try w.f.write(config, "runners.zon", ".{ .jobs = 20, .macos = 5, .keep = .{ .jobs = 6, .macos = 2 } }\n");
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
-    const run = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
+    const routes = try std.mem.concat(a, FakeGitHub.Route, &.{
         try trainRoutes(a, "core", 11, .{ .{ .ended = "success" }, .{ .ended = "failure" }, .{ .ended = "failure" } }, try std.fs.path.join(a, &.{ home, "o", "core.git", "refs", "heads", "main" })),
         try trainRoutes(a, "b", 21, green, try std.fs.path.join(a, &.{ home, "o", "b.git", "refs", "heads", "main" })),
-    }));
+    });
+    // The dry run refuses core as the run does, and dispatches and releases nothing.
+    const dry = try fake.routed(&w, ".", &.{ "--workspace", "release", "--dry-run" }, "t", routes);
+    try std.testing.expect(refused(dry));
+    try expectContains(dry.stderr, "its release run https://github.com/o/core/actions/runs/12 ended failure");
+    try expectContains(dry.stderr, "core: the train would refuse it in its turn");
+    for (fake.seen.items) |seen| try std.testing.expectEqual(.GET, seen.method);
+    const run = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", routes);
     try std.testing.expect(refused(run));
     // core: refused before its version commit was made, its main and tags as they were.
     try std.testing.expectEqualStrings(core_base, try w.head("core"));
@@ -649,9 +656,19 @@ test "a train's member moves its pin of a batch member from the head that member
     const b_main = try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "main" });
 
     // b pins core at a commit before core's base: b's runs ran with other code of core than its
-    // release, so b is refused at its version commit, put back, nothing of it landed; core is
-    // released.
+    // release. The dry run says so, moving nothing.
     const b_start = try w.head("b");
+    const dry = try fake.routed(&w, ".", &.{ "--workspace", "release", "--dry-run" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
+        try trainRoutes(a, "core", 11, green, core_main),
+        try trainRoutes(a, "b", 21, green, b_main),
+    }));
+    try std.testing.expect(refused(dry));
+    try expectContains(dry.stderr, try a.print("v0.1.1 would move core's pin from {s} onto {s} cut, and is proved by runs that ran with the first: it adds lib.zig", .{ core_older[0..12], core_base[0..12] }));
+    try expectContains(dry.stderr, "b: the train would refuse it in its turn");
+    try expectLacks(dry.stderr, "core: the train would refuse it");
+    try std.testing.expectEqualStrings(core_base, try w.head("core"));
+    try std.testing.expectEqualStrings("", try w.remoteAt("core", "refs/tags/v0.1.1"));
+    // Its run refuses b at its version commit, put back, nothing of it landed; core is released.
     const first = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
         try trainRoutes(a, "core", 11, green, core_main),
         try trainRoutes(a, "b", 21, green, b_main),

@@ -2699,7 +2699,9 @@ fn reached(c: Context, cars: []const each.Car) ![]const []const []const u8 {
 /// What a train would do, member by member, changing nothing: each member pinned at the
 /// releases before it, those there now and those the batch makes; the release its section
 /// and its moved pins make, landed, proved and tagged; and the development pins the closing
-/// pass moves after it.
+/// pass moves after it. A dry run says beside that which members the run would refuse in their
+/// turn for what GitHub holds of them now (`refusedInTurn`), and is 1 where it would refuse one;
+/// the run's own plan leaves that to each member's turn, as the others go on without it.
 fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
     try say.out(c.io, "first: this plan, each member's release commit made in a copy with the pins the train writes and built in the workspace (bay fetch, bay check); nothing moves before every one builds\n", .{});
     const versions = try c.a.alloc(?std.SemanticVersion, cars.len);
@@ -2717,6 +2719,9 @@ fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
     const kept = try provenDirectory(c);
     const reaches = try reached(c, cars);
     var builds: std.ArrayList(PlanBuild) = .empty;
+    // The members a dry run finds the run would release nothing of.
+    const stopped = try c.a.alloc(bool, cars.len);
+    @memset(stopped, false);
     for (cars, versions, developed_with, 1..) |car, *version, *dev, number| {
         // In its turn, the members the plan releases before it are at their tags, their trees;
         // the rest build at its pins (`pinnedFor`), as the run builds them.
@@ -2726,7 +2731,7 @@ fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
         const member = planned;
         // Refused where the run refuses it, before anything of it moves: a checkout not on its
         // remote's default branch, a tree with changes, or one behind the remote.
-        const up, _ = releasable(member) catch |err| switch (err) {
+        const up, const landed = releasable(member) catch |err| switch (err) {
             error.Reported => try say.fail(c.io, "{s}: the train would stop at it before anything of it moves", .{car.name}),
             else => return err,
         };
@@ -2812,10 +2817,65 @@ fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
         } else if (developed.items.len != 0) {
             try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (try hostedOf(member, up) == null) try c.a.print(", gated {s},", .{gated.written()}) else "", up.onto });
         } else try say.out(c.io, "   then: nothing\n", .{});
+        if (options.dry_run) stopped[number - 1] = for (car.needs) |need| {
+            if (!stopped[need]) continue;
+            try say.note(c.io, "{s}: the train would skip it, since {s} would not release", .{ car.name, cars[need].name });
+            break true;
+        } else if (version.*) |v| refused: {
+            refusedInTurn(member, up, landed, try tagName(c, v), before, after, cars, versions) catch |err| switch (err) {
+                error.Reported => {
+                    try say.note(c.io, "{s}: the train would refuse it in its turn, as said above, and go on with every member that does not depend on it", .{car.name});
+                    break :refused true;
+                },
+                else => return err,
+            };
+            break :refused false;
+        } else false;
     }
     try planBuilds(c, cars, builds.items, kept, options.jobs);
     try closingPlan(c, cars, versions, developed_with);
-    return 0;
+    return if (std.mem.findScalar(bool, stopped, true) != null) 1 else 0;
+}
+
+/// Refuses a member a train releases at `tag` where its turn would, for what GitHub's runs prove:
+/// runs not green on its base, the head its remote's branch has (`landed`: whether it has one);
+/// its own head more than that base cut; or a pin the train moves, `before` to `after` or onto a
+/// member released before it (`versions`), from a commit other than the one it moves onto cut. A
+/// member's version commit is not made yet: it is that member's head cut, so the head stands for
+/// it. Nothing for a member no runs prove: it is gated in its turn.
+fn refusedInTurn(member: Context, up: Upstream, landed: bool, tag: []const u8, before: manifest.Manifest, after: manifest.Manifest, cars: []const each.Car, versions: []const ?std.SemanticVersion) !void {
+    const c = member;
+    const hosted = try hostedOf(member, up) orelse return;
+    const base: ?[]const u8 = if (landed) try must(member, &.{ "rev-parse", up.tracking }) else null;
+    _ = try baseRuns(member, hosted, up, base, tag);
+    const from = base.?; // safe: `baseRuns` refuses a package with none
+    if (try cutFrom(member, from, try must(member, &.{ "rev-parse", "HEAD" }), cars)) |why|
+        try say.fail(c.io, "{s} would be cut from {s}'s head {s}, and HEAD is more than that: {s}. Land it there first, its runs green, then release", .{ tag, up.onto, from[0..12], why });
+    const pins: MemberPins = .{ .c = member, .members = cars };
+    for (manifest.Kind.graph) |kind| for (before.list(kind)) |dependency| {
+        const from_url = switch (dependency.source) {
+            .remote => |remote| remote.url,
+            .path => continue,
+        };
+        const was = git_source.parts(from_url).fragment orelse "";
+        const onto = for (cars, versions) |other, released| {
+            if (released == null or !std.mem.eql(u8, other.name, dependency.name)) continue;
+            var there = member;
+            there.package = other.directory;
+            break try must(there, &.{ "rev-parse", "HEAD" });
+        } else for (after.list(kind)) |now| {
+            if (!std.mem.eql(u8, now.name, dependency.name)) continue;
+            break switch (now.source) {
+                .remote => |remote| if (std.mem.eql(u8, remote.url, from_url)) was else git_source.parts(remote.url).fragment orelse "",
+                .path => was,
+            };
+        } else continue;
+        if (std.mem.eql(u8, was, onto)) continue;
+        if (!git_source.isCommit(was) or !git_source.isCommit(onto))
+            try say.fail(c.io, "{s} would move {s}'s pin from {s}, and a pin at no commit is no tree its runs can be held to: pin a commit of it, land that, and release once its runs are green", .{ tag, dependency.name, from_url });
+        if (try pins.moved(dependency.name, was, onto)) |why|
+            try say.fail(c.io, "{s} would move {s}'s pin from {s} onto {s} cut, and is proved by runs that ran with the first: {s}. Pin {s} there, land it, and release once its runs are green", .{ tag, dependency.name, was[0..12], onto[0..12], why, onto[0..12] });
+    };
 }
 
 /// What a train's plan builds of one member, once its turn in the plan has read it: its

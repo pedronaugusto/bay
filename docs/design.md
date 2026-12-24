@@ -225,7 +225,9 @@ else reads them, and `bay audit releases` checks that it was so.
   tag cut from a head with no plan is held to all but its jobs and artifacts, which nothing there says how to read, and
   is named once as such, and so is one a run of which GitHub no longer holds. A proof is read by its name, so one
   GitHub let expire counts.
-- `--dry-run` prints the version, the section and the plan, and writes nothing.
+- `--dry-run` prints the version, the section and the plan, and writes nothing. A train's reads each member's proof
+  on GitHub too, and fails where a member's turn would refuse it: its base's runs, and that each pin it moves moves
+  onto the commit it was at, cut.
 
 ## Prebuilt pins
 
