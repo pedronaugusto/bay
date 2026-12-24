@@ -2103,10 +2103,11 @@ pub fn train(c: Context, options: Options) !u8 {
     const cars = try each.train(c.io, c.a, directories);
     // Read before anything moves: a file bay cannot read is refused in the plan and the run.
     const account = try runners.load(c.io, c.a, c.environ);
-    if (options.dry_run) return trainPlan(c, cars, options.jobs);
-    // One train in a workspace at a time: a second would land the same members at once.
+    // One train in a workspace at a time: a second would land the same members at once, and a dry
+    // run makes its release commits in the copies a running train builds its own in.
     var held = try lock.hold(c.io, c.a, c.environ, .train, (try workspace.fileOf(c.io, c.a, c.package)).?); // safe: `all` found it above
     defer held.release(c.io);
+    if (options.dry_run) return trainPlan(c, cars, options);
     for (cars) |car| {
         var member = c;
         member.package = car.directory;
@@ -2119,7 +2120,7 @@ pub fn train(c: Context, options: Options) !u8 {
     // member's release commit made in a copy with the pins the train writes, and built. A member
     // built in its own tree would still pin the members before it where it stands, and a pin
     // below one's tree is two copies of it in one build.
-    _ = trainPlan(c, cars, options.jobs) catch |err| switch (err) {
+    _ = trainPlan(c, cars, options) catch |err| switch (err) {
         error.Reported => try say.fail(c.io, "the plan stops above: nothing moved", .{}),
         else => return err,
     };
@@ -2699,7 +2700,7 @@ fn reached(c: Context, cars: []const each.Car) ![]const []const []const u8 {
 /// releases before it, those there now and those the batch makes; the release its section
 /// and its moved pins make, landed, proved and tagged; and the development pins the closing
 /// pass moves after it.
-fn trainPlan(c: Context, cars: []const each.Car, jobs: usize) !u8 {
+fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
     try say.out(c.io, "first: this plan, each member's release commit made in a copy with the pins the train writes and built in the workspace (bay fetch, bay check); nothing moves before every one builds\n", .{});
     const versions = try c.a.alloc(?std.SemanticVersion, cars.len);
     @memset(versions, null);
@@ -2812,7 +2813,7 @@ fn trainPlan(c: Context, cars: []const each.Car, jobs: usize) !u8 {
             try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (try hostedOf(member, up) == null) try c.a.print(", gated {s},", .{gated.written()}) else "", up.onto });
         } else try say.out(c.io, "   then: nothing\n", .{});
     }
-    try planBuilds(c, cars, builds.items, kept, jobs);
+    try planBuilds(c, cars, builds.items, kept, options.jobs);
     try closingPlan(c, cars, versions, developed_with);
     return 0;
 }

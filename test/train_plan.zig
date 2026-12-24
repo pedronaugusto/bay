@@ -398,6 +398,30 @@ test "a train's dry run refuses a member not on its remote's default branch, as 
     try expectContains(clean.stdout, "1. lib 0.1.0 -> 0.1.1 (fix): its [Unreleased] section\n");
 }
 
+test "a train's dry run is refused while a train runs in the workspace, whose copies it would build in" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("lib", "0.1.0", "");
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"lib\" } }\n");
+    const dry: []const []const u8 = &.{ "--workspace", "release", "--dry-run" };
+    {
+        // The lock a running train holds (`src/lock.zig`): named by its workspace file.
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(try std.fs.path.join(w.f.a, &.{ w.f.root, "bay.work" }), &digest, .{});
+        const locks = try w.f.dataDir(&.{"locks"});
+        try w.f.tmp.dir.createDirPath(w.f.io, locks);
+        const running = try w.f.tmp.dir.createFile(w.f.io, try std.fs.path.join(w.f.a, &.{ locks, try w.f.a.print("train-{x}.lock", .{digest[0..12]}) }), .{ .lock = .exclusive });
+        defer running.close(w.f.io);
+        const second = try w.f.bay(".", dry);
+        try std.testing.expect(refused(second));
+        try expectContains(second.stderr, "a train holds ");
+    }
+    try std.testing.expect(succeeded(try w.f.bay(".", dry)));
+}
+
 test "a train's plan resolves each member as its run on GitHub does: a released tool's pin its batch's version commit does not contain is refused" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
