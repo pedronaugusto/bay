@@ -24,7 +24,7 @@
       ]
     },
     {
-      "name": "bay release end to end, first half",
+      "name": "bay release end to end, first part",
       "step": "test-release-1",
       "os": [
         "macos-latest",
@@ -35,8 +35,19 @@
       ]
     },
     {
-      "name": "bay release end to end, second half",
+      "name": "bay release end to end, second part",
       "step": "test-release-2",
+      "os": [
+        "macos-latest",
+        "windows-latest"
+      ],
+      "tiers": [
+        "nightly"
+      ]
+    },
+    {
+      "name": "bay release end to end, third part",
+      "step": "test-release-3",
       "os": [
         "macos-latest",
         "windows-latest"
