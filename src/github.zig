@@ -664,9 +664,15 @@ pub fn artifactsNamed(api: Api, repository: []const u8, name: []const u8, proble
     return kept(api.a, try listing(api, Artifact, readArtifacts, "artifacts", "{s}/repos/{s}/actions/artifacts?name={s}", .{ api.base, repository, name }, problem));
 }
 
-/// The artifacts run `id` uploaded that GitHub still keeps.
+/// The artifacts run `id` uploaded that GitHub still keeps, whose files can be had.
 pub fn runArtifacts(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const Artifact {
-    return kept(api.a, try listing(api, Artifact, readArtifacts, "artifacts", "{s}/repos/{s}/actions/runs/{d}/artifacts", .{ api.base, repository, id }, problem));
+    return kept(api.a, try uploaded(api, repository, id, problem));
+}
+
+/// Every artifact run `id` uploaded, those GitHub let expire among them: it lists their names
+/// still, which say what the run did.
+pub fn uploaded(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const Artifact {
+    return listing(api, Artifact, readArtifacts, "artifacts", "{s}/repos/{s}/actions/runs/{d}/artifacts", .{ api.base, repository, id }, problem);
 }
 
 /// The artifacts of `listed` GitHub has not let expire.
@@ -701,11 +707,12 @@ pub fn advisories(api: Api, repository: []const u8, problem: *Problem) Error![]c
     return listing(api, Advisory, readAdvisories, "advisories", "{s}/repos/{s}/security-advisories", .{ api.base, repository }, problem);
 }
 
-/// The run `id` as it stands.
-pub fn run(api: Api, repository: []const u8, id: u64, problem: *Problem) Error!Run {
+/// The run `id` as it stands, or null where GitHub holds none: it lets go of a run in time.
+pub fn run(api: Api, repository: []const u8, id: u64, problem: *Problem) Error!?Run {
     const a = api.a;
     const url = try a.print("{s}/repos/{s}/actions/runs/{d}", .{ api.base, repository, id });
     const answer = try request(api, .GET, url, null, "application/json", problem);
+    if (answer.status == .not_found) return null;
     if (answer.status != .ok) return fail(a, problem, "{s} answered {d}: {s}", .{ url, @backingInt(answer.status), answer.body });
     return readRun(a, answer.body) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,

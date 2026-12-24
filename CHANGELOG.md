@@ -36,6 +36,8 @@
   bay had left there, or built with the pin in place of the override. The copy goes once the install is done.
 - `bay install --update` moves an install made at a release to the newest one on its line, as `bay update` moves a pin: it
   built the same tag again and said it was installed.
+- `bay audit releases` reads the proof of a run whose artifacts GitHub let expire, 90 days on, by its name, and names a
+  tag once where GitHub no longer holds a run it names: each release that old was said to be none bay made.
 - `bay install --force` replaces a file another install put in place, as its help says, and that install no longer
   counts it as its own: it was refused all the same.
 - An install that stops while it puts its files in place leaves a record of each, so `bay uninstall` removes them and the

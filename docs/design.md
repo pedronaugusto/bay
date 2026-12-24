@@ -221,7 +221,8 @@ else reads them, and `bay audit releases` checks that it was so.
   the release tier as the plan is at that commit, with a GitHub Release whose notes name the runs. Each tag that falls
   short is named with what it lacks, and the run fails; the tags before that first release are named once, as history. A
   tag cut from a head with no plan is held to all but its jobs and artifacts, which nothing there says how to read, and
-  is named once as such.
+  is named once as such, and so is one a run of which GitHub no longer holds. A proof is read by its name, so one
+  GitHub let expire counts.
 - `--dry-run` prints the version, the section and the plan, and writes nothing.
 
 ## Prebuilt pins

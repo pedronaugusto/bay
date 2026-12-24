@@ -474,7 +474,7 @@ pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, name: []co
     for (try github.artifactsNamed(api, repository, name, problem)) |artifact| {
         const made = artifact.workflow_run orelse continue;
         if (!artifact.ownRun(sha) or !std.mem.eql(u8, artifact.name, name)) continue;
-        const ran = try github.run(api, repository, made.id, problem);
+        const ran = try github.run(api, repository, made.id, problem) orelse continue;
         if (!std.mem.eql(u8, ran.head_sha, sha)) continue;
         const now: Seen = if (!ran.completed())
             .{ .going = ran.html_url }

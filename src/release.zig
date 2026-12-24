@@ -1005,9 +1005,9 @@ test "a tag's Proved-by lines name its runs in order, and a tag without one name
 /// plan at that commit says a tier's green run leaves, that between them ran every job of its
 /// release tier, the commit the tagged one or in its history; and a GitHub Release whose notes
 /// name the same runs. The tags before the first release proved so came before the rule: they are
-/// named once, as history. A later one whose runs' commit holds no plan is named once too, as one
-/// whose jobs are not read, and falls short by the rest alone. Each that does is named with what
-/// it lacks. True when none does.
+/// named once, as history. A later one whose runs' commit holds no plan, or a run of which GitHub
+/// no longer holds, is named once too, as one whose jobs are not read, and falls short by the rest
+/// alone. Each that does is named with what it lacks. True when none does.
 pub fn audit(c: Context) !bool {
     const remote = try auditedRemote(c);
     const url = try must(c, &.{ "remote", "get-url", remote });
@@ -1033,9 +1033,10 @@ pub fn audit(c: Context) !bool {
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = try githubToken(c) };
     var short: usize = 0;
     var unread: std.ArrayList([]const u8) = .empty;
+    var let_go: std.ArrayList([]const u8) = .empty;
     for (releases[start..]) |one| {
         const found = try lacking(c, api, repository, one);
-        if (!found.planned) try unread.append(c.a, one.name);
+        if (!found.held) try let_go.append(c.a, one.name) else if (!found.planned) try unread.append(c.a, one.name);
         if (found.lacks.len == 0) continue;
         short += 1;
         try say.out(c.io, "{s}: {s}\n", .{ one.name, try std.mem.join(c.a, "; ", found.lacks) });
@@ -1043,8 +1044,11 @@ pub fn audit(c: Context) !bool {
     const under = releases.len - start;
     if (unread.items.len != 0)
         try say.out(c.io, "{s}: cut from a head that holds no {s}, so the jobs its runs ran are not read\n", .{ try listed(c.a, unread.items), plan_file.path });
-    if (short == 0 and unread.items.len != 0)
-        try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag that names green runs on GitHub of the head it was cut from, with the GitHub Release bay made; every job of the release tier is read green for {d}\n", .{ repository, under, if (under == 1) "" else "s", under - unread.items.len })
+    if (let_go.items.len != 0)
+        try say.out(c.io, "{s}: GitHub no longer holds every run named, so the jobs they ran are not read\n", .{try listed(c.a, let_go.items)});
+    const by_name = unread.items.len + let_go.items.len;
+    if (short == 0 and by_name != 0)
+        try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag that names runs on GitHub of the head it was cut from, none read there otherwise than green, with the GitHub Release bay made; every job of the release tier is read green for {d}\n", .{ repository, under, if (under == 1) "" else "s", under - by_name })
     else if (short == 0)
         try say.out(c.io, "{s}: {d} release{s} since, each an annotated tag cut from a head on which every job of its release tier ran green on GitHub, with the GitHub Release bay made\n", .{ repository, under, if (under == 1) "" else "s" })
     else
@@ -1130,8 +1134,8 @@ fn tagMessage(c: Context, remote: []const u8, tag: ReleaseTag) ![]const u8 {
 
 /// What an audit finds of a release tag under the rule: each thing it lacks, said, and whether the
 /// commit its runs ran on holds a plan, by which their jobs are read (true of a tag with no run of
-/// the repository's own to read, which lacks that).
-const Audited = struct { lacks: []const []const u8, planned: bool };
+/// the repository's own to read, which lacks that), and whether GitHub still holds each run.
+const Audited = struct { lacks: []const []const u8, planned: bool, held: bool };
 
 /// What a release tag under the rule lacks (`Audited`); nothing where it has all.
 fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag) !Audited {
@@ -1145,6 +1149,7 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
     // The plan at the commit the first run ran on, which every other is held to.
     var at_runs: ?plan_file.Parsed = null;
     var tiers: std.ArrayList(proof.Tier) = .empty;
+    var held = true;
     for (tag.runs) |page| {
         const id = if (std.mem.startsWith(u8, page, runs_at)) std.fmt.parseInt(u64, page[runs_at.len..], 10) catch null else null;
         const run_id = id orelse {
@@ -1157,6 +1162,10 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
                 try lacks.append(c.a, try c.a.print("its run {s} could not be read: {s}", .{ page, problem.what }));
                 continue;
             },
+        } orelse {
+            // GitHub lets go of a run in time, which takes nothing from the release it proved.
+            held = false;
+            continue;
         };
         // One of another repository's code proves nothing, whatever it is named with or ran on.
         if (!ran.own()) {
@@ -1183,7 +1192,8 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
             .plan => |plan| plan,
             .invalid => continue,
         };
-        const uploaded = github.runArtifacts(api, repository, run_id, &problem) catch |err| switch (err) {
+        // Read by name, so one GitHub let expire (90 days on) says it as well.
+        const uploaded = github.uploaded(api, repository, run_id, &problem) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.GitHub => {
                 try lacks.append(c.a, try c.a.print("its run {s}'s artifacts could not be read: {s}", .{ page, problem.what }));
@@ -1206,7 +1216,8 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
         if (at_runs) |parsed| switch (parsed) {
             .plan => |plan| if (proof.requiredOf(plan)) |required| {
                 const unheld = (try proof.cover(c.a, required, tiers.items)).missing;
-                if (unheld.len != 0) try lacks.append(c.a, try c.a.print("its runs ran not every job of the release tier at {s}: {s} in none of them", .{ abbreviated(sha), try std.mem.join(c.a, ", ", unheld) }));
+                // What a run GitHub let go ran is not known, so no job is said to be in none.
+                if (held and unheld.len != 0) try lacks.append(c.a, try c.a.print("its runs ran not every job of the release tier at {s}: {s} in none of them", .{ abbreviated(sha), try std.mem.join(c.a, ", ", unheld) }));
             } else try lacks.append(c.a, try c.a.print("{s} at {s} names no job of its {s} tier for its runs to be read against", .{ plan_file.path, abbreviated(sha), proof.release_tier })),
             .invalid => |why| try lacks.append(c.a, try c.a.print("{s} at {s} is not as bay reads it: {s}", .{ plan_file.path, abbreviated(sha), why })),
         };
@@ -1222,7 +1233,7 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try lacks.append(c.a, try c.a.print("its GitHub Release could not be read: {s}", .{problem.what})),
     }
-    return .{ .lacks = lacks.items, .planned = ran_on == null or at_runs != null };
+    return .{ .lacks = lacks.items, .planned = ran_on == null or at_runs != null, .held = held };
 }
 
 /// A commit's first twelve characters, as bay names one.
