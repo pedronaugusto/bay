@@ -214,7 +214,9 @@ else reads them, and `bay audit releases` checks that it was so.
   takes the `release_queue` lock.
 - **One package onto one release**, `bay pin <dependency> <version>`: pinned at the tag and tidied, the re-pin named
   and committed as the train does, then released when the section held entries before it; a re-pin alone is checked
-  and pushed untagged, its entry waiting for the next release. The refusals of a release come first.
+  and pushed untagged, its entry waiting for the next release. A package whose releases GitHub's runs prove is pushed
+  untagged whatever waits: no run has seen the moved pin, so `bay release` follows once that head's are green. The
+  refusals of a release come first.
 - **The audit**, `bay audit releases`: every `v*` tag of the package's repository on GitHub, from the first release
   proved there on, must be an annotated tag whose `Proved-by` lines name runs of one commit, the tagged one or in
   its history, each of the repository's own code, green and holding its tier's proof, that between them ran every job of

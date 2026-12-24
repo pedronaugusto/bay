@@ -1303,6 +1303,36 @@ test "bay pin moves a package onto a dependency's release: pushed with no tag al
     try expectContains(log, "### Fixed\n\n- A fix.\n");
 }
 
+test "bay pin pushes a re-pin of a package GitHub's runs prove with no tag, its entries released once that head's runs are green" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("dep", "0.1.0", "");
+    try w.package("h", "1.0.0", "");
+    _ = try release_world.onGitHub(&w, "h");
+    try std.testing.expect(succeeded(try w.f.bay("h", &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("dep")}) })));
+    try w.git("h", &.{ "add", "." });
+    try w.git("h", &.{ "commit", "--quiet", "-m", "Pin" });
+    try w.git("h", &.{ "push", "--quiet", "origin", "main" });
+    try w.change("dep", "### Fixed\n\n- A fix.\n");
+    try std.testing.expect(succeeded(try w.releaseIn("dep", &.{})));
+    try w.change("h", "### Fixed\n\n- A fix.\n");
+    const dry = try w.f.bay("h", &.{ "pin", "--dry-run", "dep", "0.1.1" });
+    try std.testing.expect(succeeded(dry));
+    try expectContains(dry.stdout, "then check it and push it with no tag, its release to follow once its runs on GitHub are green");
+    const pinned = try w.f.bay("h", &.{ "pin", "dep", "0.1.1" });
+    try std.testing.expect(succeeded(pinned));
+    try expectContains(pinned.stderr, "the entries of [Unreleased] are released by bay release, once origin/main's runs on GitHub are green");
+    // Its commit is on the remote, gated by no one here, and nothing is cut or tagged.
+    const head = try w.head("h");
+    try std.testing.expectEqualStrings("Pin dep 0.1.1", try w.out("h", &.{ "log", "-1", "--format=%s" }));
+    try std.testing.expectEqualStrings(head, try w.remoteAt("h", "refs/heads/main"));
+    try std.testing.expectEqual(0, try w.gated(head));
+    try std.testing.expectEqualStrings("", try w.remoteAt("h", "refs/tags/v1.0.1"));
+    try expectContains(try w.read("h", "CHANGELOG.md"), "- Pins dep 0.1.1.\n");
+}
+
 test "a dry run makes the release commit in a copy at its version and builds it, refusing one that does not build there" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

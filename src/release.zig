@@ -2386,13 +2386,14 @@ fn repinMessage(a: std.mem.Allocator, before: manifest.Manifest, after: manifest
 
 /// `bay pin <dependency> <version>`: one package moved onto a release of one of its dependencies
 /// or tools, as the train moves a member: pinned at the tag `v<version>` and tidied, the re-pin
-/// named under `### Changed` and committed, then gated and pushed. It is released when
+/// named under `### Changed` and committed, then checked and pushed. It is released when
 /// its [Unreleased] section held entries before the re-pin; a re-pin alone is pushed with no
-/// tag, its entry waiting for the next release. The refusals of a release come first, before
-/// anything is written.
+/// tag, its entry waiting for the next release. So is one of a package whose releases GitHub's
+/// runs prove, whatever waits with it: no run has seen the moved pin, so its release follows once
+/// that head's runs are green. The refusals of a release come first, before anything is written.
 pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, options: Options) !Outcome {
     try alone(c);
-    _ = try releasable(c);
+    const up, _ = try releasable(c);
     const bare = if (std.mem.startsWith(u8, version_text, "v")) version_text[1..] else version_text;
     const version = changelog.parseVersion(bare) orelse try say.fail(c.io, "{s} is no version: a pin moves to a release, major.minor.patch", .{version_text});
     const tag = try tagName(c, version);
@@ -2412,8 +2413,12 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
     if (dependency.prebuilt != null) try say.fail(c.io, "{s} is a prebuilt: bay update {s} <url> moves it to another archive", .{ name, name });
     const log = try read(c, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md: a re-pin is named in it", .{});
     const held_entries = !(try section(c, log)).empty();
+    const hosted = try hostedOf(c, up) != null;
     if (options.dry_run) {
-        try say.out(c.io, "pin {s} at {s} and tidy; name the re-pin under ### Changed and commit it; then {s}\n", .{ name, tag, if (held_entries) "release it, as bay release does" else "gate it and push it with no tag, the entry waiting for the next release" });
+        const then = if (hosted)
+            "check it and push it with no tag, its release to follow once its runs on GitHub are green"
+        else if (held_entries) "release it, as bay release does" else "gate it and push it with no tag, the entry waiting for the next release";
+        try say.out(c.io, "pin {s} at {s} and tidy; name the re-pin under ### Changed and commit it; then {s}\n", .{ name, tag, then });
         return .nothing;
     }
     const source = try c.a.print("{s}#{s}", .{ url[0 .. std.mem.findAny(u8, url, "?#") orelse url.len], tag });
@@ -2428,7 +2433,9 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
         try say.note(c.io, "{s} is pinned at {s} already: nothing moved", .{ name, tag });
         return .nothing;
     }
-    return releaseOne(c, .{ .push_unreleased = true, .no_tag = !held_entries });
+    const outcome = try releaseOne(c, .{ .push_unreleased = true, .no_tag = hosted or !held_entries });
+    if (hosted and held_entries and outcome == .pushed) try say.note(c.io, "the entries of [Unreleased] are released by bay release, once {s}'s runs on GitHub are green", .{up.onto});
+    return outcome;
 }
 
 fn pinAt(c: Context, name: []const u8, source: []const u8, before_text: [:0]const u8) !bool {

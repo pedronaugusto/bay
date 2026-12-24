@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `bay pin` of a package whose releases GitHub's runs prove pushes the re-pin with no tag and says that `bay release`
+  follows once its runs are green: with entries waiting it was refused at the end, its commit left on the branch.
 - `bay audit releases` reads the proof of a run whose artifacts GitHub let expire, 90 days on, by its name, and names a
   tag once where GitHub no longer holds a run it names: each release that old was said to be none bay made.
 - `bay install --force` replaces a file another install put in place, as its help says, and that install no longer

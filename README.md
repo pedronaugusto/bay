@@ -539,7 +539,9 @@ them.
 as the train moves a member: pinned at the tag, tidied, the re-pin named (`- Pins a 0.3.1.`,
 or `- Developed with checker 1.3.0.` for a tool) and committed, then released
 when `[Unreleased]` held entries before it, or gated and pushed with no tag when the re-pin
-is all there is, its entry waiting for the next release.
+is all there is, its entry waiting for the next release. Where GitHub's runs prove the
+package's releases, none has seen the moved pin yet: the re-pin is checked here and pushed
+with no tag, and `bay release` follows once that head's runs are green.
 
 ## The exact Zig
 
@@ -587,7 +589,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay vendor` | Every package the graph and each tool's read and the builds take on this host, into `zig-pkg`; `--all-hosts`, every package any host's build may ask for |
 | `bay release [--dry-run] [--no-push]` | Release the package from its CHANGELOG's `[Unreleased]` section: proved by every job of its release tier green on GitHub, in any run, on the head it is cut from where its `ci/plan.json` has that tier (else gated here and on the machines in `machines.zon`), the version commit configured and built here and landed, and its tag pushed on it over SSH |
 | `bay --workspace release` | Release every member that changed as one batch: version commits landed in dependency order, each pinned at those before it, proved by the green runs of the head it is cut from (or its own gate here) and tagged before the members that pin it |
-| `bay pin [--dry-run] <dependency> <version>` | Move the package onto the release of a dependency or a tool: pinned, named in the CHANGELOG, committed, gated and pushed; released when `[Unreleased]` held entries before |
+| `bay pin [--dry-run] <dependency> <version>` | Move the package onto the release of a dependency or a tool: pinned, named in the CHANGELOG, committed, checked and pushed; released when `[Unreleased]` held entries before, unless GitHub's runs prove its releases: `bay release` follows once theirs are green |
 | `bay locate [--dev]` | The package's directory, or its development build's root |
 | `bay fetch` | Fetch what both builds take on this host, lazy dependencies their configuration asks for included, and the packages the tools are built from |
 | `bay install [--prefix <dir>] [--name <name>] [--force] [<url or dir>]` | Build a package's programs (ReleaseSafe) into `<dir>/bin`, `~/.local/bin` by default; with no source, the package here |
