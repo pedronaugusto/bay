@@ -54,9 +54,6 @@ fn dist(b: *std.Build) void {
 /// cores: 744 s each) and are written here, not measured again: a test added to release.zig,
 /// train.zig, train_plan.zig, workspace.zig, install.zig or prebuilt.zig joins a half here, which
 /// test/release_halves.zig holds every one of them to.
-/// A test root and the names of its tests a half runs, as Zig filters them.
-const Share = struct { root: []const u8, tests: []const []const u8 };
-
 const release_halves_list = [2][]const Share{
     &.{
         .{ .root = "test/release.zig", .tests = &.{
@@ -73,6 +70,7 @@ const release_halves_list = [2][]const Share{
             "a release's GitHub Release is finished at its tag wherever the default branch stands, the latest only where no later version is tagged",
             "a release on GitHub carries a release-<file> its proving run lists past the first page of its artifacts",
             "bay pin moves a tool onto its release, which the CHANGELOG names as what the package is developed with",
+            "bay pin pushes a re-pin of a package GitHub's runs prove with no tag, its entries released once that head's runs are green",
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a workspace's train releases its members in order, each pinned at the release before it, whatever each says of its own gate",
@@ -89,12 +87,15 @@ const release_halves_list = [2][]const Share{
             "a train's dry run refuses a member not on its remote's default branch, as its run does",
             "a train's plan refuses a release under way where its run does: entries waiting in its [Unreleased] section",
             "a train names a release under way's re-pins in its own section, in its plan and its run, and tags it",
+            "a train's dry run is refused while a train runs in the workspace, whose copies it would build in",
         } },
         .{ .root = "test/install.zig", .tests = &.{
             "an install replaces a program that is running, and names what still runs from the install before",
             "commit pins of one package are ordered by its history: a fix's commit and a release diverge, a commit containing both is selected",
             "a development build runs what it builds in the package's directory, wherever bay is run from",
             "bay names its version, the one its manifest gives",
+            "an update of an install replaces no file bay did not install",
+            "an install that stops part way is recorded with every file it was to put in place, and --force takes another's file",
         } },
         .{ .root = "test/prebuilt.zig", .tests = &.{
             "a build brings the prebuilts it takes: one not lazy before it runs, a lazy one only when its configuration asks for it",
@@ -129,6 +130,8 @@ const release_halves_list = [2][]const Share{
             "bay audit releases names each tag since the first proved release that bay release did not make, and the ones before it once",
             "bay audit releases names once the tags cut from a head that holds no ci/plan.json, whose jobs it does not read, and holds them to the rest",
             "a release whose git fails to reach its remote twice, as a network briefly not there, is released at the third try",
+            "a package whose releases are tagged with no v goes on from the last one, which is not taken for a release under way",
+            "bay audit releases in a shallow clone that lacks the head a release is cut from says so, and passes once its history is there",
         } },
         .{ .root = "test/train.zig", .tests = &.{
             "a train run again builds only the release commits whose inputs changed since its plan built them, and forgets them once it releases everything",
@@ -158,6 +161,8 @@ const release_halves_list = [2][]const Share{
             "a development build that fetches lazy packages while it configures builds the package under development where bay forked it",
             "bay writes its manual: a command's page, or every page into a directory as man finds them",
             "a Zig killed before it exits is named with its signal, so no build fails without a sentence",
+            "an install made at a release is updated to the newest release on its line",
+            "an install of a directory builds with the packages its paths name, as they are now, and with its overrides",
         } },
         .{ .root = "test/prebuilt.zig", .tests = &.{
             "bay update moves a prebuilt to another URL as bay add checks it; bay outdated and bay licenses say what they read of it",
@@ -179,6 +184,9 @@ const release_halves_list = [2][]const Share{
         } },
     },
 };
+
+/// A test root and the names of its tests a half runs, as Zig filters them.
+const Share = struct { root: []const u8, tests: []const []const u8 };
 
 /// bay's development: its tests, on shakedown, under preflight's gate.
 pub fn dev(b: *std.Build, tools: type) void {
