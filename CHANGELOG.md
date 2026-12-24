@@ -31,6 +31,9 @@
 
 ### Fixed
 
+- `bay audit` reads the advisories of a package whose repository was renamed or moved to another owner since it was
+  pinned, and a release goes on where the package's own was: bay asks GitHub's API again where it says the repository is
+  now, on the API alone, so the token goes nowhere else. The first answer ended the command with `answered 301`.
 - A `build.zig.zon` with a float std's reader does not take (`0x.p1`, `0.0_05e94`), or nested deeper than the stack, no
   longer stops bay, a fetched package's among them. bay reads a manifest as Zig does, from its syntax tree: a field it does
   not read is parsed and held to nothing more, one it reads is refused where it is given twice, and so is a manifest nested

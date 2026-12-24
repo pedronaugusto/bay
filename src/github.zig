@@ -190,9 +190,26 @@ fn fail(a: std.mem.Allocator, problem: *Problem, comptime format: []const u8, ar
     return error.GitHub;
 }
 
-/// An answer of GitHub's API: its status, its body, and the next page its `Link` header names,
-/// if any.
-const Answer = struct { status: std.http.Status, body: []const u8, next: ?[]const u8 = null };
+/// An answer of GitHub's API: its status, its body, the next page its `Link` header names, and
+/// where its `Location` header sends the request, if any.
+const Answer = struct { status: std.http.Status, body: []const u8, next: ?[]const u8 = null, location: ?[]const u8 = null };
+
+/// The most redirects a request follows on the API, as `download.get` does.
+const most_redirects = 3;
+
+/// Whether `url` is of the API at `api.base`: the only place the token goes.
+fn onApi(api: Api, url: []const u8) bool {
+    return std.mem.startsWith(u8, url, api.base) and (url.len == api.base.len or url[api.base.len] == '/');
+}
+
+/// Whether `status` says the resource is at the answer's `Location`, which GitHub's API answers
+/// for a repository renamed or moved to another owner, its new place named by its id.
+fn moved(status: std.http.Status) bool {
+    return switch (status) {
+        .moved_permanently, .found, .temporary_redirect, .permanent_redirect => true,
+        else => false,
+    };
+}
 
 /// One request with the token and GitHub's media type; the answer's body is
 /// kept up to 1 MiB, which is all a release's JSON or an error says.
@@ -201,9 +218,24 @@ fn request(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
 }
 
 /// `url` asked by `method`, with `payload` where there is one, its answer's body kept whole up to
-/// `most` bytes: a longer one is refused, and one shorter than its answer declares, as
-/// `download.get` refuses it.
+/// `most` bytes. An answer that sends the request to another place on the API (a repository
+/// renamed since its URL was written) is followed there, asked the same; one that sends it off
+/// the API is refused, naming the place: the token goes nowhere else.
 fn answered(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const u8, content_type: []const u8, most: usize, problem: *Problem) Error!Answer {
+    var at = url;
+    for (0..most_redirects + 1) |_| {
+        const answer = try answeredAt(api, method, at, payload, content_type, most, problem);
+        if (!moved(answer.status)) return answer;
+        const to = answer.location orelse return answer;
+        if (!onApi(api, to)) return fail(api.a, problem, "{s} sends bay off the API, to {s}", .{ at, to });
+        at = to;
+    }
+    return fail(api.a, problem, "{s} is redirected more than {d} times", .{ url, most_redirects });
+}
+
+/// One place of `answered`, asked: a body longer than `most` is refused, and one shorter than its
+/// answer declares, as `download.get` refuses it.
+fn answeredAt(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const u8, content_type: []const u8, most: usize, problem: *Problem) Error!Answer {
     const a = api.a;
     // A payload (a release's program) adds a second for each 64 KiB it sends.
     const sends: u32 = @intCast(@min(if (payload) |sent| sent.len / (64 << 10) else 0, std.math.maxInt(u32)));
@@ -221,7 +253,7 @@ fn answered(api: Api, method: std.http.Method, url: []const u8, payload: ?[]cons
     };
 }
 
-/// One try of `answered`.
+/// One try of `answeredAt`.
 fn askOnce(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const u8, content_type: []const u8, most: usize, problem: *Problem) anyerror!Answer {
     const a = api.a;
     const headers = [_]std.http.Header{
@@ -239,7 +271,8 @@ fn askOnce(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
             .authorization = if (api.token.len == 0) .omit else .{ .override = try a.print("Bearer {s}", .{api.token}) },
         },
         .extra_headers = &headers,
-        // A redirect is answered, not followed: the token goes only to the host asked.
+        // A redirect is answered, not followed by std, which would take the token wherever it
+        // leads: `answered` follows one on the API alone.
         .redirect_behavior = .unhandled,
     });
     defer asked.deinit();
@@ -258,6 +291,7 @@ fn askOnce(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
     // reads as a body that lasts until the connection closes.
     if (status == .no_content) response.head.content_length = 0;
     const whole = download.declared(&response.head);
+    const location = if (response.head.location) |to| try a.dupe(u8, to) else null;
     var next: ?[]const u8 = null;
     var fields = response.head.iterateHeaders();
     while (fields.next()) |field| if (std.ascii.eqlIgnoreCase(field.name, "link")) {
@@ -269,7 +303,7 @@ fn askOnce(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const
         else => |e| return e,
     };
     if (whole) |bytes| if (body.len != bytes) return fail(a, problem, "{s} sent {d} of the {d} bytes it declared before its connection ended", .{ url, body.len, bytes });
-    return .{ .status = status, .body = body, .next = next };
+    return .{ .status = status, .body = body, .next = next, .location = location };
 }
 
 /// A workflow run as bay reads it: which commit it ran on, where it stands, and how it ended.
@@ -408,9 +442,7 @@ fn listing(api: Api, comptime T: type, comptime read: anytype, comptime what: []
             else => return fail(a, problem, "{s} answered " ++ what ++ " bay cannot read ({t})", .{ url, err }),
         });
         const next = answer.next orelse return held.items;
-        if (!std.mem.startsWith(u8, next, api.base) or (next.len > api.base.len and next[api.base.len] != '/')) {
-            return fail(a, problem, "{s} names its next page off the API, at {s}", .{ url, next });
-        }
+        if (!onApi(api, next)) return fail(a, problem, "{s} names its next page off the API, at {s}", .{ url, next });
         url = next;
     }
 }
@@ -566,8 +598,19 @@ pub fn artifactZip(api: Api, repository: []const u8, id: u64, limit: u64, proble
 }
 
 fn artifactLocation(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const u8 {
+    const url = try api.a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api.base, repository, id });
+    var at = url;
+    // A place still on the API is a renamed repository's, asked in turn; one off it is the storage.
+    for (0..most_redirects + 1) |_| {
+        at = try artifactLocationAt(api, at, problem);
+        if (!onApi(api, at)) return at;
+    }
+    return fail(api.a, problem, "{s} is redirected more than {d} times", .{ url, most_redirects });
+}
+
+/// Where the answer at `url` on the API sends its download.
+fn artifactLocationAt(api: Api, url: []const u8, problem: *Problem) Error![]const u8 {
     const a = api.a;
-    const url = try a.print("{s}/repos/{s}/actions/artifacts/{d}/zip", .{ api.base, repository, id });
     const Ask = struct {
         fn once(on: Api, at: []const u8) anyerror!struct { status: std.http.Status, location: ?[]const u8 } {
             const headers = [_]std.http.Header{
@@ -889,6 +932,74 @@ test "a repository's advisories are read past the first hundred, each page the c
     try std.testing.expectEqual(null, elsewhere.failed);
     try std.testing.expectError(error.GitHub, refused);
     try std.testing.expect(std.mem.find(u8, problem.what, "names its next page off the API, at https://elsewhere.invalid/") != null);
+}
+
+/// A server on the loopback that sends `answers` in turn, one connection each, `{api}` in one
+/// standing for the server's URL. For a test.
+const Answers = struct {
+    loopback: download.Loopback,
+    thread: std.Thread,
+
+    fn start(a: std.mem.Allocator, answers: []const []const u8) !*Answers {
+        const io = std.testing.io;
+        const s = try a.create(Answers);
+        s.loopback = try .init(io);
+        errdefer s.loopback.deinit(io);
+        const base = try s.loopback.url(a);
+        const written = try a.alloc([]const u8, answers.len);
+        for (answers, written) |answer, *one| one.* = try std.mem.replaceOwned(u8, a, answer, "{api}", base);
+        s.thread = try std.Thread.spawn(.{}, serve, .{ s, written });
+        return s;
+    }
+
+    fn serve(s: *Answers, answers: []const []const u8) void {
+        for (answers) |answer| s.loopback.answer(std.testing.io, answer);
+    }
+
+    /// Ends the server of `answers` answers. Each one no request took is taken by a connection
+    /// made here and closed, so the server never waits for a request bay did not make.
+    fn stop(s: *Answers, answers: usize) !void {
+        const io = std.testing.io;
+        for (0..answers) |_| {
+            const wake = try s.loopback.server.borrow().socket.address.connect(io, .{ .mode = .stream });
+            wake.close(io);
+        }
+        s.thread.join();
+        s.loopback.deinit(io);
+    }
+};
+
+/// An answer of 200 with `body`, whose connection ends with it.
+fn okAnswer(comptime body: []const u8) []const u8 {
+    return std.fmt.comptimePrint("HTTP/1.1 200 OK\r\ncontent-length: {d}\r\nconnection: close\r\n\r\n", .{body.len}) ++ body;
+}
+
+test "a repository renamed since its URL was written is asked where GitHub says it is now, on the API alone" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    var client: download.Client = try .init(a, io, &environ);
+    defer client.deinit();
+    var problem: Problem = .{};
+    const renamed = try Answers.start(a, &.{
+        "HTTP/1.1 301 Moved Permanently\r\nlocation: {api}/repositories/7/security-advisories\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        comptime okAnswer("[{\"ghsa_id\":\"GHSA-1\"}]"),
+    });
+    const base = try renamed.loopback.url(a);
+    const read = advisories(.{ .client = &client, .a = a, .base = base, .token = "t" }, "o/old", &problem);
+    try renamed.stop(2);
+    if (read) |_| {} else |_| std.debug.print("{s}\n", .{problem.what});
+    try std.testing.expectEqual(1, (try read).len);
+    try std.testing.expectEqualStrings("GHSA-1", (try read)[0].ghsa_id);
+
+    // A place off the API is never asked: the token goes nowhere else.
+    const elsewhere = try Answers.start(a, &.{"HTTP/1.1 301 Moved Permanently\r\nlocation: https://elsewhere.invalid/repositories/7\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"});
+    const refused = advisories(.{ .client = &client, .a = a, .base = try elsewhere.loopback.url(a), .token = "t" }, "o/old", &problem);
+    try elsewhere.stop(1);
+    try std.testing.expectError(error.GitHub, refused);
+    try std.testing.expect(std.mem.endsWith(u8, problem.what, "sends bay off the API, to https://elsewhere.invalid/repositories/7"));
 }
 
 test "an answer whose connection ends before the body it declares is refused, a listing's page and a single one alike" {
