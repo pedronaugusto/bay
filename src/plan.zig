@@ -83,7 +83,7 @@ pub fn parse(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Parsed {
 fn refused(a: std.mem.Allocator, plan: Plan) error{OutOfMemory}!?[]const u8 {
     if (!isName(plan.workflow)) return try a.print("its workflow \"{s}\" is no workflow's file name", .{plan.workflow});
     if (std.mem.count(u8, plan.proof, tier_field) != 1 or std.mem.count(u8, plan.proof, commit_field) != 1 or !isName(try plan.artifact(a, "t", "c")))
-        return try a.print("its proof \"{s}\" is no artifact's name with " ++ tier_field ++ " and " ++ commit_field ++ " once each in it", .{plan.proof});
+        return try a.print("its proof \"{s}\" is no artifact's name with {s} and {s} once each in it", .{ plan.proof, tier_field, commit_field });
     for (plan.tiers, 0..) |tier, n| {
         if (!isName(tier.name)) return try a.print("\"{s}\" is no tier's name", .{tier.name});
         for (plan.tiers[0..n]) |earlier| if (std.mem.eql(u8, earlier.name, tier.name)) return try a.print("it lists the tier {s} twice", .{tier.name});
