@@ -256,6 +256,32 @@ test "several urls are pinned, then tidied once" {
     try std.testing.expect(std.mem.count(u8, pinned, "?ref=v0.2.0#") == 2);
 }
 
+test "a dependency named to a workspace's upgrade moves in the members that pin it, and one none pins is refused before any runs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    try releaseLib(&f, &.{"0.1.1"}, null);
+    // core, which pins nothing, goes before app, which ships it and pins lib.
+    try f.package("core", "core", "0.1.0", "", &.{}, "");
+    try f.application("app", ".core = .{ .path = \"../core\" },", &.{}, "pub fn main() void {}");
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#v0.1.0", .{repository.url}) })));
+    try f.write(".", "bay.work", ".{ .members = .{ \"core\", \"app\" } }\n");
+    const before = try manifestOf(&f, "app");
+    const unknown = try f.bay(".", &.{ "--workspace", "upgrade", "lib", "nothing" });
+    try std.testing.expect(refused(unknown));
+    try std.testing.expect(std.mem.find(u8, unknown.stderr, "nothing is a dependency of no member") != null);
+    try std.testing.expectEqualStrings(before, try manifestOf(&f, "app"));
+    for ([_][]const u8{ "upgrade", "update" }) |command| {
+        try f.write("app", "build.zig.zon", before);
+        try std.testing.expect(succeeded(try f.bay(".", &.{ "--workspace", command, "lib" })));
+        try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), "?ref=v0.1.1#") != null);
+    }
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "--workspace", "remove", "lib" })));
+    try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), ".lib = ") == null);
+}
+
 test "two commands that write pins in one package at once take turns, and both pins are written" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

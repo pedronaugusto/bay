@@ -197,10 +197,15 @@ const Audit = struct {
     };
 };
 
+/// What `--workspace` hands a member with a name to move or drop: another member may be the one
+/// that pins it.
+const if_pinned_help = "A name this package does not pin has nothing to do here, as one member of a workspace's";
+
 const Remove = struct {
     dev: bool = false,
     tool: bool = false,
     tidy: bool = true,
+    if_pinned: bool = false,
     name: []const u8,
     pub const spec: ensign.Spec(@This()) = .{
         .about = "Drop a dependency",
@@ -209,6 +214,7 @@ const Remove = struct {
             .dev = .{ .help = "From .dev_dependencies, where the name is in .dependencies too" },
             .tool = .{ .help = "From .tools, and from no other list" },
             .tidy = .{ .help = "Tidy after writing; --no-tidy leaves it to a later bay tidy, as --workspace does until every member is written" },
+            .if_pinned = .{ .hidden = true, .help = if_pinned_help },
             .name = .{ .positional = true },
         },
     };
@@ -216,9 +222,11 @@ const Remove = struct {
 
 const Names = struct {
     tidy: bool = true,
+    if_pinned: bool = false,
     names: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{ .options = .{
         .tidy = .{ .help = "Tidy after writing; --no-tidy leaves it to a later bay tidy, as --workspace does until every member is written" },
+        .if_pinned = .{ .hidden = true, .help = if_pinned_help },
         .names = .{ .positional = true, .value_name = "NAME", .help = "The dependencies to move; every one when none is named" },
     } };
 };
@@ -226,9 +234,11 @@ const Names = struct {
 /// `bay update`'s: `Names`, a prebuilt's name followed by the URL it moves to.
 const Update = struct {
     tidy: bool = true,
+    if_pinned: bool = false,
     names: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{ .options = .{
         .tidy = .{ .help = "Tidy after writing; --no-tidy leaves it to a later bay tidy, as --workspace does until every member is written" },
+        .if_pinned = .{ .hidden = true, .help = if_pinned_help },
         .names = .{ .positional = true, .value_name = "NAME", .help = "The dependencies to move, every one when none is named; a prebuilt's name followed by the bay+https:// URL it moves to" },
     } };
 };
@@ -321,16 +331,49 @@ pub fn main(init: std.process.Init) !void {
     std.process.exit(code);
 }
 
-/// Leaves tidying to the caller when `cli`'s command writes pins; whether it does.
-fn deferTidy(cli: *Cli) bool {
+/// `cli`, whose command writes pins, as each member of a workspace runs it: tidying left to the
+/// caller, and a name the member does not pin nothing to do there. Whether the command is one.
+fn writesPins(cli: *Cli) bool {
     switch (cli.command.?) { // safe: dispatch runs only with a command
         .add => |*args| args.tidy = false,
-        .remove => |*args| args.tidy = false,
-        .update => |*args| args.tidy = false,
-        .upgrade => |*args| args.tidy = false,
+        .remove => |*args| {
+            args.tidy = false;
+            args.if_pinned = true;
+        },
+        inline .update, .upgrade => |*args| {
+            args.tidy = false;
+            args.if_pinned = args.names.len != 0;
+        },
         else => return false,
     }
     return true;
+}
+
+/// Refuses a name `command` moves or drops in a workspace that none of its members pins, before
+/// any member runs: each of them passes over a name of another's.
+fn pinnedBySome(io: Io, a: std.mem.Allocator, command: std.meta.Child(@FieldType(Cli, "command"))) !void {
+    const names: []const []const u8 = switch (command) {
+        .remove => |args| try a.dupe([]const u8, &.{args.name}),
+        inline .update, .upgrade => |args| args.names,
+        else => return,
+    };
+    if (names.len == 0) return;
+    // Outside a workspace, and for a manifest bay cannot read, the run says why itself.
+    const members = try workspace.all(io, a, try Io.Dir.cwd().realPathFileAlloc(io, ".", a)) orelse return;
+    const manifests = try a.alloc(manifest.Manifest, members.len);
+    for (manifests, members) |*parsed, member| {
+        const text = (try intake.readFile(io, Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ member, "build.zig.zon" }), a, .fromRaw(1 << 20))).readForParse();
+        parsed.* = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            else => return,
+        };
+    }
+    for (names) |name| {
+        if (prebuilt.handles(name)) continue; // the URL the prebuilt named before it moves to
+        for (manifests) |parsed| {
+            if (pins(parsed, name)) break;
+        } else try say.fail(io, "{s} is a dependency of no member", .{name});
+    }
 }
 
 /// The name of `command` where making or committing a manifest is what it is for, so `--locked`
@@ -367,8 +410,10 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         const jobs = try each.jobsAtOnce(io, environ, cli.jobs);
         // A command that writes pins writes every member before any tidies: a member
         // tidied first would resolve against members not yet moved, and refuse them.
-        const writes = deferTidy(&member);
+        const writes = writesPins(&member);
+        if (writes) try pinnedBySome(io, a, command);
         const code = try each.run(io, a, environ, jobs, try ensign.render(Cli, a, member));
+        if (writes and code != 0) try say.note(io, "the members written before this stopped are not tidied: run it again once it is mended, or bay --workspace tidy", .{});
         if (!writes or code != 0) return code;
         member.command = .{ .tidy = .{} };
         return each.run(io, a, environ, jobs, try ensign.render(Cli, a, member));
@@ -768,8 +813,8 @@ fn edit(env: Env, command: std.meta.Child(@FieldType(Cli, "command"))) !u8 {
     const tidy_after, const made: ?[:0]const u8 = switch (command) {
         .add => |args| .{ args.tidy, try add(env, args) },
         .remove => |args| .{ args.tidy, try removeCommand(env, args) },
-        .update => |args| .{ args.tidy, try update(env, args.names) },
-        .upgrade => |args| .{ args.tidy, try upgrade(env, args.names) },
+        .update => |args| .{ args.tidy, try update(env, args.names, args.if_pinned) },
+        .upgrade => |args| .{ args.tidy, try upgrade(env, args.names, args.if_pinned) },
         else => unreachable, // unreachable: dispatch gives it these alone
     };
     const text = made orelse return 1;
@@ -1249,7 +1294,9 @@ fn removeCommand(env: Env, args: Remove) !?[:0]const u8 {
     const target = args.name;
     const only: ?manifest.Kind = if (args.dev) .dev else if (args.tool) .tool else null;
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    const kind = removedFrom(parsed, target, only) orelse if (only) |named|
+    const kind = removedFrom(parsed, target, only) orelse if (args.if_pinned)
+        return try env.readManifest()
+    else if (only) |named|
         try say.fail(env.io, "no {s} in .{s}", .{ target, named.field() })
     else
         try say.fail(env.io, "{s} is in none of .dependencies, .dev_dependencies and .tools", .{target});
@@ -1279,15 +1326,16 @@ fn removedFrom(parsed: manifest.Manifest, name: []const u8, only: ?manifest.Kind
 /// A prebuilt follows no ref either: its name followed by a `bay+` URL moves it there,
 /// downloaded and checked as `bay add` checks it, by the publisher its pin names. A tool's own
 /// pin moves so; what is inside the tool, its next release moves.
-fn update(env: Env, names: []const []const u8) !?[:0]const u8 {
+fn update(env: Env, names: []const []const u8, if_pinned: bool) !?[:0]const u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    // Each name given must be a dependency, in some list; a URL, the prebuilt named before it.
+    // Each name given must be a dependency, in some list, or with `if_pinned` may be another
+    // member's; a URL, the prebuilt named before it.
     for (names, 0..) |name, i| {
         if (prebuilt.handles(name)) {
             if (i == 0 or prebuilt.handles(names[i - 1])) try say.fail(env.io, "{s}: a URL follows the name of the prebuilt it moves", .{name});
             continue;
         }
-        if (!pins(parsed, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
+        if (!if_pinned and !pins(parsed, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
     }
     var text = try env.readManifest();
     for (manifest.Kind.all) |kind| {
@@ -1378,10 +1426,10 @@ fn newestFor(env: Env, packages: *store.Store, scratch: []const u8, name: []cons
 /// bare commit, in the list or lists it is in, leaving out what its newest
 /// release retracts. None is moved back (`newestFor`). All are written, then the
 /// package is tidied once. A repository without a release tag stays as it is.
-fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
+fn upgrade(env: Env, names: []const []const u8, if_pinned: bool) !?[:0]const u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
     for (names) |name| {
-        if (!pins(parsed, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
+        if (!if_pinned and !pins(parsed, name)) try say.fail(env.io, "{s} is not a dependency", .{name});
     }
     var text = try env.readManifest();
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
@@ -1565,12 +1613,18 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
         else => return error.TestUnexpectedResult,
     };
     upgrade_all.workspace = false;
-    try std.testing.expect(deferTidy(&upgrade_all));
+    try std.testing.expect(writesPins(&upgrade_all));
     const written = try ensign.render(Cli, a, upgrade_all);
     try std.testing.expectEqual(2, written.len);
     try std.testing.expectEqualStrings("--no-tidy", written[1]);
     var listing: Cli = .{ .command = .list };
-    try std.testing.expect(!deferTidy(&listing));
+    try std.testing.expect(!writesPins(&listing));
+    // One named may be another member's.
+    var upgrade_one: Cli = .{ .command = .{ .upgrade = .{ .names = &.{"dep"} } } };
+    try std.testing.expect(writesPins(&upgrade_one));
+    const named = try ensign.render(Cli, a, upgrade_one);
+    try std.testing.expectEqual(4, named.len);
+    for ([_][]const u8{ "upgrade", "--no-tidy", "--if-pinned", "dep" }, named) |expected, got| try std.testing.expectEqualStrings(expected, got);
     try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "install", "--list", "--update" }, .{}));
     // One list at a time.
     try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "add", "--dev", "--tool", "../gate" }, .{}));

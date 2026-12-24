@@ -38,6 +38,9 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `bay --workspace update`, `upgrade` and `remove` of a name act in the members that pin it, and refuse one none of them
+  pins before any member runs: the first member that did not pin it failed, and those that ship it were skipped. A run
+  that stops says that the members it had written are not tidied.
 - Two commands that write a package's pins at once (`bay add` in two terminals) take turns, so both pins are written:
   each wrote the manifest it had read with its own change, and one was lost.
 - Two projects that each check a NuGet package with a cloak of their own checkout build it in turn and each run their
