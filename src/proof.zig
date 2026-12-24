@@ -36,6 +36,7 @@ const std = @import("std");
 const aegis = @import("aegis");
 const almanac = @import("almanac");
 const Io = std.Io;
+const download = @import("download.zig");
 const github = @import("github.zig");
 const say = @import("say.zig");
 const changelog = @import("changelog.zig");
@@ -489,7 +490,6 @@ pub fn seen(api: github.Api, repository: []const u8, sha: []const u8, name: []co
 }
 
 test "a tier's proof is a run of the repository's own code: another repository's, green and listed first, counts for nothing" {
-    const download = @import("download.zig");
     // GitHub on the loopback, a connection a request: the ci tier's artifact is of run 1, of
     // another repository's code, and run 2, the release tier's of run 1 alone. Both runs are green.
     const Fake = struct {
@@ -915,7 +915,8 @@ fn dispatchedSince(io: Io, a: std.mem.Allocator) ![]const u8 {
     return out.written();
 }
 
-/// How many looks for a dispatched run before GitHub is taken to show none.
+/// How many looks a run is given to show itself: for a dispatched run to be listed, for one
+/// going to list a job, and for GitHub to answer about either.
 const looks_for_run = 40;
 
 const Running = struct {
@@ -926,6 +927,8 @@ const Running = struct {
     queued_looks: u32 = 0,
     /// How many looks in a row it listed no job (`look`).
     unlisted_looks: u32 = 0,
+    /// How many looks in a row GitHub refused, or did not answer.
+    refused_looks: u32 = 0,
 };
 
 const State = union(enum) {
@@ -980,14 +983,16 @@ pub fn warm(io: Io, a: std.mem.Allocator, api: github.Api, heads: []const Head, 
 }
 
 /// One look at a head whose run was dispatched: its run found, or what it holds of the runners
-/// read from its jobs, until they have all ended.
+/// read from its jobs, until they have all ended. A run GitHub says nothing of in
+/// `looks_for_run` looks, refused among them, is let go, so the batch always ends.
 fn step(io: Io, api: github.Api, head: Head, state: *State) !void {
     var problem: github.Problem = .{};
     switch (state.*) {
         .looking => |*looking| {
-            const shown = github.newestRun(api, head.repository, head.ref, head.sha, looking.since, &problem) catch |err| {
+            const shown = github.newestRun(api, head.repository, head.ref, head.sha, looking.since, &problem) catch |err| refused: {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                return say.note(io, "{s}: {s}; looking again", .{ head.name, problem.what });
+                try say.note(io, "{s}: {s}", .{ head.name, problem.what });
+                break :refused null;
             };
             const found = shown orelse {
                 looking.looks += 1;
@@ -1003,8 +1008,13 @@ fn step(io: Io, api: github.Api, head: Head, state: *State) !void {
         .running => |*running| {
             const job_list = github.jobs(api, head.repository, running.id, &problem) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                return say.note(io, "{s}: {s}; looking again", .{ head.name, problem.what });
+                running.refused_looks += 1;
+                if (running.refused_looks < looks_for_run) return say.note(io, "{s}: {s}; looking again", .{ head.name, problem.what });
+                try say.note(io, "{s}: {s}; its ci run was read in none of {d} looks, and is left to end by itself", .{ head.name, problem.what, looks_for_run });
+                state.* = .done;
+                return;
             };
+            running.refused_looks = 0;
             switch (look(running, job_list)) {
                 .going => {},
                 .ended => state.* = .done,
@@ -1015,6 +1025,28 @@ fn step(io: Io, api: github.Api, head: Head, state: *State) !void {
             }
         },
         .pending, .done => {},
+    }
+}
+
+test "a run GitHub answers nothing of is let go after as many looks as a dispatched run is looked for" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    var client: download.Client = try .init(a, io, &environ);
+    defer client.deinit();
+    // An API at no URL: every look is refused, and none leaves the machine.
+    const api: github.Api = .{ .client = &client, .a = a, .base = "", .token = "t" };
+    const head: Head = .{ .name = "a", .repository = "o/a", .workflow = "ci.yml", .ref = "main", .sha = "0000000000000000000000000000000000000000", .tier = "ci", .demand = .{ .jobs = 1 } };
+    for ([_]State{ .{ .looking = .{ .since = "" } }, .{ .running = .{ .id = 1 } } }) |started| {
+        var state = started;
+        for (1..looks_for_run) |_| {
+            try step(io, api, head, &state);
+            try std.testing.expectEqual(std.meta.activeTag(started), std.meta.activeTag(state));
+        }
+        try step(io, api, head, &state);
+        try std.testing.expectEqual(.done, std.meta.activeTag(state));
     }
 }
 

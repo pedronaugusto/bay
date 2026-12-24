@@ -38,6 +38,9 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- A train that warms its members' caches ends where GitHub stops answering it (a token revoked, an outage): a run it
+  can read nothing of in forty looks is left to end by itself, where the train looked again for good, and every other
+  train on the machine waited behind it.
 - `bay release` and the train go on from a version tagged `1.2.0` as from one tagged `v1.2.0`, and `bay pin` finds a
   dependency's version under either: a package tagged with no `v` was taken for a release under way, and its released
   version could be tagged again at another commit.
