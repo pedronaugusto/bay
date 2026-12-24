@@ -399,18 +399,20 @@ pub fn readRepositories(a: std.mem.Allocator, body: []const u8) ![]const []const
 /// The repositories `owner` holds, `owner/name` each, all of whose runs take the account's
 /// runners. With a token of `owner`'s, every one (`GET /user/repos?affiliation=owner`), private
 /// ones included; else, or with another user's token, the public ones (`GET /users/{owner}/repos`).
+/// An owner is one name whatever its case, as GitHub takes it: a remote's URL may write it in
+/// another than GitHub answers.
 pub fn repositories(api: Api, owner: []const u8, problem: *Problem) Error![]const []const u8 {
     const a = api.a;
     var held: std.ArrayList([]const u8) = .empty;
     const prefix = try a.print("{s}/", .{owner});
     if (api.token.len != 0) {
         for (try listing(api, []const u8, readRepositories, "repositories", "{s}/user/repos?affiliation=owner", .{api.base}, problem)) |name| {
-            if (std.mem.startsWith(u8, name, prefix)) try held.append(a, name);
+            if (std.ascii.startsWithIgnoreCase(name, prefix)) try held.append(a, name);
         }
     }
     if (held.items.len == 0) {
         for (try listing(api, []const u8, readRepositories, "repositories", "{s}/users/{s}/repos?type=owner", .{ api.base, owner }, problem)) |name| {
-            if (std.mem.startsWith(u8, name, prefix)) try held.append(a, name);
+            if (std.ascii.startsWithIgnoreCase(name, prefix)) try held.append(a, name);
         }
     }
     return held.items;
@@ -481,12 +483,20 @@ pub fn hasRuns(api: Api, repository: []const u8, problem: *Problem) Error!bool {
     }) != 0;
 }
 
-/// The runs of `repository` going now, queued or in progress.
+/// The runs of `repository` going now, queued or in progress, each once. The queued ones are
+/// asked first: a run that starts between the two answers is then in both, where the other
+/// order would leave it out of both.
 pub fn runsGoing(api: Api, repository: []const u8, problem: *Problem) Error![]const Run {
     const a = api.a;
     var going: std.ArrayList(Run) = .empty;
-    for ([_][]const u8{ "in_progress", "queued" }) |status| {
-        try going.appendSlice(a, try listing(api, Run, readRuns, "runs", "{s}/repos/{s}/actions/runs?status={s}", .{ api.base, repository, status }, problem));
+    for ([_][]const u8{ "queued", "in_progress" }) |status| {
+        for (try listing(api, Run, readRuns, "runs", "{s}/repos/{s}/actions/runs?status={s}", .{ api.base, repository, status }, problem)) |one| {
+            for (going.items) |*held| {
+                if (held.id != one.id) continue;
+                held.* = one;
+                break;
+            } else try going.append(a, one);
+        }
     }
     return going.items;
 }
@@ -1000,6 +1010,33 @@ test "a repository renamed since its URL was written is asked where GitHub says 
     try elsewhere.stop(1);
     try std.testing.expectError(error.GitHub, refused);
     try std.testing.expect(std.mem.endsWith(u8, problem.what, "sends bay off the API, to https://elsewhere.invalid/repositories/7"));
+}
+
+test "a run that starts between the two looks at what is going is counted once, and an owner is matched whatever its case" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    var client: download.Client = try .init(a, io, &environ);
+    defer client.deinit();
+    var problem: Problem = .{};
+    // Run 5 is queued at the first look and in progress at the second.
+    const started = try Answers.start(a, &.{
+        comptime okAnswer("{\"workflow_runs\":[{\"id\":5,\"head_sha\":\"0f1e\",\"status\":\"queued\"}]}"),
+        comptime okAnswer("{\"workflow_runs\":[{\"id\":5,\"head_sha\":\"0f1e\",\"status\":\"in_progress\"},{\"id\":6,\"head_sha\":\"0f1e\",\"status\":\"in_progress\"}]}"),
+    });
+    const going = runsGoing(.{ .client = &client, .a = a, .base = try started.loopback.url(a), .token = "" }, "o/r", &problem);
+    try started.stop(2);
+    try std.testing.expectEqual(2, (try going).len);
+    try std.testing.expectEqual(5, (try going)[0].id);
+    try std.testing.expectEqualStrings("in_progress", (try going)[0].status.?);
+
+    const owned = try Answers.start(a, &.{comptime okAnswer("[{\"full_name\":\"Owner/one\"},{\"full_name\":\"other/two\"}]")});
+    const names = repositories(.{ .client = &client, .a = a, .base = try owned.loopback.url(a), .token = "" }, "owner", &problem);
+    try owned.stop(1);
+    try std.testing.expectEqual(1, (try names).len);
+    try std.testing.expectEqualStrings("Owner/one", (try names)[0]);
 }
 
 test "an answer whose connection ends before the body it declares is refused, a listing's page and a single one alike" {
