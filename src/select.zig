@@ -146,9 +146,24 @@ pub fn select(a: Allocator, loader: anytype, roots: []const Pin, mains: []const 
     for (roots) |pin| try frontier.append(a, pin.place);
     // Every revision read by hash, by selection key.
     var reached: std.array_hash_map.String(std.ArrayList(Revision)) = .empty;
+    // Every way a hash is pinned: one content may be pinned at a release's tag, at another commit
+    // of the same files and at an archive of them, and each says how its package is ordered.
+    var pinned: std.array_hash_map.String(void) = .empty;
     while (frontier.pop()) |place| {
-        if (graph.read.contains(place.key())) continue;
+        const known = graph.read.get(place.key());
+        const again = switch (place) {
+            .directory => known != null,
+            .remote => |remote| (try pinned.getOrPut(a, try a.print("{s} {s}", .{ remote.hash, remote.url }))).found_existing,
+        };
+        if (again) continue;
         const revision = try loader.load(place);
+        if (known) |one| {
+            const selection = graph.keys.get(place.key()).?; // safe: every place read has its key
+            if (graph.mains.contains(selection)) continue;
+            if (saysMore({}, revision, one)) try graph.read.put(a, place.key(), revision);
+            try reached.getPtr(selection).?.append(a, revision); // safe: a hash read is reached
+            continue;
+        }
         const identity = try revision.identity.key(a);
         const selection = if (graph.mains.contains(identity)) identity else try selectionKey(a, revision, identity, options.coexist);
         try graph.read.put(a, place.key(), revision);
@@ -206,12 +221,17 @@ const Newest = union(enum) { revision: Revision, problem: Problem };
 /// as `decide` decides. When any is a commit pin, the newest commit: the one that
 /// contains every other, a release counting as the commit its tag names, whatever
 /// versions their manifests say; commits that no one of them contains are refused,
-/// each named, and never one picked.
-fn newest(a: Allocator, loader: anytype, candidates: []const Revision, chosen: []const []const u8) !Newest {
+/// each named, and never one picked. One content pinned in several ways is one revision, the
+/// commits it is pinned at all ordered; the way that says most (`saysMore`) is the one given.
+fn newest(a: Allocator, loader: anytype, reached: []Revision, chosen: []const []const u8) !Newest {
+    std.mem.sort(Revision, reached, {}, saysMore);
+    const candidates: []const Revision = reached;
     const name = candidates[0].identity.name;
+    if (sameContent(candidates)) return .{ .revision = candidates[0] };
     if (released(candidates)) {
         var top: std.ArrayList(Revision) = .empty;
         for (candidates) |candidate| {
+            if (holds(top.items, candidate.place)) continue;
             if (top.items.len != 0) switch (candidate.version.order(top.items[0].version)) {
                 .gt => top.clearRetainingCapacity(),
                 .eq => {},
@@ -224,26 +244,52 @@ fn newest(a: Allocator, loader: anytype, candidates: []const Revision, chosen: [
     }
     var commits: std.ArrayList(Commit) = .empty;
     var by_commit: std.array_hash_map.String(Revision) = .empty;
-    var archive: ?Revision = null;
     for (candidates) |candidate| {
-        const commit = candidate.commit orelse {
-            archive = candidate;
-            continue;
-        };
+        const commit = candidate.commit orelse continue;
         const entry = try by_commit.getOrPut(a, commit.id);
         if (entry.found_existing) continue;
         entry.value_ptr.* = candidate;
         try commits.append(a, commit);
     }
-    // A commit pin is among them (`released`), so some candidate has a commit.
-    const first = by_commit.values()[0];
-    if (archive) |other| return .{ .problem = .{ .unordered = .{ .name = name, .commit = first, .other = other } } };
-    if (commits.items.len == 1) return .{ .revision = first };
+    // A commit pin is among them (`released`), so some candidate has a commit. An archive of a
+    // content pinned at a commit too is that commit's.
+    for (candidates) |candidate| if (candidate.commit == null and !holds(by_commit.values(), candidate.place))
+        return .{ .problem = .{ .unordered = .{ .name = name, .commit = by_commit.values()[0], .other = candidate } } };
+    if (commits.items.len == 1) return .{ .revision = by_commit.values()[0] };
     const heads = try loader.heads(candidates[0].identity, commits.items);
-    if (heads.len == 1) return .{ .revision = by_commit.get(heads[0]).? }; // safe: heads are commits asked about
-    const diverged = try a.alloc(Revision, heads.len);
-    for (diverged, heads) |*revision, id| revision.* = by_commit.get(id).?; // safe: as above
-    return .{ .problem = .{ .diverged = .{ .name = name, .heads = diverged } } };
+    const newer = try a.alloc(Revision, heads.len);
+    for (newer, heads) |*revision, id| revision.* = by_commit.get(id).?; // safe: heads are commits asked about
+    if (sameContent(newer)) return .{ .revision = newer[0] };
+    return .{ .problem = .{ .diverged = .{ .name = name, .heads = newer } } };
+}
+
+/// Whether a pin as `x` is says more of its content than one as `y` is: a release's tag before a
+/// commit, a commit before an archive. Two that say as much are told apart by their URLs, so
+/// which is given never depends on which was read first.
+fn saysMore(_: void, x: Revision, y: Revision) bool {
+    const rank = struct {
+        fn of(revision: Revision) u8 {
+            if (revision.commit == null) return 2;
+            return if (revision.release) 0 else 1;
+        }
+    }.of;
+    if (rank(x) != rank(y)) return rank(x) < rank(y);
+    return switch (x.place) {
+        .directory => false,
+        .remote => |remote| y.place == .remote and std.mem.lessThan(u8, remote.url, y.place.remote.url),
+    };
+}
+
+/// Whether `revisions` are pins of one content.
+fn sameContent(revisions: []const Revision) bool {
+    for (revisions) |revision| if (!std.mem.eql(u8, revision.place.key(), revisions[0].place.key())) return false;
+    return true;
+}
+
+/// Whether one of `revisions` is the content at `place`.
+fn holds(revisions: []const Revision, place: Place) bool {
+    for (revisions) |revision| if (std.mem.eql(u8, revision.place.key(), place.key())) return true;
+    return false;
 }
 
 /// Whether every revision of a package is ordered by its version: none is a commit pin.
@@ -412,8 +458,14 @@ const Table = struct {
 
     fn load(table: *Table, place: Place) !Revision {
         table.loads += 1;
-        for (table.revisions) |revision| if (std.mem.eql(u8, revision.place.key(), place.key())) return revision;
-        return error.NotFound;
+        const at_hash = for (table.revisions) |revision| {
+            if (std.mem.eql(u8, revision.place.key(), place.key())) break revision;
+        } else return error.NotFound;
+        // One content pinned in more ways than one is a revision for each URL.
+        if (place == .remote) for (table.revisions) |revision| {
+            if (std.mem.eql(u8, revision.place.key(), place.key()) and std.mem.eql(u8, revision.place.remote.url, place.remote.url)) return revision;
+        };
+        return at_hash;
     }
 
     fn heads(table: *Table, _: Identity, commits: []const Commit) ![]const []const u8 {
@@ -735,6 +787,43 @@ test "releases alone are selected by version, and history is never asked" {
     try std.testing.expectEqual(null, graph.problem);
     try std.testing.expectEqualStrings("t2", graph.resolve(hashed("t1")).?.place.key());
     try std.testing.expectEqual(0, table.asked);
+}
+
+test "one content pinned at a release, at a later commit of the same files and as an archive is each of them, in any order" {
+    const Way = struct {
+        fn pin(revision: Revision) Pin {
+            return .{ .key = revision.identity.name, .place = revision.place };
+        }
+    };
+    // k, after v0.5.0's t, changes no file the package ships, so its hash is t's.
+    var tagged = at("c", "0.5.0", "h", "t", true, &.{});
+    tagged.place.remote.url = "git+https://example.org/c?ref=v0.5.0#t";
+    var later = at("c", "0.5.0", "h", "k", false, &.{});
+    later.place.remote.url = "git+https://example.org/c#k";
+    var archived = rev("c", 7, "0.5.0", "h", &.{});
+    archived.place.remote.url = "https://example.org/c.tar.gz";
+    const next = at("c", "0.6.0", "c6", "t6", true, &.{});
+    const a_ = rev("a", 1, "1.0.0", "a", &.{Way.pin(tagged)});
+    const b = rev("b", 2, "1.0.0", "b", &.{Way.pin(later)});
+    const d = rev("d", 3, "1.0.0", "d", &.{Way.pin(archived)});
+    const parents = [_]Table.Parents{ .{ "t6", &.{"k"} }, .{ "k", &.{"t"} } };
+    const pins = [_]Pin{ pinTo("a", "a"), pinTo("b", "b"), pinTo("d", "d") };
+    for ([_][3]usize{ .{ 0, 1, 2 }, .{ 0, 2, 1 }, .{ 1, 0, 2 }, .{ 1, 2, 0 }, .{ 2, 0, 1 }, .{ 2, 1, 0 } }) |order| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const roots = [_]Pin{ pins[order[0]], pins[order[1]], pins[order[2]] };
+        // Alone it is one package, whose pin the release's tag names, and no history is asked.
+        var alone: Table = .{ .revisions = &.{ tagged, later, archived, a_, b, d }, .parents = &parents };
+        const one = try select(arena.allocator(), &alone, &roots, &.{}, .{});
+        try std.testing.expectEqual(null, one.problem);
+        try std.testing.expectEqualStrings("git+https://example.org/c?ref=v0.5.0#t", one.resolve(hashed("h")).?.place.remote.url);
+        try std.testing.expectEqual(0, alone.asked);
+        // Beside 0.6.0 it is 0.5.0 still, on another line than the newest commit's release.
+        var beside: Table = .{ .revisions = &.{ tagged, later, archived, a_, b, d, next }, .parents = &parents };
+        const two = try select(arena.allocator(), &beside, &(roots ++ [_]Pin{pinTo("c", "c6")}), &.{}, .{});
+        try std.testing.expect(two.problem.? == .incompatible);
+        try std.testing.expectEqualStrings("0.5.0", try arena.allocator().print("{f}", .{two.problem.?.incompatible.wanted}));
+    }
 }
 
 test "a commit pin beside a pin of no commit is refused: history cannot place an archive" {
