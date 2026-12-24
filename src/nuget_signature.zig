@@ -120,20 +120,25 @@ fn holds(bytes: []const u8, sha256: [32]u8) bool {
 }
 
 /// The tool: from the project's own cloak when it lists one, else from bay's; a fetched one
-/// built the first time it is wanted and kept by its hash.
+/// built the first time it is wanted and kept by its hash, a checkout's built each time, from
+/// what it holds now, and kept by its path (`checkoutTool`).
 fn toolPath(c: Context) ![]const u8 {
     const io = c.io;
     const a = c.a;
     const tools = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, c.environ), "tools" });
     try Io.Dir.cwd().createDirPath(io, tools);
     const remote: struct { url: []const u8, hash: []const u8, zig: []const u8 } = switch (c.cloak orelse Cloak{ .remote = .{ .url = pinned.url, .hash = pinned.hash } }) {
-        .path => |path| return build(c, tools, path, c.zig, try std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-checkout{s}", .{ tool_name, program_ending }) })),
+        .path => |path| {
+            const lock = try alone(io, a, tools);
+            defer lock.close(io);
+            return build(c, tools, path, c.zig, try checkoutTool(a, tools, path));
+        },
         .remote => |r| .{ .url = r.url, .hash = r.hash, .zig = if (c.cloak == null) try toolchain.path(io, a, c.environ, pinned.zig) else c.zig },
     };
     const tool = try std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-{s}{s}", .{ tool_name, remote.hash, program_ending }) });
     if (try exists(io, tool)) return tool;
-    // One build at a time: another bay building waits here, then finds that build's tool.
-    const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ tools, "build.lock" }), .{ .lock = .exclusive });
+    // Another bay building waits here, then finds that build's tool.
+    const lock = try alone(io, a, tools);
     defer lock.close(io);
     if (try exists(io, tool)) return tool;
     try say.note(io, "building {s} from cloak {s}, once", .{ tool_name, remote.hash });
@@ -153,6 +158,19 @@ fn toolPath(c: Context) ![]const u8 {
     const work = try std.Io.Dir.path.join(a, &.{ tools, "build" });
     try Io.Dir.cwd().deleteTree(io, work);
     return cleared(io, work, unpackAndBuild(c, tools, tarball, work, remote.zig, tool));
+}
+
+/// The lock of the one build at a time in `tools`, whose scratch every build there fills.
+fn alone(io: Io, a: std.mem.Allocator, tools: []const u8) !Io.File {
+    return Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ tools, "build.lock" }), .{ .lock = .exclusive });
+}
+
+/// Where the tool of the cloak checked out at `path` is kept in `tools`: by a digest of the
+/// path, so a project's check is of its own checkout, never of another project's.
+fn checkoutTool(a: std.mem.Allocator, tools: []const u8, path: []const u8) ![]const u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(path, &digest, .{});
+    return std.Io.Dir.path.join(a, &.{ tools, try a.print("{s}-checkout-{x}{s}", .{ tool_name, digest[0..8], program_ending }) });
 }
 
 /// The cloak in `tarball` unpacked under `work` and built into `tool`.
@@ -261,6 +279,15 @@ test "the check's program is taken by the name Zig installs it under, on each sy
         try testing.expectEqualStrings(installed, try a.print("{s}{s}", .{ tool_name, programEnding(host.os, host.arch) }));
     }
     try testing.expectEqualStrings("cloak-nuget-check.exe", tool_name ++ comptime programEnding(.windows, .x86_64));
+}
+
+test "each checkout of cloak has a tool of its own, the same one each time" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const one = try checkoutTool(a, "tools", "/one/cloak");
+    try testing.expectEqualStrings(one, try checkoutTool(a, "tools", "/one/cloak"));
+    try testing.expect(!std.mem.eql(u8, one, try checkoutTool(a, "tools", "/two/cloak")));
 }
 
 fn projectWith(a: std.mem.Allocator, deps: []const u8) !manifest.Manifest {
