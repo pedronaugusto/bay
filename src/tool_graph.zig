@@ -616,6 +616,11 @@ test "a tool by path is copied again when its files change, and not before" {
     try p.dir().writeFile(p.io, .{ .sub_path = "app/gate/src/root.zig", .data = "// edited\n" });
     try std.testing.expectEqualStrings(path, try (try toolsOf(&p))[0].write());
     try std.testing.expectEqualStrings("// edited\n", try p.dir().readFileAlloc(p.io, source, a, .limited(1 << 16)));
+    // A file made one its build can run, its contents as they were.
+    if (!std.Io.File.Permissions.has_executable_bit) return;
+    try p.dir().setFilePermissions(p.io, "app/gate/src/root.zig", .executable_file, .{});
+    _ = try (try toolsOf(&p))[0].write();
+    try std.testing.expect((try p.dir().statFile(p.io, source, .{})).permissions.toMode() & 0o100 != 0);
 }
 
 test "a tool built from the package's own directory is refused, and so is one with no manifest" {

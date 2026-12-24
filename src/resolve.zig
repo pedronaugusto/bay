@@ -479,7 +479,7 @@ fn exists(io: Io, path: []const u8) !bool {
 }
 
 /// A digest of the files `copyTree` copies from `root`: each one's path, kind and contents (a
-/// link's target), in path order, so the same tree digests the same whatever order its
+/// link's target), and whether it can be run where the system says so, in path order, so the same tree digests the same whatever order its
 /// directory lists it in.
 pub fn treeDigest(io: Io, a: std.mem.Allocator, root: []const u8) !u64 {
     var dir = try Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
@@ -495,7 +495,11 @@ pub fn treeDigest(io: Io, a: std.mem.Allocator, root: []const u8) !u64 {
         }
         var one = std.hash.Wyhash.init(@backingInt(entry.kind));
         switch (entry.kind) {
-            .file => try digestFile(io, dir, entry.path, &one),
+            .file => {
+                try digestFile(io, dir, entry.path, &one);
+                if (Io.File.Permissions.has_executable_bit)
+                    one.update(&.{@intFromBool((try dir.statFile(io, entry.path, .{})).permissions.toMode() & 0o100 != 0)});
+            },
             .sym_link => {
                 var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
                 one.update(buffer[0..try intake.readLink(dir, io, entry.path, &buffer)]);

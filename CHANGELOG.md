@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- A file of a member or of a tool at a path that is made executable is so in the copy a build is made from: only a change
+  of its contents made the copy again, so a build that ran it kept failing.
 - The Zig bay installs is held to the name Zig signs for the version and system asked for: the signature was held to the
   file the download index named, so an index naming another of Zig's builds had it installed as the one asked for.
 - `ZIG`, and the zig an entry of `PATH` holds, may be a path from here: bay ran it so in other directories, and the first
