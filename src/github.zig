@@ -31,6 +31,9 @@ test "a GitHub remote names its repository in each form; another host or a deepe
 /// A program a release carries, under the name a download asks for.
 pub const Asset = struct { name: []const u8, bytes: []const u8 };
 
+/// The name of a release's sums.
+pub const sums_name = "SHA256SUMS";
+
 /// The `SHA256SUMS` a release carries beside its programs: each program's
 /// SHA-256 and its name, as `sha256sum` writes and `sha256sum -c` checks,
 /// sorted by name.
@@ -89,6 +92,20 @@ pub const Release = struct {
         /// `uploaded` once GitHub has all of it; `starter` where its upload was cut off, a file no
         /// one can download whose name takes no other upload until it is deleted.
         state: []const u8 = "uploaded",
+        /// How many bytes it is; null where an answer leaves it out.
+        size: ?u64 = null,
+        /// `sha256:` and the SHA-256 of its bytes; nullable, for one uploaded before GitHub kept it.
+        digest: ?[]const u8 = null,
+
+        /// Whether it is `bytes`, by its digest, or by its size alone where GitHub holds none.
+        fn is(held: Held, bytes: []const u8) bool {
+            const digest = held.digest orelse return (held.size orelse bytes.len) == bytes.len;
+            const named = "sha256:";
+            if (!std.mem.startsWith(u8, digest, named)) return false;
+            var own: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(bytes, &own, .{});
+            return std.mem.eql(u8, digest[named.len..], &std.fmt.bytesToHex(own, .lower));
+        }
     };
 };
 
@@ -105,8 +122,10 @@ pub const Problem = struct { what: []const u8 = "" };
 /// The release for `tag` in `repository`, made with `notes` where GitHub holds
 /// none, and given each of `assets` it does not hold whole yet: a run that stopped
 /// part way is finished, never made twice, an upload it left cut off deleted and
-/// sent again. A release that is not `latest` (a patch on an older line) leaves
-/// the repository's latest release as it is. Returns the release's page.
+/// sent again. Where `assets` hold its sums and GitHub does not yet, a program it holds whole
+/// with other bytes (another build of it) is sent again too, so the sums are of what it holds.
+/// A release that is not `latest` (a patch on an older line) leaves the repository's latest
+/// release as it is. Returns the release's page.
 pub fn publish(api: Api, repository: []const u8, tag: []const u8, notes: []const u8, latest: bool, assets: []const Asset, problem: *Problem) Error![]const u8 {
     const a = api.a;
     const at_tag = try a.print("{s}/repos/{s}/releases/tags/{s}", .{ api.base, repository, tag });
@@ -121,15 +140,20 @@ pub fn publish(api: Api, repository: []const u8, tag: []const u8, notes: []const
     };
     // `upload_url` is a URI template: the part before `{?name,label}` takes the name.
     const upload = release.upload_url[0 .. std.mem.findScalar(u8, release.upload_url, '{') orelse release.upload_url.len];
+    const sums_wait = for (release.assets) |one| {
+        if (std.mem.eql(u8, one.name, sums_name) and std.mem.eql(u8, one.state, "uploaded")) break false;
+    } else for (assets) |asset| {
+        if (std.mem.eql(u8, asset.name, sums_name)) break true;
+    } else false;
     for (assets) |asset| {
         const held: ?Release.Held = for (release.assets) |one| {
             if (std.mem.eql(u8, one.name, asset.name)) break one;
         } else null;
         if (held) |one| {
-            if (std.mem.eql(u8, one.state, "uploaded")) continue;
-            const cut_off = try a.print("{s}/repos/{s}/releases/assets/{d}", .{ api.base, repository, one.id });
-            const gone = try request(api, .DELETE, cut_off, null, "application/json", problem);
-            if (gone.status != .no_content and gone.status != .not_found) return fail(a, problem, "deleting {s}, whose upload was cut off, answered {d}: {s}", .{ asset.name, @backingInt(gone.status), gone.body });
+            if (std.mem.eql(u8, one.state, "uploaded") and (!sums_wait or one.is(asset.bytes))) continue;
+            const stale = try a.print("{s}/repos/{s}/releases/assets/{d}", .{ api.base, repository, one.id });
+            const gone = try request(api, .DELETE, stale, null, "application/json", problem);
+            if (gone.status != .no_content and gone.status != .not_found) return fail(a, problem, "deleting {s}, to send it again, answered {d}: {s}", .{ asset.name, @backingInt(gone.status), gone.body });
         }
         if (!safeName(asset.name)) return fail(a, problem, "{s} is no name a release asset can take", .{asset.name});
         const url = try a.print("{s}?name={s}", .{ upload, asset.name });
@@ -757,80 +781,110 @@ test "a look at GitHub whose connection goes silent is unanswered at its deadlin
     try std.testing.expect(std.mem.find(u8, problem.what, "did not answer within 200ms") != null);
 }
 
+/// A server on the loopback answering one connection's requests in turn, which it keeps open
+/// after each, as GitHub's API does: each answer sent as it is written here. Keeps each
+/// request's line and what it sent.
+const KeptServer = struct {
+    server: Io.net.Server,
+    answers: []const []const u8,
+    a: std.mem.Allocator,
+    asked: std.ArrayList(struct { line: []const u8, sent: []const u8 }) = .empty,
+    /// What stopped `serve`, for the test to fail on.
+    failed: ?anyerror = null,
+
+    /// `publish` of v1.0.0 with `assets`, to a GitHub that holds the release with the `held`
+    /// ones (as its answer lists them) and answers what is asked after it with `answers`; each
+    /// request's line is one of `lines`, the release asked for first.
+    fn finishes(held: []const u8, assets: []const Asset, answers: []const []const u8, lines: []const []const u8) !void {
+        const io = std.testing.io;
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        // What the server's thread keeps is an arena of its own.
+        var kept_arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer kept_arena.deinit();
+        var environ: std.process.Environ.Map = .init(a);
+        const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
+        const server = try loopback.listen(io, .{});
+        const base = try a.print("http://127.0.0.1:{d}", .{server.socket.address.getPort()});
+        const release = try a.print("{{\"id\":8,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"page\",\"assets\":[{s}]}}", .{ base, held });
+        const first = try a.print("HTTP/1.1 200 OK\r\ncontent-length: {d}\r\n\r\n{s}", .{ release.len, release });
+        var kept_server: KeptServer = .{ .server = server, .a = kept_arena.allocator(), .answers = try std.mem.concat(a, []const u8, &.{ &.{first}, answers }) };
+        defer kept_server.server.deinit(io);
+        var client: download.Client = try .init(a, io, &environ);
+        const thread = try std.Thread.spawn(.{}, KeptServer.serve, .{&kept_server});
+        var problem: Problem = .{};
+        const page = publish(.{ .client = &client, .a = a, .base = base, .token = "t", .deadline = .literal("5s") }, "o/r", "v1.0.0", "Notes.", true, assets, &problem);
+        // Closes the connection, which ends the server where it waits for a request bay did not make.
+        client.deinit();
+        thread.join();
+        if (page) |_| {} else |_| std.debug.print("{s}\n", .{problem.what});
+        try std.testing.expectEqualStrings("page", try page);
+        try std.testing.expectEqual(null, kept_server.failed);
+        try std.testing.expectEqual(lines.len, kept_server.asked.items.len);
+        for (lines, kept_server.asked.items) |line, one| {
+            try std.testing.expectEqualStrings(line, one.line);
+            // An upload sends the whole of the file it names.
+            for (assets) |asset| if (std.mem.startsWith(u8, line, try a.print("POST /upload?name={s} ", .{asset.name}))) try std.testing.expectEqualStrings(asset.bytes, one.sent);
+        }
+    }
+
+    fn serve(s: *KeptServer) void {
+        s.answer() catch |err| {
+            s.failed = err;
+        };
+    }
+
+    fn answer(s: *KeptServer) !void {
+        const io = std.testing.io;
+        const stream = try s.server.accept(io);
+        defer stream.close(io);
+        var in: [16 * 1024]u8 = undefined;
+        var reader = stream.reader(io, &in);
+        var out: [4096]u8 = undefined;
+        var writer = stream.writer(io, &out);
+        for (s.answers) |said| {
+            var head: std.ArrayList(u8) = .empty;
+            while (!std.mem.endsWith(u8, head.items, "\r\n\r\n")) try head.append(s.a, try reader.interface.takeByte());
+            const named = "content-length: ";
+            const length: usize = if (std.ascii.findIgnoreCase(head.items, named)) |at| length: {
+                const rest = head.items[at + named.len ..];
+                break :length try std.fmt.parseUnsigned(usize, rest[0..std.mem.findScalar(u8, rest, '\r').?], 10); // safe: the head ends in one
+            } else 0;
+            const sent = try s.a.alloc(u8, length);
+            try reader.interface.readSliceAll(sent);
+            try s.asked.append(s.a, .{ .line = head.items[0..std.mem.findScalar(u8, head.items, '\r').?], .sent = sent }); // safe: as above
+            try writer.interface.writeAll(said);
+            try writer.interface.flush();
+        }
+    }
+};
+
+const asked_for = "GET /repos/o/r/releases/tags/v1.0.0 HTTP/1.1";
+const deleted = "HTTP/1.1 204 No Content\r\n\r\n";
+const uploaded_whole = "HTTP/1.1 201 Created\r\ncontent-length: 2\r\n\r\n{}";
+
 test "a release's file whose upload was cut off is deleted and sent again, and one GitHub has whole is left" {
-    // A server on the loopback answering one connection's requests in turn, which it keeps open
-    // after each, as GitHub's API does: each answer sent as it is written here. Keeps each
-    // request's line and what it sent.
-    const KeptServer = struct {
-        server: Io.net.Server,
-        answers: []const []const u8,
-        a: std.mem.Allocator,
-        asked: std.ArrayList(struct { line: []const u8, sent: []const u8 }) = .empty,
-        /// What stopped `serve`, for the test to fail on.
-        failed: ?anyerror = null,
+    try KeptServer.finishes("{\"id\":21,\"name\":\"whole\",\"state\":\"uploaded\"},{\"id\":22,\"name\":\"program\",\"state\":\"starter\"}", &.{ .{ .name = "whole", .bytes = "w" }, .{ .name = "program", .bytes = "all of it" } }, &.{ deleted, uploaded_whole }, &.{ asked_for, "DELETE /repos/o/r/releases/assets/22 HTTP/1.1", "POST /upload?name=program HTTP/1.1" });
+}
 
-        fn serve(s: *@This()) void {
-            s.answer() catch |err| {
-                s.failed = err;
-            };
-        }
-
-        fn answer(s: *@This()) !void {
-            const io = std.testing.io;
-            const stream = try s.server.accept(io);
-            defer stream.close(io);
-            var in: [16 * 1024]u8 = undefined;
-            var reader = stream.reader(io, &in);
-            var out: [4096]u8 = undefined;
-            var writer = stream.writer(io, &out);
-            for (s.answers) |said| {
-                var head: std.ArrayList(u8) = .empty;
-                while (!std.mem.endsWith(u8, head.items, "\r\n\r\n")) try head.append(s.a, try reader.interface.takeByte());
-                const named = "content-length: ";
-                const length: usize = if (std.ascii.findIgnoreCase(head.items, named)) |at| length: {
-                    const rest = head.items[at + named.len ..];
-                    break :length try std.fmt.parseUnsigned(usize, rest[0..std.mem.findScalar(u8, rest, '\r').?], 10); // safe: the head ends in one
-                } else 0;
-                const sent = try s.a.alloc(u8, length);
-                try reader.interface.readSliceAll(sent);
-                try s.asked.append(s.a, .{ .line = head.items[0..std.mem.findScalar(u8, head.items, '\r').?], .sent = sent }); // safe: as above
-                try writer.interface.writeAll(said);
-                try writer.interface.flush();
-            }
-        }
-    };
-
-    const io = std.testing.io;
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    // What the server's thread keeps is an arena of its own.
-    var kept_arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer kept_arena.deinit();
-    var environ: std.process.Environ.Map = .init(a);
-    const loopback: Io.net.IpAddress = try .parse("127.0.0.1", 0);
-    const server = try loopback.listen(io, .{});
-    const base = try a.print("http://127.0.0.1:{d}", .{server.socket.address.getPort()});
-    const release = try a.print("{{\"id\":8,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"page\",\"assets\":[{{\"id\":21,\"name\":\"whole\",\"state\":\"uploaded\"}},{{\"id\":22,\"name\":\"program\",\"state\":\"starter\"}}]}}", .{base});
-    var kept_server: KeptServer = .{ .server = server, .a = kept_arena.allocator(), .answers = &.{
-        try a.print("HTTP/1.1 200 OK\r\ncontent-length: {d}\r\n\r\n{s}", .{ release.len, release }),
-        "HTTP/1.1 204 No Content\r\n\r\n",
-        "HTTP/1.1 201 Created\r\ncontent-length: 2\r\n\r\n{}",
-    } };
-    defer kept_server.server.deinit(io);
-    var client: download.Client = try .init(a, io, &environ);
-    const thread = try std.Thread.spawn(.{}, KeptServer.serve, .{&kept_server});
-    var problem: Problem = .{};
-    const page = publish(.{ .client = &client, .a = a, .base = base, .token = "t", .deadline = .literal("5s") }, "o/r", "v1.0.0", "Notes.", true, &.{ .{ .name = "whole", .bytes = "w" }, .{ .name = "program", .bytes = "all of it" } }, &problem);
-    // Closes the connection, which ends the server where it waits for a request bay did not make.
-    client.deinit();
-    thread.join();
-    if (page) |_| {} else |_| std.debug.print("{s}\n", .{problem.what});
-    try std.testing.expectEqualStrings("page", try page);
-    try std.testing.expectEqual(null, kept_server.failed);
-    try std.testing.expectEqual(3, kept_server.asked.items.len);
-    for ([_][]const u8{ "GET /repos/o/r/releases/tags/v1.0.0 HTTP/1.1", "DELETE /repos/o/r/releases/assets/22 HTTP/1.1", "POST /upload?name=program HTTP/1.1" }, kept_server.asked.items) |line, one| try std.testing.expectEqualStrings(line, one.line);
-    try std.testing.expectEqualStrings("all of it", kept_server.asked.items[2].sent);
+test "a release finished with programs built again sums the bytes GitHub holds: one that differs is sent again before its sums are, and none after" {
+    const built = [_]Asset{ .{ .name = "a", .bytes = "abc" }, .{ .name = "b", .bytes = "built again" }, .{ .name = "c", .bytes = "longer than it was" }, .{ .name = sums_name, .bytes = "the sums of the three" } };
+    // GitHub gives the digest of a, which is abc's, and of b, which is not its bytes'; of c, no
+    // digest and another size.
+    const held = "{\"id\":31,\"name\":\"a\",\"size\":3,\"digest\":\"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}," ++
+        "{\"id\":32,\"name\":\"b\",\"size\":11,\"digest\":\"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}," ++
+        "{\"id\":33,\"name\":\"c\",\"size\":4,\"digest\":null}";
+    try KeptServer.finishes(held, &built, &.{ deleted, uploaded_whole, deleted, uploaded_whole, uploaded_whole }, &.{
+        asked_for,
+        "DELETE /repos/o/r/releases/assets/32 HTTP/1.1",
+        "POST /upload?name=b HTTP/1.1",
+        "DELETE /repos/o/r/releases/assets/33 HTTP/1.1",
+        "POST /upload?name=c HTTP/1.1",
+        "POST /upload?name=SHA256SUMS HTTP/1.1",
+    });
+    // Its sums out, a release's programs are what they name: nothing is sent.
+    try KeptServer.finishes(held ++ ",{\"id\":34,\"name\":\"SHA256SUMS\",\"size\":9}", &built, &.{}, &.{asked_for});
 }
 
 test "a repository's advisories are read past the first hundred, each page the cursor its Link names, and a next page off the API is refused unasked" {

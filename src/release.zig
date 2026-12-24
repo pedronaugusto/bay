@@ -1380,7 +1380,7 @@ fn programs(c: Context, tag: []const u8) ![]const github.Asset {
         try assets.append(c.a, .{ .name = name, .bytes = (try intake.readFile(c.io, dir, name, c.a, .fromRaw(512 << 20))).readForParse() });
     }
     if (assets.items.len == 0) try say.fail(c.io, "the dist step put nothing in {s}", .{built});
-    try assets.append(c.a, .{ .name = "SHA256SUMS", .bytes = try github.sums(c.a, assets.items) });
+    try assets.append(c.a, .{ .name = github.sums_name, .bytes = try github.sums(c.a, assets.items) });
     return assets.items;
 }
 

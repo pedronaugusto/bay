@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- A GitHub Release finished by another run has a SHA256SUMS of the programs it holds: one uploaded before, whose bytes
+  are not the ones built again, is replaced while the sums are not out, where the sums named the new build's.
 - `bay pin` of a package whose releases GitHub's runs prove pushes the re-pin with no tag and says that `bay release`
   follows once its runs are green: with entries waiting it was refused at the end, its commit left on the branch.
 - `bay audit releases` reads the proof of a run whose artifacts GitHub let expire, 90 days on, by its name, and names a
