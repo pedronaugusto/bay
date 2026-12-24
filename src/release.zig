@@ -1200,6 +1200,10 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
             }
         } else {
             ran_on = ran.head_sha;
+            // Neither the plan there nor the history from there to the tag can be read in a clone
+            // without it, which would say of a sound release that it lacks both.
+            if (!(try git(c, &.{ "cat-file", "-e", try c.a.print("{s}^{{commit}}", .{ran.head_sha}) })).ok and std.mem.eql(u8, (try git(c, &.{ "rev-parse", "--is-shallow-repository" })).out, "true"))
+                try say.fail(c.io, "{s}: its runs ran on {s}, which this clone, a shallow one, does not hold: bring its history (git fetch --unshallow; in GitHub Actions, actions/checkout with fetch-depth: 0) and audit again", .{ tag.name, abbreviated(ran.head_sha) });
             at_runs = try planAt(c, ran.head_sha);
         }
         // With no plan bay can read, no artifact's name says what the run passed.

@@ -1208,6 +1208,40 @@ test "bay audit releases names each tag since the first proved release that bay 
     try expectContains(off.stderr, "no repository on github.com");
 }
 
+test "bay audit releases in a shallow clone that lacks the head a release is cut from says so, and passes once its history is there" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    try w.package("h", "1.0.0", "");
+    _ = try onGitHub(&w, "h");
+    try w.change("h", "### Fixed\n\n- A fix.\n");
+    // v1.1.0 cut from the head its runs ran on, as bay release cuts it.
+    const base = try w.head("h");
+    try w.f.write("h", "notes.txt", "released\n");
+    try w.git("h", &.{ "add", "." });
+    try w.git("h", &.{ "commit", "--quiet", "-m", "Release v1.1.0" });
+    const page = "https://github.com/o/h/actions/runs/";
+    try w.git("h", &.{ "tag", "--annotate", "v1.1.0", "--message", "v1.1.0\n\nProved-by: " ++ page ++ "11\nProved-by: " ++ page ++ "13\n" });
+    try w.git("h", &.{ "push", "--quiet", "origin", "main", "--tags" });
+    try w.git(".", &.{ "clone", "--quiet", "--depth", "1", "git@github.com:o/h.git", "shallow" });
+    var routes: std.ArrayList(FakeGitHub.Route) = .empty;
+    for ([_][2][]const u8{ .{ "11", "ci" }, .{ "13", "nightly" } }) |run| {
+        try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}/artifacts", .{run[0]}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"artifacts\":[{{\"name\":\"preflight-{s}-{s}\",\"workflow_run\":{{\"id\":{s},\"repository_id\":1,\"head_repository_id\":1}}}}]}}", .{ run[1], base, run[0] }) }}) });
+        try routes.append(a, .{ .target = try a.print("/repos/o/h/actions/runs/{s}", .{run[0]}), .replies = try a.dupe(FakeGitHub.Reply, &.{.{ .status = .ok, .body = try a.print("{{\"id\":{s},\"head_sha\":\"{s}\",\"status\":\"completed\",\"conclusion\":\"success\",\"repository\":{{\"id\":1}},\"head_repository\":{{\"id\":1}}}}", .{ run[0], base }) }}) });
+    }
+    try routes.append(a, .{ .target = "/repos/o/h/releases/tags/v1.1.0", .replies = &.{.{ .status = .ok, .body = "{\"body\":\"" ++ page ++ "11, " ++ page ++ "13\"}" }} });
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    const short = try fake.routed(&w, "shallow", &.{ "audit", "releases" }, "t", routes.items);
+    try std.testing.expect(refused(short));
+    try expectContains(short.stderr, try a.print("v1.1.0: its runs ran on {s}, which this clone, a shallow one, does not hold", .{base[0..12]}));
+    try expectLacks(short.stdout, "holds no ci/plan.json");
+    try w.git("shallow", &.{ "fetch", "--quiet", "--unshallow" });
+    try std.testing.expect(succeeded(try fake.routed(&w, "shallow", &.{ "audit", "releases" }, "t", routes.items)));
+}
+
 test "bay audit releases names once the tags cut from a head that holds no ci/plan.json, whose jobs it does not read, and holds them to the rest" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
