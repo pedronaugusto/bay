@@ -479,8 +479,8 @@ fn exists(io: Io, path: []const u8) !bool {
 }
 
 /// A digest of the files `copyTree` copies from `root`: each one's path, kind and contents (a
-/// link's target), and whether it can be run where the system says so, in path order, so the same tree digests the same whatever order its
-/// directory lists it in.
+/// link's target), and whether it can be run where the system says so, in path order, so the
+/// same tree digests the same whatever order its directory lists it in.
 pub fn treeDigest(io: Io, a: std.mem.Allocator, root: []const u8) !u64 {
     var dir = try Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
     defer dir.close(io);

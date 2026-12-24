@@ -46,7 +46,7 @@ test "a ZIG that is a path from here builds the package, wherever bay runs it an
     const real = try std.Io.Dir.cwd().realPathFileAlloc(f.io, options.zig, f.a);
     try f.folderLink(std.fs.path.dirname(real).?, "zig-here"); // safe: a file's real path has a folder
     const program = std.fs.path.basename(real);
-    // The first build unpacks lib, for which Zig runs in a directory of bay's own.
+    // From the package's directory, then from one below it, where Zig runs above where it is named.
     try f.env.put("ZIG", try std.fs.path.join(f.a, &.{ "..", "zig-here", program }));
     const built = try f.bay("app", &.{ "build", "run" });
     if (!succeeded(built)) std.debug.print("{s}\n", .{built.stderr});

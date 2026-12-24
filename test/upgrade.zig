@@ -314,6 +314,8 @@ test "two commands that write pins in one package at once take turns, and both p
         .argv = &.{ f.bay_path, "add", try f.a.print("{s}#v0.1.0", .{try gitUrl(&f, name)}) },
         .cwd = .{ .path = app },
         .environ_map = &f.env,
+        // The test's own stdout is how it tells the build what it did.
+        .stdout = .ignore,
     });
     for (&added) |*child| try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(f.io));
     const pinned = try manifestOf(&f, "app");
