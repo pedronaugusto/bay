@@ -49,12 +49,22 @@
       "name": "bay release end to end, third part",
       "step": "test-release-3",
       "os": [
-        "macos-latest",
         "windows-latest"
       ],
       "tiers": [
         "nightly"
       ]
+    },
+    {
+      "name": "bay release end to end, third part on macOS",
+      "step": "test-release-3",
+      "os": [
+        "macos-latest"
+      ],
+      "tiers": [
+        "nightly"
+      ],
+      "within": "test (macos-latest, ReleaseSafe)"
     }
   ],
   "git": {

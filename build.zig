@@ -46,16 +46,17 @@ fn dist(b: *std.Build) void {
     }
 }
 
-/// The nightly tier's heavy leg in three fixed parts, which it runs as three jobs on macOS and on
-/// Windows, where the whole leg is past a job's 20 minutes (ci/workflow.json); Linux runs it whole,
-/// in about 6, so the nightly tier fits its jobs: bay release end to end, whose train tests build
-/// every member's tree at each pin they move, and the workspaces, installs and prebuilts, which the
-/// hosted test jobs left no room for (bay main's push run 46189216143, macOS Debug's watchdog at
-/// 7m28s). Two halves took a hosted Windows job 9 and 11 minutes one day and 16 and past its 17 the
-/// next (nightlies 51243142637 and 51609981692), so the parts leave room for a machine half as fast.
-/// They were balanced once from each test's time in that last run, 53 minutes of tests side by side
-/// in six programs, and are written here, not measured again: a test added to release.zig,
-/// train.zig, train_plan.zig, workspace.zig, install.zig or prebuilt.zig joins a part here, which
+/// The nightly tier's heavy leg in three fixed parts, on macOS and on Windows, where the whole leg
+/// is past a job's 20 minutes (ci/workflow.json): three jobs on Windows, and on macOS, whose
+/// runners are few, two and a step in the ReleaseSafe suite's job, so the third part is the
+/// smallest. Linux runs it whole, in about 6, so the nightly tier fits its jobs: bay release end
+/// to end, whose train tests build every member's tree at each pin they move, and the workspaces,
+/// installs and prebuilts, which the hosted test jobs left no room for (bay main's push run
+/// 46189216143, macOS Debug's watchdog at 7m28s). Two halves took a hosted Windows job 9 and 11
+/// minutes one day and 16 and past its 17 the next (nightlies 51243142637 and 51609981692), so the
+/// parts leave room for a machine half as fast. They were balanced once from each test's time in
+/// those runs and are written here, not measured again: a test added to release.zig, train.zig,
+/// train_plan.zig, workspace.zig, install.zig or prebuilt.zig joins a part here, which
 /// test/release_parts.zig holds every one of them to.
 const release_parts_list = [3][]const Share{
     &.{
@@ -77,6 +78,8 @@ const release_parts_list = [3][]const Share{
             "a train run again from another shell, its TERM another, builds no release commit its plan built",
             "a train builds each member on the pins it moved it to, and one that does not build goes no further",
             "a train refuses a development pin on a member it builds at the pin, at a commit the member's origin does not hold",
+            "a train lands each release commit built where its plan built it, so its landing compiles nothing its plan compiled",
+            "a train builds a member's tool from its pin, a member released before it as well, and moves the pin of none",
         } },
         .{ .root = "test/train_plan.zig", .tests = &.{
             "a train's plan pins a member with nothing to release at its release, in every member's tree, as the run does",
@@ -121,12 +124,14 @@ const release_parts_list = [3][]const Share{
             "a train releases a member's maintenance line from its line's branch, and pins its dependents at that patch",
             "what a person changes in a member's tree while a train runs stays there, whether the train refuses the member for it or puts it back",
             "a train releases each member on the green runs of the head it is cut from; one whose runs are not green is refused with nothing of it made, and a member not depending on it is released still",
+            "a train's member whose version commit the remote took keeps it where the remote cannot be read back, and the next train takes it up",
         } },
         .{ .root = "test/train_plan.zig", .tests = &.{
             "a train's plan moves a member it releases in every tree it reaches, as the run does",
             "a train's plan is what its run tags: a first release the manifest's version, a later one its change's",
             "a train's dry run is refused while a train runs in the workspace, whose copies it would build in",
             "a train's plan takes up a release under way as its run does: its version, and the members after it moved onto it",
+            "a train names a release under way's re-pins in its own section, in its plan and its run, and tags it",
         } },
         .{ .root = "test/install.zig", .tests = &.{
             "an install replaces a program that is running, and names what still runs from the install before",
@@ -136,6 +141,7 @@ const release_parts_list = [3][]const Share{
             "an install builds what the package ships, whatever its development pins",
             "bay writes its manual: a command's page, or every page into a directory as man finds them",
             "an install of a directory builds with the packages its paths name, as they are now, and with its overrides",
+            "an install of a name recorded under another prefix is refused, naming that install, unless --force moves it",
         } },
         .{ .root = "test/prebuilt.zig", .tests = &.{
             "a development build brings the prebuilts its tools are built from, a lazy one only when a tool's configuration asks for it, and the package's build none of them",
@@ -170,22 +176,17 @@ const release_parts_list = [3][]const Share{
         .{ .root = "test/train.zig", .tests = &.{
             "a workspace's train releases its members in order, each pinned at the release before it, whatever each says of its own gate",
             "a train's member moves its pin of a batch member from the head that member was cut from onto its version commit, and is released on its own base's runs; a pin of another commit of it is refused, the member put back",
-            "a train builds a member's tool from its pin, a member released before it as well, and moves the pin of none",
-            "a train's member whose version commit the remote took keeps it where the remote cannot be read back, and the next train takes it up",
-            "a train lands each release commit built where its plan built it, so its landing compiles nothing its plan compiled",
         } },
         .{ .root = "test/train_plan.zig", .tests = &.{
             "a train's plan refuses the pins its run refuses: a package no member, pinned at a commit",
             "a train's dry run refuses a member not on its remote's default branch, as its run does",
             "a train's plan refuses a release under way where its run does: entries waiting in its [Unreleased] section",
-            "a train names a release under way's re-pins in its own section, in its plan and its run, and tags it",
             "a train's dry run runs each closing re-pin's generate against the trees being released, and refuses with what it says",
             "a release's graph holds each package at a version under one hash, in the plan and the run",
         } },
         .{ .root = "test/install.zig", .tests = &.{
             "a development build runs what it builds in the package's directory, wherever bay is run from",
             "bay names its version, the one its manifest gives",
-            "an install of a name recorded under another prefix is refused, naming that install, unless --force moves it",
             "a Zig killed before it exits is named with its signal, so no build fails without a sentence",
         } },
         .{ .root = "test/prebuilt.zig", .tests = &.{
