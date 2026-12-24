@@ -979,7 +979,7 @@ fn planTidy(env: Env) !u8 {
     // Resolved in the copy, as the package once tidy writes it: where the build reaches the
     // package itself (its development build's `b.dependency` on it), that is the copy, with
     // tidy's pins, never the package's tree with its pins as they stand, which would hold a
-    // member it pins at two versions, both its tree (shuttle's aegis 0.2.4 and 0.4.0).
+    // member it pins at two versions, both its tree.
     const parsed = try manifest.parse(env.a, tidied.text);
     var planned = env;
     const copy = try tidiedCopy(env, tidied);

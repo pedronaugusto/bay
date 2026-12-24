@@ -436,15 +436,14 @@ test "a train's plan resolves each member as its run on GitHub does: a released 
     const aside = try w.head("lib");
     try w.git("lib", &.{ "push", "--quiet", "origin", "line" });
     try w.git("lib", &.{ "checkout", "--quiet", "main" });
-    // tool, no member, released at a commit pinning lib on that line, as preflight 0.19.0 pins
-    // glint at line/0.8's 348f70.
+    // tool, no member, released at a commit pinning lib on that line.
     try w.package("tool", "0.1.0", "");
     try std.testing.expect(succeeded(try w.f.bay("tool", &.{ "add", try w.f.a.print("{s}#{s}", .{ try w.pinUrl("lib"), aside }) })));
     try w.git("tool", &.{ "add", "." });
     try w.git("tool", &.{ "commit", "--quiet", "-m", "Pin lib on its line" });
     try w.git("tool", &.{ "tag", "--force", "v0.1.0" });
     try w.git("tool", &.{ "push", "--quiet", "--force", "origin", "main", "v0.1.0" });
-    // user ships lib and develops with tool, as gantry ships glint and develops with preflight.
+    // user ships lib and develops with tool.
     try w.package("user", "0.1.0", "");
     for ([_][]const []const u8{ &.{ "add", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("lib")}) }, &.{ "add", "--dev", try w.f.a.print("{s}#v0.1.0", .{try w.pinUrl("tool")}) } }) |args|
         try std.testing.expect(succeeded(try w.f.bay("user", args)));

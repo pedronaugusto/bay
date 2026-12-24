@@ -120,8 +120,7 @@ pub const Store = struct {
 
     fn fetch(store: *Store, remote: select.Place.Remote) !void {
         // Named as it starts: a fetch is the one wait of a build's resolution that the network
-        // sets, and one that took five minutes in a hosted job left no line saying what it was
-        // (relic's ci 50379205725).
+        // sets, and one that takes minutes would leave no line saying what it is.
         try say.note(store.io, "{f}", .{Fetching{ .remote = remote }});
         if (git.handles(remote.url)) {
             const fetched = try git.fetch(store.io, store.a, store.environ, store.zig, try std.Io.Dir.path.join(store.a, &.{ store.unpacked, "git" }), remote.url);

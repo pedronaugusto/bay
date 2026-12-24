@@ -270,8 +270,6 @@ fn contains(list: []const []const u8, item: []const u8) bool {
     return false;
 }
 
-/// The one place of each package: the selected revision's, or the highest hash pinned for a main module.
-/// Between equal versions of a main module, the hash the root names stands for it.
 /// What Zig cannot build as one graph, refused in a sentence: a package that the
 /// built graph has as a directory somewhere and at another place elsewhere (Zig
 /// makes the directory a package of its own beside the other; `.overrides` makes
@@ -351,6 +349,8 @@ fn builtPins(a: std.mem.Allocator, graph: select.Graph) ![]const select.Pin {
     return list.items;
 }
 
+/// The one place of each package: the selected revision's, or the highest hash pinned for a main module.
+/// Between equal versions of a main module, the hash the root names stands for it.
 fn places(a: std.mem.Allocator, graph: select.Graph, chosen: []const []const u8) !std.array_hash_map.String(select.Place) {
     var result: std.array_hash_map.String(select.Place) = .empty;
     for (graph.selected.keys(), graph.selected.values()) |key, revision| try result.put(a, key, revision.place);

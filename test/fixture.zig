@@ -153,8 +153,6 @@ pub const Fixture = struct {
         try f.write(dir, "src/main.zig", main);
     }
 
-    /// A link at `link`, under the fixture, to the folder `target`, absolute, which any
-    /// account makes (`link.folder`).
     /// The tests' Zig installed where bay keeps toolchains, as the version bay was built with,
     /// so that what builds with the Zig a manifest names downloads nothing: its folder linked
     /// there whole, Zig's lib beside it.
@@ -177,6 +175,8 @@ pub const Fixture = struct {
         return std.fs.path.join(f.a, &.{ f.root, try f.dataDir(rest) });
     }
 
+    /// A link at `link`, under the fixture, to the folder `target`, absolute, which any
+    /// account makes (`link.folder`).
     pub fn folderLink(f: *Fixture, target: []const u8, link: []const u8) !void {
         try @import("link").folder(f.io, target, try std.fs.path.join(f.a, &.{ f.root, link }));
     }

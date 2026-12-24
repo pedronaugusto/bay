@@ -1300,7 +1300,7 @@ const release_body_limit = 125_000;
 /// (`release_body_limit`), one line says so in its place and links the section in CHANGELOG.md
 /// at the tag (`anchor`, `changelog.releasedAnchor`), the runs after it: never a part of the
 /// section, which would end mid-entry unsaid, and never a Release refused after the tag is
-/// pushed (relic's 0.30.0 section was 296,390 characters).
+/// pushed.
 fn releaseNotes(a: std.mem.Allocator, notes: []const u8, runs: []const []const u8, repository: []const u8, tag: []const u8, anchor: []const u8) error{OutOfMemory}![]const u8 {
     const proved = if (runs.len == 0) "" else try a.print("\n\nProved by the runs on GitHub of the head it is cut from: {s}", .{try std.mem.join(a, ", ", runs)});
     const whole = try std.mem.concat(a, u8, &.{ notes, proved });
@@ -1322,7 +1322,7 @@ test "a release's notes past what a GitHub Release holds are one line linking it
     const runs: []const []const u8 = &.{"https://github.com/o/relic/actions/runs/1"};
     const fits = try releaseNotes(a, "### Fixed\n\n- A fix.", runs, "o/relic", "v0.30.0", "0300---2026-12-20");
     try std.testing.expectEqualStrings("### Fixed\n\n- A fix.\n\nProved by the runs on GitHub of the head it is cut from: https://github.com/o/relic/actions/runs/1", fits);
-    // relic's 0.30.0: a section of entries past the limit.
+    // A section of entries past the limit.
     var long_section: std.ArrayList(u8) = .empty;
     try long_section.appendSlice(a, "### Changed\n");
     while (long_section.items.len <= release_body_limit) try long_section.appendSlice(a, "\n- An entry of the release, one of hundreds, each a few lines long and every one of them kept.");
@@ -1549,15 +1549,13 @@ fn oneHashEach(c: Context, parsed: manifest.Manifest, before: []const Released) 
     if (wrong.items.len != 0) try say.fail(c.io, "{s}: the graph Zig fetches holds one package at one version under two hashes, which Zig refuses (\"contradictory hash\"), as would any build of the release with Zig alone; bay's forks join them only in bay's builds. Pin each at one release everywhere it is pinned (bay update), and release again", .{try listed(c.a, wrong.items)});
 }
 
-/// A member a train pins at a release before this one: its name, its directory, and the
-/// version of the release, made by the train or there already.
 /// The context a member's turn runs in: every other member the train has not released (`done`
 /// false) named for bay's children (`workspace.pinned_variable`), so they build at its pins and
 /// not from their trees, as its release and its runs on GitHub build them; a member the train
 /// moved is at its version commit, its tree, and is built from the tree. The variable is there
-/// where it names none too: a tool of the member is built from its pin (`workspace.inTrain`). Gantry, developed with
-/// preflight a4c8d3c and gated in the workspace with preflight's tree, had its files made by
-/// preflight 72a0988 and refused, where its run on GitHub reads them with a4c8d3c.
+/// where it names none too: a tool of the member is built from its pin (`workspace.inTrain`).
+/// Built from the workspace's tree instead, the tool would make the member's files as its next
+/// release does, and the member's run on GitHub, which reads them with the pinned one, refuse them.
 fn pinnedFor(c: Context, cars: []const each.Car, car: each.Car, done: []const bool) !Context {
     var list: std.ArrayList(u8) = .empty;
     for (cars, done) |other, released| {
@@ -1600,9 +1598,10 @@ fn pinsFetchable(c: Context, parsed: manifest.Manifest, cars: []const each.Car, 
 /// their version commits (`commits`): each to be made on its checkout's head with its own tidied
 /// pins, those on members before it moved onto theirs too, or made already at the head, a
 /// release under way. The workspace builds those members from their trees, which hides a pin
-/// elsewhere on a commit of one that its release will not contain: gantry, developed with
-/// preflight 0.19.0, which pins glint at line/0.8's 348f70, built in the workspace with glint's
-/// tree and was refused on GitHub, where glint 0.9.0's version commit and 348f70 diverge.
+/// elsewhere on a commit of one that its release will not contain: a member developed with a tool
+/// whose release pins a batch member at a commit of an older line builds in the workspace, with
+/// that member's tree, and is refused on GitHub, where the line's commit and the member's version
+/// commit diverge.
 fn resolvesAsReleased(c: Context, zig: []const u8, car: each.Car, parsed: manifest.Manifest, cars: []const each.Car, versions: []const ?std.SemanticVersion, commits: []const Commits, number: usize) !void {
     var unmade: std.ArrayList(select.Unmade) = .empty;
     for (cars[0 .. number - 1], versions[0 .. number - 1], commits[0 .. number - 1]) |earlier, released, version_commit| {
@@ -1630,6 +1629,8 @@ fn resolvesAsReleased(c: Context, zig: []const u8, car: each.Car, parsed: manife
 /// the commit holds, and whether it is made already, at HEAD (a release under way).
 const Commits = struct { after: manifest.Manifest, made: bool };
 
+/// A member a train pins at a release before this one: its name, its directory, and the
+/// version of the release, made by the train or there already.
 const Released = struct { name: []const u8, directory: []const u8, version: std.SemanticVersion };
 
 fn releasedAs(before: []const Released, name: []const u8) ?Released {
@@ -1922,7 +1923,7 @@ test "a forge's archive names its repository and revision; a known forge's URL b
         try std.testing.expectEqualStrings(case[1], got.repository);
         try std.testing.expectEqualStrings(case[2], got.revision);
     }
-    // review-1029b N9: each passed on its hash.
+    // Each is no archive GitHub serves: the pin's hash alone would let it through.
     for ([_][]const u8{
         "https://github.com//o/r/archive/" ++ commit ++ ".tar.gz",
         "https://github.com/o/r.git?ref=main#" ++ commit,

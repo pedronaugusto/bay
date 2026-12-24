@@ -314,8 +314,7 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
     const pins = [_]struct { []const u8, []const u8, []const u8, []const u8 }{
         .{ "?ref=main", try w.head("dep"), package_hash, "dep (a Zig package at main: a package is released at a version tag) pinned at no release" },
         .{ "?ref=v0.1.0", start, package_hash, "dep (a Zig package: v0.1.0 is no tag at " },
-        // At the tag, by a hash of other content: Zig would take what its cache held under it
-        // (review-1029b m-d).
+        // At the tag, by a hash of other content: Zig would take what its cache held under it.
         .{ "?ref=v0.1.0", try w.head("dep"), package_hash, "dep (its .hash is dep-0.1.0-AAAA" },
         .{ "?ref=main", try w.head("dep"), plain_hash, "dep (no Zig package, at main, which moves" },
         .{ "", try w.head("dep"), plain_hash, "dep (its .hash is N-V-__8AAAA" },
@@ -654,8 +653,7 @@ test "the machine that releases runs the jobs any machine runs, whatever its env
     defer w.deinit();
     try w.package("lib", "0.1.0", "");
     try w.change("lib", "### Fixed\n\n- A fix.\n");
-    // Inherited, it would have left the source checks to a machine that is not there
-    // (review-1029 M4).
+    // Inherited, it would have left the source checks to a machine that is not there.
     try w.f.env.put("PREFLIGHT_PORTABLE", "elsewhere");
     const result = try w.releaseIn("lib", &.{});
     try std.testing.expect(succeeded(result));
@@ -671,7 +669,7 @@ test "a release's gate builds with the Zig the manifest names, never the shell's
     defer w.deinit();
     try w.package("lib", "0.1.0", "");
     try w.change("lib", "### Fixed\n\n- A fix.\n");
-    // A stand-in that passed every build called the gate green (review-1029b N6); this one
+    // A stand-in that passed every build would call the gate green; this one
     // is no program at all, so a gate that took it could not run.
     try w.f.env.put("ZIG", try w.path("no-zig-here"));
     const result = try w.releaseIn("lib", &.{});
@@ -818,7 +816,7 @@ test "a release's GitHub Release is finished at its tag wherever the default bra
     const tokenless = try fake.release(&w, "p", "", &.{});
     try std.testing.expect(succeeded(tokenless));
     const tagged = try w.remoteAt("p", "refs/tags/v1.1.0");
-    // The default branch moves on past the tag (glint's v0.9.0, a line beside main): a change
+    // The default branch moves on past the tag, as beside a maintenance line: a change
     // landed and not released, so no branch's head is the tag.
     try w.change("p", "### Fixed\n\n- A bug.\n");
     try w.git("p", &.{ "push", "--quiet", "origin", "main" });
@@ -1458,16 +1456,14 @@ test "a dry run's tidy resolves the package itself in its copy, with tidy's pins
     const a = arena.allocator();
     var w: World = try .init(a);
     defer w.deinit();
-    // shuttle's shape: shuttle pinned aegis 0.2.4, aegis is a member at its release 0.5.0, and
-    // shuttle develops with shakedown, which depends on shuttle. Here lib pins core 0.1.0, core
-    // is a member at its release 0.1.1, and lib develops with tool, which depends on lib: tool's
-    // lib is the package itself, and its core the member's tree.
+    // lib pins core 0.1.0, core is a member at its release 0.1.1, and lib develops with tool,
+    // which depends on lib: tool's lib is the package itself, and its core the member's tree.
     const loads = struct {
         fn one(comptime name: []const u8) []const u8 {
             return "pub fn build(b: *std.Build) void {\n    _ = b.dependency(\"" ++ name ++ "\", .{});\n";
         }
     };
-    // No build has a `generate` step, as shuttle's package build has none: the dry run
+    // No build has a `generate` step: the dry run
     // configures both builds, the development build among them.
     const no_generate = try std.mem.replaceOwned(u8, a, gate_build, "    b.step(\"generate\", \"Make what follows from the pins\").dependOn(&generated.step);\n", "");
     try w.package("core", "0.1.0", "");

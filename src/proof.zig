@@ -11,8 +11,8 @@
 //! where it is of the repository's own code and ended green (`seen`).
 //!
 //! The runs bay dispatches itself warm a train's members' caches (`warm`), paced to the
-//! account's runners, as a job left queued past its runner's wait is cancelled unrun (almanac
-//! 44324896023). With the account's runners named (`runners.zig`) a run is dispatched only while
+//! account's runners, as a job left queued past its runner's wait is cancelled unrun.
+//! With the account's runners named (`runners.zig`) a run is dispatched only while
 //! what its plan holds at once fits beside the jobs the runs already going still hold, within what
 //! a batch may take of them. What a run going holds is read from GitHub at each look, its jobs
 //! queued or in progress, so the next run starts as the last ones' tails leave room; a run

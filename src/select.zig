@@ -837,10 +837,10 @@ test "a commit pin beside a pin of no commit is refused: history cannot place an
 }
 
 test "a batch's unmade version commit diverges from a dev tool's pin on a commit its head does not contain" {
-    // Today's shape: gantry develops with preflight 0.19.0, a release that pins glint at 348f,
-    // a commit of glint's old line; the batch releases glint 0.9.0, its version commit made on
-    // f77f, which does not contain 348f. Built from glint's tree, nothing showed it; its run on
-    // GitHub fetches both and finds no newest.
+    // The package develops with preflight 0.19.0, a release that pins glint at 348f, a commit of
+    // glint's old line; the batch releases glint 0.9.0, its version commit made on f77f, which
+    // does not contain 348f. Built from glint's tree nothing shows it; a run on GitHub fetches
+    // both and finds no newest.
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

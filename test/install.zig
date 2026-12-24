@@ -481,7 +481,7 @@ test "two commits that say one version are no longer two contents: the newer one
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
-    // glint's integration head and an older commit both say 0.7.5.
+    // The integration head and an older commit both say 0.7.5.
     try f.package("glint", "glint", "0.7.5", "", &.{}, "pub const text = \"older\";");
     _ = try git(&f, "glint", &.{ "init", "--quiet", "--initial-branch=main" });
     const older = try commitAll(&f, "glint", "Older", null);
