@@ -22,6 +22,7 @@ const published = @import("published.zig");
 const root = @import("root.zig");
 const resolve = @import("resolve.zig");
 const toolchain = @import("toolchain.zig");
+const tool_graph = @import("tool_graph.zig");
 
 pub const Record = struct {
     name: []const u8,
@@ -136,21 +137,44 @@ pub fn uninstall(c: Context, name: []const u8) !u8 {
     try say.fail(c.io, "{s} is not installed; bay install --list names what is", .{name});
 }
 
-/// The install build of the copy in `work`, as bay builds any package: with the
-/// Zig it names, its graph resolved, its pins raised to the selection in the copy
-/// and a fork wherever content differs.
-fn buildCommand(c: Context, work: []const u8, stage: []const u8, cache: []const u8) ![]const []const u8 {
+/// The install build of the package in `source`, copied to `work`, as bay builds any package:
+/// with the Zig it names, its graph resolved, its pins raised to the selection in the copy
+/// and a fork wherever content differs. A path out of the package is read from `source`, where
+/// it is written for: its graph is resolved there, with what bay writes for it under `work`,
+/// and the copy names such a dependency at its own directory.
+fn buildCommand(c: Context, source: []const u8, work: []const u8, stage: []const u8, cache: []const u8) ![]const []const u8 {
     const zig = try toolchain.forPackage(c.io, c.a, c.environ, work);
     const manifest_path = try std.Io.Dir.path.join(c.a, &.{ work, "build.zig.zon" });
     var text = try c.a.dupeSentinel(u8, (try intake.readFile(c.io, Io.Dir.cwd(), manifest_path, c.a, .fromRaw(1 << 20))).readForParse(), 0);
-    const input: resolve.Input = .{ .io = c.io, .a = c.a, .environ = c.environ, .zig = zig, .package = work, .root = work, .parsed = try manifest.parse(c.a, text) };
+    const parsed = try manifest.parse(c.a, text);
+    const input: resolve.Input = .{ .io = c.io, .a = c.a, .environ = c.environ, .zig = zig, .package = work, .root = source, .parsed = parsed };
     const resolution = try resolve.resolve(input.installed());
     for (resolution.raises) |raise| text = try manifest.put(c.a, text, raise.kind, raise.to);
+    for (parsed.normal) |dependency| {
+        const outside = try pathOutside(c, source, dependency) orelse continue;
+        var there = dependency;
+        // From the copy as the system reaches it: `..` leaves a link's target, not the link.
+        there.source = .{ .path = try std.Io.Dir.path.relativeAlloc(c.a, work, null, try Io.Dir.cwd().realPathFileAlloc(c.io, work, c.a), outside) };
+        if (std.Io.Dir.path.isAbsolute(there.source.path))
+            try say.fail(c.io, "{s} is at {s}, on another drive than {s}, where bay builds an install: Zig takes a path dependency by a relative path alone", .{ dependency.name, outside, work });
+        text = try manifest.put(c.a, text, .normal, there);
+    }
     try Io.Dir.cwd().writeFile(c.io, .{ .sub_path = manifest_path, .data = text });
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(c.a, &.{ zig, "build", "install", "-Doptimize=ReleaseSafe", "--prefix", stage, "--cache-dir", cache });
     try argv.appendSlice(c.a, try resolution.forks(.package));
     return argv.toOwnedSlice(c.a);
+}
+
+/// Where the path dependency `dependency` of the package in `source` is, absolute, when a copy
+/// of the package does not hold it (`tool_graph.nested`); null for one it holds, and for a pin.
+fn pathOutside(c: Context, source: []const u8, dependency: manifest.Dependency) !?[]const u8 {
+    const path = switch (dependency.source) {
+        .remote => return null,
+        .path => |path| path,
+    };
+    const target = try std.Io.Dir.path.resolveAlloc(c.a, &.{ source, path });
+    return if (tool_graph.nested(target, source) == null) target else null;
 }
 
 /// Which revision of a URL an install takes: the one it names, or, for an update, the newest
@@ -202,7 +226,7 @@ fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, giv
     try Io.Dir.cwd().deleteTree(c.io, work);
     try Io.Dir.cwd().deleteTree(c.io, stage);
     try resolve.copyTree(c.io, c.a, package_dir, work);
-    const argv = try buildCommand(c, work, stage, try std.Io.Dir.path.join(c.a, &.{ data, "cache", name }));
+    const argv = try buildCommand(c, package_dir, work, stage, try std.Io.Dir.path.join(c.a, &.{ data, "cache", name }));
     var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work } }) catch |err|
         try say.fail(c.io, "could not run {s}: {t}", .{ argv[0], err });
     const code = try say.exited(c.io, argv[0], try child.wait(c.io));
@@ -260,6 +284,9 @@ fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, giv
     const record: Record = .{ .name = name, .source = recorded, .prefix = prefix, .files = files };
     if (previous) |index| records.items[index] = record else try records.append(c.a, record);
     try save(c, records.items);
+    // The copy and what it built are not read again; one that stays is removed by the next
+    // install of the name.
+    for ([_][]const u8{ work, stage }) |done| Io.Dir.cwd().deleteTree(c.io, done) catch |err| try say.note(c.io, "{s} is left behind: {t}", .{ done, err });
     try say.note(c.io, "{s} installed from {s}", .{ name, recorded });
     for (files) |file| try say.out(c.io, "{s}\n", .{try std.Io.Dir.path.join(c.a, &.{ prefix, file })});
     return 0;

@@ -31,6 +31,9 @@
 
 ### Fixed
 
+- `bay install` of a directory builds with the packages its path dependencies and its `.overrides` name outside it, as
+  they are when it runs: they were looked for beside the copy it is built in, so the build failed, took an older copy
+  bay had left there, or built with the pin in place of the override. The copy goes once the install is done.
 - `bay install --update` moves an install made at a release to the newest one on its line, as `bay update` moves a pin: it
   built the same tag again and said it was installed.
 - `bay install --update` replaces no file bay did not install, as an install without `--force` does not: a program the

@@ -110,6 +110,37 @@ test "an install made at a release is updated to the newest release on its line"
     try std.testing.expect(std.mem.find(u8, listed.stdout, "?ref=v0.1.1#") != null);
 }
 
+test "an install of a directory builds with the packages its paths name, as they are now, and with its overrides" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
+    const program = try std.fs.path.join(f.a, &.{ prefix, "bin", if (@import("builtin").os.tag == .windows) "app.exe" else "app" });
+    const says = "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"lib is {s}\\n\", .{@import(\"lib\").version}); }";
+    try f.package("lib", "lib", "0.1.0", "", &.{}, "pub const version = \"the first\";");
+    // lib installs a file of its own, so it can be installed under its name before app is.
+    const lib_build = try f.tmp.dir.readFileAlloc(f.io, "lib/build.zig", f.a, .limited(1 << 20));
+    const close_build = std.mem.findLast(u8, lib_build, "}").?; // safe: the fixture's build function ends in a brace
+    try f.write("lib", "build.zig", try f.a.print("{s}    b.installFile(\"src/root.zig\", \"share/lib.zig\");\n}}\n", .{lib_build[0..close_build]}));
+    try std.testing.expect(succeeded(try f.bay("lib", &.{ "install", "--prefix", prefix })));
+    try f.write("lib", "src/root.zig", "pub const version = \"as it is now\";");
+    try f.application("app", ".lib = .{ .path = \"../lib\" },", &.{"lib"}, says);
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix })));
+    try std.testing.expectEqualStrings("lib is as it is now\n", (try f.run(".", &.{program})).stderr);
+    // The copy it was built in and what it built are gone.
+    for ([_][]const u8{ "work", "stage" }) |place| try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try f.dataDir(&.{ place, "app" }), .{}));
+
+    // Pinned at a release, with the directory beside it overriding it.
+    try f.package("released", "lib", "0.1.0", "", &.{}, "pub const version = \"the release\";");
+    try f.application("app", try f.pin("lib", "released"), &.{"lib"}, says);
+    const manifest = try manifestOf(&f, "app");
+    const close = std.mem.findLast(u8, manifest, "}").?; // safe: the fixture's manifest ends in a brace
+    try f.write("app", "build.zig.zon", try f.a.print("{s}, .overrides = .{{ .lib = .{{ .path = \"../lib\" }} }} }}\n", .{std.mem.trimEnd(u8, manifest[0..close], " ")}));
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix })));
+    try std.testing.expectEqualStrings("lib is as it is now\n", (try f.run(".", &.{program})).stderr);
+}
+
 test "a workspace's members installed at once are each recorded, and each uninstalled" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

@@ -284,7 +284,7 @@ fn plan(tool: Tool) !Plan {
 }
 
 /// Where `path` is in `holder`, both absolute, when a copy of `holder` holds it; else null.
-fn nested(path: []const u8, holder: []const u8) ?[]const u8 {
+pub fn nested(path: []const u8, holder: []const u8) ?[]const u8 {
     if (path.len < holder.len + 2 or !std.mem.startsWith(u8, path, holder) or !std.Io.Dir.path.isSep(path[holder.len])) return null;
     const within = path[holder.len + 1 ..];
     var parts = std.Io.Dir.path.componentIterator(within);
