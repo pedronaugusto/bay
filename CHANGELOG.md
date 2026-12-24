@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-24
+
 ### Fixed
 
 - `bay release`, a train and its plan take a tag of any name beside the exact commit of an upstream that is no Zig
@@ -525,7 +527,8 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/pedronaugusto/bay/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/pedronaugusto/bay/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/pedronaugusto/bay/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/pedronaugusto/bay/compare/v0.3.2...v0.4.0
