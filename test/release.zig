@@ -83,6 +83,30 @@ test "a release cuts the section, gates that commit, and pushes the branch and i
     try std.testing.expectEqualStrings(commit, try w.head("lib"));
 }
 
+test "a package whose releases are tagged with no v goes on from the last one, which is not taken for a release under way" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: World = try .init(arena.allocator());
+    defer w.deinit();
+    try w.package("lib", "0.1.0", "");
+    try w.git("lib", &.{ "tag", "0.1.0" });
+    try w.git("lib", &.{ "tag", "--delete", "v0.1.0" });
+    try w.git("lib", &.{ "push", "--quiet", "origin", "0.1.0", ":refs/tags/v0.1.0" });
+    // A commit past the release and nothing listed: nothing to release, and no second tag of 0.1.0.
+    try w.f.write("lib", "notes.txt", "a note\n");
+    try w.git("lib", &.{ "add", "." });
+    try w.git("lib", &.{ "commit", "--quiet", "-m", "A note" });
+    const nothing = try w.releaseIn("lib", &.{});
+    try std.testing.expect(succeeded(nothing));
+    try expectContains(nothing.stderr, "nothing to release");
+    try std.testing.expectEqualStrings("", try w.remoteAt("lib", "refs/tags/v0.1.0"));
+    // An entry waiting is the next release.
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    const released = try w.releaseIn("lib", &.{});
+    try std.testing.expect(succeeded(released));
+    try std.testing.expectEqualStrings(try w.head("lib"), try w.remoteAt("lib", "refs/tags/v0.1.1"));
+}
+
 test "a release goes only to the remote's default branch, which a branch with no upstream takes as its upstream" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

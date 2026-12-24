@@ -38,6 +38,9 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `bay release` and the train go on from a version tagged `1.2.0` as from one tagged `v1.2.0`, and `bay pin` finds a
+  dependency's version under either: a package tagged with no `v` was taken for a release under way, and its released
+  version could be tagged again at another commit.
 - `bay --workspace release --dry-run` fails for a member whose turn would be refused on what GitHub proves of it: its
   base's runs not green, or a pin of another member at a commit that member's release is not cut from. It said every
   member was proved there and read none of it, so the train released some before it refused the rest.

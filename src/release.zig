@@ -230,10 +230,12 @@ fn remoteTags(c: Context, remote: []const u8) !RemoteTags {
     return tags;
 }
 
-/// What a package has released before: CHANGELOG.md's newest release, and the commit the
-/// tag of its manifest's version names here and on the remote.
+/// What a package has released before: CHANGELOG.md's newest release, and the tag of its
+/// manifest's version, with the commit it names here and on the remote.
 const History = struct {
     newest: ?std.SemanticVersion,
+    /// The name it is tagged by: `v1.2.0`, or `1.2.0` where that is what is there.
+    tag: []const u8,
     here: ?[]const u8,
     there: ?[]const u8,
 
@@ -245,8 +247,18 @@ const History = struct {
 
 /// `History` read as a release and a train's plan both read it, from the package in `c`.
 fn historyOf(c: Context, log: []const u8, current: std.SemanticVersion, tags: RemoteTags) !History {
-    const tag = try tagName(c, current);
-    return .{ .newest = changelog.newestReleased(log), .here = try localTag(c, tag), .there = tags.get(tag) };
+    const tag = try taggedAs(c, current, tags) orelse try tagName(c, current);
+    return .{ .newest = changelog.newestReleased(log), .tag = tag, .here = try localTag(c, tag), .there = tags.get(tag) };
+}
+
+/// The tag that names `version`, on the remote or, where none does, here: `v1.2.0`, or `1.2.0`
+/// as `bay add` reads a version tag too. Null where neither is.
+fn taggedAs(c: Context, version: std.SemanticVersion, tags: RemoteTags) !?[]const u8 {
+    const prefixed = try tagName(c, version);
+    const names = [_][]const u8{ prefixed, prefixed["v".len..] };
+    for (names) |name| if (tags.contains(name)) return name;
+    for (names) |name| if (try localTag(c, name) != null) return name;
+    return null;
 }
 
 /// The version a release takes, the one rule `bay release` and a train's dry run both follow:
@@ -256,6 +268,7 @@ fn nextVersion(current: std.SemanticVersion, change: changelog.Change, history: 
     return if (history.first()) current else changelog.next(current, change);
 }
 
+/// The tag bay makes of `version`.
 fn tagName(c: Context, version: std.SemanticVersion) ![]const u8 {
     return c.a.print("v{f}", .{version});
 }
@@ -355,11 +368,11 @@ fn atTag(c: Context, options: Options) !?Outcome {
         error.InvalidManifest, error.AbsolutePath, error.NamedTwice => return null,
     };
     const version = changelog.parseVersion(parsed.version) orelse return null;
-    const tag = try tagName(c, version);
     const remote = (try git(c, &.{ "config", "--get", "remote.pushDefault" })).out;
     const remotes = try must(c, &.{"remote"});
     const named = if (remote.len != 0) remote else if (remotes.len != 0 and std.mem.findScalar(u8, remotes, '\n') == null) remotes else return null;
     const tags = try remoteTags(c, named);
+    const tag = try taggedAs(c, version, tags) orelse return null;
     const at = tags.get(tag) orelse return null;
     const head = try must(c, &.{ "rev-parse", "HEAD" });
     if (!std.mem.eql(u8, at, head)) return null;
@@ -373,7 +386,7 @@ fn atTag(c: Context, options: Options) !?Outcome {
     var latest = true;
     var names = tags.keyIterator();
     while (names.next()) |name| {
-        const other = changelog.parseVersion(std.mem.cutPrefix(u8, name.*, "v") orelse continue) orelse continue;
+        const other = changelog.parseVersion(std.mem.cutPrefix(u8, name.*, "v") orelse name.*) orelse continue;
         if (other.order(version) == .gt) latest = false;
     }
     try publishRelease(c, try must(c, &.{ "remote", "get-url", "--push", named }), tag, version, latest, .resumed);
@@ -529,7 +542,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
     const newest = history.newest;
     if (newest) |n| if (n.order(current) != .eq)
         try say.fail(c.io, "build.zig.zon's .version is {f} and CHANGELOG.md's newest release is {f}: a tag names the one the manifest declares, so set them to one release", .{ current, n });
-    const current_tag = try tagName(c, current);
+    const current_tag = history.tag;
     const current_here = history.here;
     const current_there = history.there;
     // A release the remote has at HEAD whose read-back this clone never saw: its tag, the one
@@ -567,8 +580,10 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
         const version = nextVersion(current, change, history);
         if (up.maintenance) try patchOnly(c, up, current, version);
         const tag = try tagName(c, version);
-        if (tags.get(tag)) |sha| try say.fail(c.io, "{s} is on {s} already, at {s}: a tag never moves; build.zig.zon's .version is behind the releases", .{ tag, up.remote, sha[0..12] });
-        if (try localTag(c, tag)) |sha| try say.fail(c.io, "{s} is tagged here already, at {s}: a tag never moves; build.zig.zon's .version is behind the releases", .{ tag, sha[0..12] });
+        if (try taggedAs(c, version, tags)) |taken| {
+            if (tags.get(taken)) |sha| try say.fail(c.io, "{s} is on {s} already, at {s}: a tag never moves; build.zig.zon's .version is behind the releases", .{ taken, up.remote, sha[0..12] });
+            try say.fail(c.io, "{s} is tagged here already, at {s}: a tag never moves; build.zig.zon's .version is behind the releases", .{ taken, (try localTag(c, taken)).?[0..12] }); // safe: `taggedAs` found it here
+        }
         break :plan .{ .version = version, .tag = tag, .start = head, .cut = .{ .from = current, .section = unreleased, .text = log, .manifest = manifest_text } };
     };
     try pinsAreReleases(c, parsed, batch);
@@ -2386,7 +2401,7 @@ fn repinMessage(a: std.mem.Allocator, before: manifest.Manifest, after: manifest
 }
 
 /// `bay pin <dependency> <version>`: one package moved onto a release of one of its dependencies
-/// or tools, as the train moves a member: pinned at the tag `v<version>` and tidied, the re-pin
+/// or tools, as the train moves a member: pinned at the version's tag and tidied, the re-pin
 /// named under `### Changed` and committed, then checked and pushed. It is released when
 /// its [Unreleased] section held entries before the re-pin; a re-pin alone is pushed with no
 /// tag, its entry waiting for the next release. So is one of a package whose releases GitHub's
@@ -2397,7 +2412,6 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
     const up, _ = try releasable(c);
     const bare = if (std.mem.startsWith(u8, version_text, "v")) version_text[1..] else version_text;
     const version = changelog.parseVersion(bare) orelse try say.fail(c.io, "{s} is no version: a pin moves to a release, major.minor.patch", .{version_text});
-    const tag = try tagName(c, version);
     const before_text = try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package});
     const parsed = manifest.parse(c.a, before_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -2412,6 +2426,12 @@ pub fn pinAtRelease(c: Context, name: []const u8, version_text: []const u8, opti
         .path => |path| try say.fail(c.io, "{s} is the directory {s}, which has no releases to pin", .{ name, path }),
     };
     if (dependency.prebuilt != null) try say.fail(c.io, "{s} is a prebuilt: bay update {s} <url> moves it to another archive", .{ name, name });
+    // The tag as its repository names it, `1.2.0` where that is its form; `bay add` says so of
+    // one that is not there.
+    const tag = if (std.mem.startsWith(u8, url, "git+")) found: {
+        const at = advertised.tagOf(try advertised.tags(c.io, c.a, c.environ, url), version) orelse break :found try tagName(c, version);
+        break :found at.name;
+    } else try tagName(c, version);
     const log = try read(c, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md: a re-pin is named in it", .{});
     const held_entries = !(try section(c, log)).empty();
     const hosted = try hostedOf(c, up) != null;
@@ -3018,7 +3038,7 @@ fn refusedAsRun(c: Context, name: []const u8, history: History, current: std.Sem
     if (history.newest) |n| if (n.order(current) != .eq)
         try say.fail(c.io, "{s}: build.zig.zon's .version is {f} and CHANGELOG.md's newest release is {f}, so the train would stop at it", .{ name, current, n });
     if (history.here != null and history.there == null)
-        try say.fail(c.io, "{s}: v{f} is tagged here and not on {s}, so the train would stop at it: push the tag or delete it", .{ name, current, remote });
+        try say.fail(c.io, "{s}: {s} is tagged here and not on {s}, so the train would stop at it: push the tag or delete it", .{ name, history.tag, remote });
     if (history.newest != null and history.there == null and !unreleased_empty)
         try say.fail(c.io, "{s}: CHANGELOG.md releases {f}, which no tag names yet, and its [Unreleased] section lists entries, so the train would stop at it: a release under way takes its fixes in its own section, so move them under [{f}]", .{ name, current, current });
 }
