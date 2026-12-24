@@ -444,7 +444,7 @@ repository's own code and green on one commit, the tagged one or in its history,
 holding the artifact its tier leaves and every job of the release tier among them, by the
 plan at that commit, its GitHub Release naming them; the tags from before the first such
 release are named once, as history, and so are those cut from a head with no
-`ci/plan.json`, whose jobs are not read. `bay release --dry-run` prints the version, the
+`ci/plan.json`, or with a run GitHub no longer holds, whose jobs are not read. `bay release --dry-run` prints the version, the
 section and the plan, and makes the version commit in a copy of the package (the section
 cut, the manifest at the new version, `bay tidy`) and builds it (`bay fetch`, `bay
 check`), so a package that does not build at the version it would release is refused
