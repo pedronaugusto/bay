@@ -48,11 +48,12 @@ moves old pins past them.
 
 - **Commit pins are ordered by history, not version.** Between releases many commits carry the version their manifest
   last took, so a version names one content only at a release. A pin is a release when its `?ref=` is the tag of its
-  manifest's version (or it names no commit, as an archive). When any pin of a package is a commit pin, bay selects
-  the pinned commit that every other pinned commit (a release counting as its tag's commit) is an ancestor of. Commits
-  that diverge are refused, never one picked. The releases pinned beside a commit keep their lines: each is held to
-  the highest of them, so one commit pin cannot carry two lines of releases past the line check. History is kept under bay's data directory as commit objects only
-  (`--filter=tree:0`), each fetched once from its pin's repository; a graph of releases fetches nothing.
+  manifest's version (or it names no commit, as an archive). When any pin of a package is a commit pin, bay selects the
+  pinned commit that every other pinned commit (a release counting as its tag's commit) is an ancestor of. Commits that
+  diverge are refused, never one picked. The releases pinned beside a commit keep their lines: each is held to the
+  highest of them, so one commit pin cannot carry two lines of releases past the line check. History is kept under bay's
+  data directory as commit objects only (`--filter=tree:0`), each fetched once from its pin's repository; a graph of
+  releases fetches nothing.
 - **Releases pin releases.** `bay release` refuses a pin at no release, because a consumer building with plain
   `zig build` never runs this selection and takes each manifest's pins as written.
 - **The package under development always wins** over any revision of itself (Go's main module), so a dev tool that
@@ -111,8 +112,8 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   Zig, downloaded from ziglang.org with its minisign signature checked, kept under bay's data directory; `ZIG` names one
   by hand. CI installs nothing but bay.
 - `git+ssh://` and `git+file://` are fetched with the system's git (the person's keys and agent): the commit's tree is
-  written out and hashed by `zig fetch <dir>`, which gives the hash Zig gives the same commit over https and keeps it
-  in Zig's cache, so Zig builds the pin and never fetches it. Tags, `update` and `outdated` read such remotes with
+  written out, hashed as Zig hashes it and put in Zig's cache by bay itself (`src/zig_store.zig`), under the hash Zig
+  gives the same commit over https, so Zig builds the pin and never fetches it. Tags, `update` and `outdated` read such remotes with
   `git ls-remote`. `bay add` takes an SSH remote as git names it (`ssh://`, or scp's `user@host:path`, its path read
   from the root as Go reads it) as `git+ssh://` to fetch, and records a forge's (GitHub, GitLab, Codeberg, Bitbucket)
   by its public `git+https://` URL, which a consumer fetches without the keys; a `git+ssh://` pin is recorded as given.
@@ -150,10 +151,11 @@ else reads them, and `bay audit releases` checks that it was so.
 - **The version** is the section's: Breaking and Removed are breaking (the minor below 1.0); from 1.0 Added and
   Deprecated move the minor; the rest the last number. An empty section releases nothing. preflight's gate checks the
   section against its API diff since the last tag, so a disagreement is a refusal, never a silent bump.
-- **Steps.** Refuse a dirty tree, a branch behind its remote, a release to anything but the remote's default branch
-  or the maintenance branch of the line the version is on (`line/0.8`, `line/2`: made from the line's last tag, it
-  takes that line's patches only, and its release is tagged there and is not GitHub's latest), a push URL that is not SSH, a version already tagged, or a pin at no release. Write
-  `## [X.Y.Z] - date` and `.version`, commit `Release vX.Y.Z`: the version commit.
+- **Steps.** Refuse a dirty tree, a branch behind its remote, a release to anything but the remote's default branch or
+  the maintenance branch of the line the version is on (`line/0.8`, `line/2`: made from the line's last tag, it takes
+  that line's patches only, and its release is tagged there and is not GitHub's latest), a push URL that is not SSH, a
+  version already tagged, or a pin at no release. Write `## [X.Y.Z] - date` and `.version`, commit `Release vX.Y.Z`: the
+  version commit.
 - **The proof: the green runs of the head the release is cut from.** A package on github.com whose `ci/plan.json`
   has a `release` tier is proved by the runs of its base, the remote's default-branch head the release starts on: every
   job of its release tier, as the plan is at that commit, must have run green there, in any run. The plan is a
@@ -195,23 +197,29 @@ else reads them, and `bay audit releases` checks that it was so.
   refused. A release found on the remote is confirmed and tagged here. A commit checked green whose landing failed is
   recorded in bay's data directory and landed next time without a second check: only the same user can write the
   record, and that user can push with git anyway.
-- **The train**, `bay --workspace release`: the workspace's members as one batch, each proved by its own
-  gate and runs, whatever the others' are. Refused first: a member off its default branch or its line's maintenance branch, dirty or behind; then the batch is built once in the workspace at the commits it
-  releases (the dry run's plan: each member resolved as its run on GitHub resolves it, with no workspace, its pins fetched as pinned and the batch members before it at their version commits, made on their heads, which a workspace member built from its tree would hide; each member's release commit made in a copy, pinned as the train pins it, and built in the member's Zig cache, members with nothing between them at once within the train's `--jobs`, each build given its share and its output written whole, in train order; one built before at the same inputs, its tree, the trees of the members it builds with, its Zig and bay, is not built again, until a train releases every member). In dependency order each member is pinned at the version commits of the batch members it depends on, as
-  their tags will pin them (`?ref=vX.Y.Z#<commit>`: Zig fetches the commit and never reads the ref, so the pin
-  fetches before the tag exists and is byte for byte the tag's pin after), tidied to the releases there are (one
-  `### Changed` line, "Pins x 1.2.0 and y 0.3.1.", for the versions that moved), and its version commit landed; a
-  member whose only change is development pins is checked and pushed untagged. Each member is proved before it is
-  made, as one release is, and tagged at once, so the tags the members after it pin exist at exactly those commits.
-  A failed member stops its dependents only; every other member goes on. Once the train is done, each member it
-  moved on its default branch has its ci run dispatched there (preflight saves caches only from the default branch),
-  paced to the account's runners. What a plan may ask is the repository's choice, in its `ci/plan.json`; what an account
-  has is the person's, in `runners.zon` (`src/runners.zig`: its runners, its Macs, and what a batch keeps free for
-  landings), so neither writes the other's numbers. A run goes only while what its plan holds at once, and one job more
-  for the short ones the plan leaves out, fits beside the jobs the runs going still have queued or in progress. With no
-  `runners.zon` there is no count to hold it to, and dispatching all at once would queue jobs GitHub later cancels
-  unrun: each run waits until those before it list their jobs and none is queued. One train at a time on the machine
-  takes the `release_queue` lock.
+- **The train**, `bay --workspace release`: the workspace's members as one batch, each proved by its own gate and runs,
+  whatever the others' are. Refused first: a member off its default branch or its line's maintenance branch, dirty or
+  behind; then the batch is built once in the workspace at the commits it releases (the dry run's plan: each member
+  resolved as its run on GitHub resolves it, with no workspace, its pins fetched as pinned and the batch members before
+  it at their version commits, made on their heads, which a workspace member built from its tree would hide; each
+  member's release commit made in a copy, pinned as the train pins it, and built in the member's Zig cache, members with
+  nothing between them at once within the train's `--jobs`, each build given its share and its output written whole, in
+  train order; one built before at the same inputs, its tree, the trees of the members it builds with, its Zig and bay,
+  is not built again, until a train releases every member). In dependency order each member is pinned at the version
+  commits of the batch members it depends on, as their tags will pin them (`?ref=vX.Y.Z#<commit>`: Zig fetches the
+  commit and never reads the ref, so the pin fetches before the tag exists and is byte for byte the tag's pin after),
+  tidied to the releases there are (one `### Changed` line, "Pins x 1.2.0 and y 0.3.1.", for the versions that moved),
+  and its version commit landed; a member whose only change is development pins is checked and pushed untagged. Each
+  member is proved before it is made, as one release is, and tagged at once, so the tags the members after it pin exist
+  at exactly those commits. A failed member stops its dependents only; every other member goes on. Once the train is
+  done, each member it moved on its default branch has its ci run dispatched there (preflight saves caches only from the
+  default branch), paced to the account's runners. What a plan may ask is the repository's choice, in its
+  `ci/plan.json`; what an account has is the person's, in `runners.zon` (`src/runners.zig`: its runners, its Macs, and
+  what a batch keeps free for landings), so neither writes the other's numbers. A run goes only while what its plan
+  holds at once, and one job more for the short ones the plan leaves out, fits beside the jobs the runs going still have
+  queued or in progress. With no `runners.zon` there is no count to hold it to, and dispatching all at once would queue
+  jobs GitHub later cancels unrun: each run waits until those before it list their jobs and none is queued. One train at
+  a time on the machine takes the `release_queue` lock.
 - **One package onto one release**, `bay pin <dependency> <version>`: pinned at the tag and tidied, the re-pin named
   and committed as the train does, then released when the section held entries before it; a re-pin alone is checked
   and pushed untagged, its entry waiting for the next release. A package whose releases GitHub's runs prove is pushed
@@ -256,9 +264,9 @@ checked against what the publisher signs.
   the toolchain's closure: bay does not depend on cloak, whose tool is built only for a `.nuget` pin that names a root.
 - **One pin, one archive.** A runtime that needs three archives is three pins, and the consumer's build that knows
   the layout puts them together.
-- **Formats are told by the bytes**, never the URL or Content-Type: zip (stored, deflate, zip64), and a tar alone or
-  in gzip, xz or zstd. bzip2 and LZMA-alone are refused by name. A zstd frame is decoded at the window it declares,
-  refused above 128 MiB (the reference decoder's default limit), with no override; xz's dictionary has the same bound.
+- **Formats are told by the bytes**, never the URL or Content-Type: zip (stored, deflate, zip64), and a tar in gzip or
+  zstd. xz and bzip2 are refused by name. A zstd frame is decoded at the window it declares, refused above 128 MiB (the
+  reference decoder's default limit), with no override.
 - **The tree is the one Zig's fetch would make**, so a pin hashes alike everywhere: a single top directory stripped,
   empty directories dropped, executable bits from file headers. Every entry name is checked before anything is
   written (relative, no `..`, no drive or UNC prefix, no backslash, NUL, `:` or reserved name, no two names equal under
@@ -266,8 +274,8 @@ checked against what the publisher signs.
   a link out of the tree, by its target's names or through the links on them, is refused. The unpack stops past the
   size the hash records.
 - **Kept by digest** in `<data>/prebuilt/<sha256>`, written under another name behind a lock and synced before it is
-  given that one, as a NuGet root is; the tree goes into Zig's cache by `zig fetch <dir>`, so a cleared cache refills
-  from the archive with no network.
+  given that one, as a NuGet root is; bay puts the tree in Zig's cache itself (`src/zig_store.zig`), so a cleared cache
+  refills from the archive with no network.
 - **Fetched only when a build needs it.** A non-lazy prebuilt is brought before `zig build`. For a lazy one Zig lacks,
   bay first runs the same build with `-l`, reads the `info: fetching lazy dependency <hash>` lines configure prints
   for what it needs, fetches those, again while the build with them asks for another, then builds. The steps of a build
@@ -278,7 +286,8 @@ checked against what the publisher signs.
 
 ## Rules
 
-- bay is a toolchain package: its runtime closure is std and the toolchain packages it is built on (aegis, ensign, airlock,
-  hold, warp), never cloak or anything above them; what needs more (a CMS check) is a separate tool bay runs.
-- bay writes only its own package's files, its `.zig-cache/bay`, Zig's cache and bay's data directory; everything in
-  the data directory is a cache, safe to delete, except the record of a gated release waiting for its push.
+- bay is a toolchain package: its runtime closure is std and the packages it is built on (aegis, airlock, almanac,
+  ensign, hold, strand, warp), never cloak or anything above them; what needs more (a CMS check) is a separate tool bay runs.
+- bay writes only its own package's files, its `.zig-cache/bay`, the project's `zig-pkg` (`bay vendor`), Zig's cache,
+  bay's data directory and, for an install, its prefix; everything in the data directory is a cache, safe to delete,
+  except the record of a gated release waiting for its push and `installed.zon`, what each install put where.

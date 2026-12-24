@@ -3,8 +3,9 @@ const std = @import("std");
 const airlock_build = @import("airlock");
 const zon = @import("build.zig.zon");
 
-/// The bay program: std, aegis, airlock, ensign, hold and warp; the `changelog` module, std and aegis; and `zig_store`, aegis and airlock. Its tests are
-/// its development build's (`bay test`).
+/// The bay program: std, aegis, airlock, almanac, ensign, hold, strand and warp; the `changelog`
+/// module, std and aegis; and `zig_store`, aegis and airlock. Its tests are its development
+/// build's (`bay test`).
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});

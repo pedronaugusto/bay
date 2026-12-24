@@ -21,9 +21,27 @@ packages Zig builds, adding what a Zig manifest has no words for:
 A package developed with bay is still a plain Zig package. Anyone without bay builds
 it with `zig build` from its manifest, as before.
 
-Requires Zig 0.17.
+Builds packages for Zig 0.17.
 
 ## Install
+
+Each [release](https://github.com/pedronaugusto/bay/releases/latest) carries the program
+for every host, `bay-x86_64-linux`, `bay-aarch64-linux`, `bay-x86_64-macos`,
+`bay-aarch64-macos`, `bay-x86_64-windows.exe` and `bay-aarch64-windows.exe`, and their
+`SHA256SUMS`. Download one, check it, and have it install bay:
+
+```sh
+curl -fLO https://github.com/pedronaugusto/bay/releases/latest/download/bay-aarch64-macos
+curl -fLO https://github.com/pedronaugusto/bay/releases/latest/download/SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS    # sha256sum on Linux
+chmod +x bay-aarch64-macos
+./bay-aarch64-macos install https://github.com/pedronaugusto/bay
+```
+
+That builds the newest release and puts it in `~/.local/bin` (`%LOCALAPPDATA%\bay\bin` on
+Windows), and `bay install --update bay` updates it from there. No Zig is needed first: bay
+builds each package with the Zig it names, installing it on first use, and starts a new
+package with the Zig on the `PATH`, or else the release bay was built with.
 
 From source, with Zig 0.17.1:
 
@@ -32,14 +50,7 @@ zig build -Doptimize=ReleaseSafe
 ./zig-out/bin/bay install
 ```
 
-bay installs itself into `~/.local/bin`. Installed from a URL
-(`bay install git+https://github.com/pedronaugusto/bay#v0.1.14`), it updates with
-`bay install --update bay`. After that no Zig is needed first: bay builds each
-package with the Zig it names, installing it on first use, and starts a new package
-with the Zig on the `PATH`, or else the release bay was built with. `zig build dist`
-builds the program for every host into `zig-out/dist`: `bay-x86_64-linux`,
-`bay-aarch64-linux`, `bay-x86_64-macos`, `bay-aarch64-macos`, `bay-x86_64-windows.exe`
-and `bay-aarch64-windows.exe`.
+`zig build dist` builds the program for every host into `zig-out/dist`.
 
 ## Stability
 
@@ -210,7 +221,7 @@ stays as it is and bay says so.
 | Case | What bay does |
 | --- | --- |
 | The package is also a dependency of what it is developed with | The working tree wins over every revision of it: one copy, the one under test. A tool in `.tools` keeps the release it pins |
-| Two contents claim one version | Between releases, ordered by their commits (below); two releases are refused, naming who pins each, unless the package pins one itself |
+| Two contents claim one version | Between releases, ordered by their commits (above); two releases are refused, naming who pins each, unless the package pins one itself |
 | Commit pins of one package on one line | The newest commit, the one every other pinned commit (or release tag) is an ancestor of |
 | Commit pins that diverge | Refused, naming each commit and who pins it: pin a commit that contains them all |
 | A commit pin beside an archive pin of one package | Refused: an archive names no commit history can place |
@@ -302,9 +313,9 @@ the same way. On GitHub, GitLab, Codeberg and Bitbucket it is pinned by its publ
 keys, as Go records a module's path whatever fetched it; the commit and the hash are the same.
 On another host it is pinned as `git+ssh://`. A `git+ssh://` URL is pinned as given.
 
-bay writes the commit's tree as git stores it and has Zig hash it, so the pin is the
-hash Zig gives the same commit over https, and Zig's cache keeps the package, where
-every build finds it. `git+file://` works the same for a repository on disk. Tags,
+bay writes the commit's tree as git stores it, hashes it as Zig does and keeps it in Zig's
+cache, so the pin is the hash Zig gives the same commit over https, and every build finds
+the package there. `git+file://` works the same for a repository on disk. Tags,
 `update` and `outdated` read such a remote through git too.
 
 ## Upstreams with no manifest
@@ -356,8 +367,8 @@ package must be the one it signed. bay holds no trust store. The pin records the
 its publisher, the file in it that states its licence, and the hash Zig gives the tree
 it unpacks to. Wherever bay downloads it, the archive is held to its size, checked
 against its digest and its publisher before a byte is unpacked, unpacked as Zig unpacks
-(tar.gz, tar.zst, or a zip's stored and deflated entries), and handed to Zig's cache, which
-must give it the pinned hash. bay keeps the archive by its digest, so a cleared cache
+(tar.gz, tar.zst, or a zip's stored and deflated entries), and kept in Zig's cache if its
+tree has the pinned hash. bay keeps the archive by its digest, so a cleared cache
 fills again offline. A build brings what it takes, a lazy one only when its
 configuration asks for it; `bay fetch` and `bay vendor` bring every one.
 
@@ -647,6 +658,33 @@ their path in it; the development build's root, which its paths are relative to,
 pins live under `.zig-cache/bay/forks`, the copies each tool is built from under
 `.zig-cache/bay/tools`, and an archive bay must read is unpacked under
 `.zig-cache/bay/packages`. bay sets `BAY` to its own path for everything it runs.
+
+## Scope
+
+bay decides what Zig builds with, and Zig builds it. It has no registry, as a package is
+the URL it is fetched from, and no lock file, as each manifest pins what it was made with
+and selection gives one answer from those pins. It installs programs from their source,
+never a built one. What a package's CI runs is that package's: bay reads what the runs
+proved and dispatches one run after a train. It keeps no token and no key of its own.
+
+## Platforms
+
+Linux, macOS and Windows, x86-64 and AArch64. The hosted tests run on x86-64 Linux and
+Windows and AArch64 macOS at each landing, and nightly on AArch64 Linux and Windows, on
+riscv64 Linux under QEMU and on x86-64 FreeBSD too. The program for an Intel Mac is
+built and not tested. Pins over ssh, commit pins and releases use the git on the `PATH`.
+Windows lets few accounts make a symbolic link; there bay refuses by name a prebuilt whose
+tree needs one.
+
+## Testing
+
+`bay test` runs the unit tests and the end-to-end tests, which run the built program on
+packages and git repositories they write, with a stand-in for GitHub's API on this machine.
+`bay test-ci` leaves out the slow ones, and `bay test-release` runs those alone: whole
+releases, trains, workspaces, installs and prebuilts. The readers of manifests, archives
+and OpenPGP signatures are held to properties on generated and damaged input, which the
+nightly also runs under Zig's fuzzer. `bay test -Dtest-filter=<words>` runs the tests
+whose names hold those words.
 
 ## License
 

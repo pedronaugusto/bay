@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- The README installs bay from the program a release carries, checked against its SHA256SUMS, and says what bay leaves
+  out, where it is tested and how: it told only of a build from source, with an old tag.
 - The copy a dry run and a train build in holds the files git tracks or would add, and none it ignores: `bay tidy
   --dry-run` failed on Windows with `PermissionDenied` where an ignored folder held links to directories, and copied
   every ignored file. A package in a folder git ignores is copied whole.
