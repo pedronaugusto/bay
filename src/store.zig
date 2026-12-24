@@ -329,7 +329,7 @@ pub fn pins(a: std.mem.Allocator, directory: []const u8, dependencies: []const m
 
 /// A prebuilt's `fields` as the manifest in `directory` holds them, its OpenPGP key file's path made
 /// whole: a dependency's pin is checked with the key its package ships.
-fn placedPrebuilt(a: std.mem.Allocator, directory: []const u8, fields: manifest.Prebuilt) !manifest.Prebuilt {
+pub fn placedPrebuilt(a: std.mem.Allocator, directory: []const u8, fields: manifest.Prebuilt) !manifest.Prebuilt {
     var placed_pin = fields;
     switch (fields.publisher) {
         .openpgp => |key_file| placed_pin.publisher = .{ .openpgp = try std.Io.Dir.path.resolveAlloc(a, &.{ directory, key_file }) },

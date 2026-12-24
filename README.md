@@ -200,7 +200,8 @@ was taken at may stand beside that commit, under whatever name the upstream gave
 (`?ref=v1.15#<commit>`, or the tag's whole ref, `?ref=refs/tags/v1.15#<commit>`), where its
 repository has that tag at that commit and no branch of that name at another. A branch, or
 any ref that moves, is refused for both, and the refusal says which case it is.
-A development pin and a tool's are held to the same as a runtime pin. A version tag named
+A prebuilt (below) is fixed by its archive's digest: a release downloads the archive again
+and holds it to its pin. A development pin and a tool's are held to the same as a runtime pin. A version tag named
 beside a commit (`?ref=v1.2.3#<commit>`) says the commit is that release, so any pin that
 names one is refused where its repository has no such tag or has it at another commit; a
 pin of an unreleased commit, between releases, names the commit alone. `bay audit` checks

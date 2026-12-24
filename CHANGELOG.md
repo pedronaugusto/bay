@@ -31,6 +31,9 @@
 
 ### Fixed
 
+- `bay release`, a train and `bay pin` take a package that pins a prebuilt (`bay+https://…`): its archive is downloaded
+  again and held to its digest, its publisher and its hash. Each stopped at `UnsupportedUriScheme`, or refused an
+  archive of a GitHub release as one it could not read.
 - `bay install` of a directory builds with the packages its path dependencies and its `.overrides` name outside it, as
   they are when it runs: they were looked for beside the copy it is built in, so the build failed, took an older copy
   bay had left there, or built with the pin in place of the override. The copy goes once the install is done.

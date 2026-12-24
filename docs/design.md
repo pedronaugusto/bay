@@ -273,6 +273,8 @@ checked against what the publisher signs.
   case folding). A link inside the tree is kept as Zig keeps it, and refused by name on a host that cannot make links;
   a link out of the tree, by its target's names or through the links on them, is refused. The unpack stops past the
   size the hash records.
+- **A release takes a prebuilt's pin as fixed**, by its SHA-256, wherever its URL is, and reads the archive from that URL
+  again, whatever bay keeps, to hold it to the whole pin: its digest, its publisher and the hash of its tree.
 - **Kept by digest** in `<data>/prebuilt/<sha256>`, written under another name behind a lock and synced before it is
   given that one, as a NuGet root is; bay puts the tree in Zig's cache itself (`src/zig_store.zig`), so a cleared cache
   refills from the archive with no network.

@@ -103,6 +103,7 @@ const release_halves_list = [2][]const Share{
             "a development build brings the prebuilts its tools are built from, a lazy one only when a tool's configuration asks for it, and the package's build none of them",
             "a prebuilt whose publisher signs with OpenPGP is pinned by the key file its package ships, and brought again by it",
             "a prebuilt pin is brought by bay fetch, checked by its digest and its publisher's signature, and built from",
+            "a package that pins a prebuilt is released once its URL is read again and gives the pinned archive, and refused where it gives none",
         } },
         .{ .root = "test/workspace.zig", .tests = &.{
             "a workspace is one graph: its tidy settles in one pass, development pins included",

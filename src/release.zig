@@ -41,6 +41,7 @@ const tidying = @import("tidy.zig");
 const select = @import("select.zig");
 const store = @import("store.zig");
 const nuget_signature = @import("nuget_signature.zig");
+const prebuilt = @import("prebuilt.zig");
 const toolchain = @import("toolchain.zig");
 const fetch = @import("fetch.zig");
 const lock = @import("lock.zig");
@@ -1664,6 +1665,8 @@ const PinRule = union(enum) {
 };
 
 fn pinRule(a: std.mem.Allocator, name: []const u8, url: []const u8, hash: []const u8) !PinRule {
+    // A prebuilt's pin holds its archive's SHA-256 and size: no other bytes are taken for it.
+    if (prebuilt.handles(url)) return .fixed;
     const package = !std.mem.startsWith(u8, hash, "N-V-");
     if (std.mem.startsWith(u8, url, "git+")) {
         const p = git_source.parts(url);
@@ -1723,6 +1726,9 @@ test "a Zig package is released at a version tag, an archive that is no package 
         const rule = try pinRule(a, "aegis", url, package);
         try std.testing.expect(std.mem.find(u8, rule.refused, "(a Zig package") != null);
     }
+    // A prebuilt: fixed by its archive's digest, on a forge as anywhere.
+    for ([_][]const u8{ "bay+https://github.com/o/r/releases/download/v1/x.zip", "bay+https://example.org/x.pkg.tar.zst" }) |url|
+        try std.testing.expectEqual(.fixed, std.meta.activeTag(try pinRule(a, "layers", url, plain)));
     // No package (no build.zig.zon): fixed by its exact commit, as an archive or a git pin.
     try std.testing.expectEqual(.fixed, std.meta.activeTag(try pinRule(a, "grammar_c", "https://github.com/o/tree-sitter-c/archive/" ++ commit ++ ".tar.gz", plain)));
     try std.testing.expectEqual(.fixed, std.meta.activeTag(try pinRule(a, "grammar_c", "git+https://github.com/o/tree-sitter-c#" ++ commit, plain)));
@@ -1757,6 +1763,15 @@ fn pinsHoldTheirHashes(c: Context, parsed: manifest.Manifest, before: []const Re
     for (Held.of(parsed)) |held| for (held.list) |dependency| if (held.keeps(before, dependency.name)) switch (dependency.source) {
         .path => {},
         .remote => |at| {
+            // Zig fetches no prebuilt: bay reads its archive, and holds it to the whole pin.
+            if (dependency.prebuilt) |fields| {
+                const context: prebuilt.Context = .{ .io = c.io, .a = c.a, .environ = c.environ, .zig = zig, .cloak = try nuget_signature.chosen(c.a, parsed, c.package) };
+                prebuilt.prove(context, at.url, at.hash, try store.placedPrebuilt(c.a, c.package, fields)) catch |err| switch (err) {
+                    error.Reported => try wrong.append(c.a, try c.a.print("{s} (its URL gives not the archive and tree its pin names, as said above)", .{dependency.name})),
+                    else => |e| return e,
+                };
+                continue;
+            }
             const fetched = try fetch.fetch(c.io, c.a, c.environ, zig, scratch, at.url, dependency.name) orelse {
                 try wrong.append(c.a, try c.a.print("{s} (its URL could not be fetched, so nothing shows its .hash is what the URL holds)", .{dependency.name}));
                 continue;

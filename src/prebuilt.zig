@@ -68,6 +68,16 @@ pub const Context = struct {
 /// fetched by Zig from the tree, refused unless Zig's hash is the pin's. An OpenPGP
 /// publisher's key file is the path `fields` names, as the package holding the pin resolves it.
 pub fn bring(c: Context, url: []const u8, hash: []const u8, fields: manifest.Prebuilt) !void {
+    return brought(c, url, hash, fields, .kept);
+}
+
+/// As `bring`, its archive read from `url` again whatever bay keeps: what bay keeps by the
+/// archive's digest says nothing of the URL the pin names now, which a release's consumers fetch.
+pub fn prove(c: Context, url: []const u8, hash: []const u8, fields: manifest.Prebuilt) !void {
+    return brought(c, url, hash, fields, .served);
+}
+
+fn brought(c: Context, url: []const u8, hash: []const u8, fields: manifest.Prebuilt, from: enum { kept, served }) !void {
     const io = c.io;
     const a = c.a;
     const https = try httpsOf(c, url, fields.publisher);
@@ -78,8 +88,8 @@ pub fn bring(c: Context, url: []const u8, hash: []const u8, fields: manifest.Pre
     const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ kept, "fetch.lock" }), .{ .lock = .exclusive, .truncate = false });
     defer lock.close(io);
     const expected: archive.Expected = .{ .sha256 = fields.sha256, .size = fields.size };
-    const authenticated = try keptArchive(c, try std.Io.Dir.path.join(a, &.{ kept, try a.print("{x}", .{&fields.sha256}) }), expected) orelse
-        (try fetchArchive(c, https, kept, expected, fields.publisher, fields.publisher)).archive;
+    const held = if (from == .kept) try keptArchive(c, try std.Io.Dir.path.join(a, &.{ kept, try a.print("{x}", .{&fields.sha256}) }), expected) else null;
+    const authenticated = held orelse (try fetchArchive(c, https, kept, expected, fields.publisher, fields.publisher)).archive;
     const tree = try unpacked(c, url, authenticated, bound, hash);
     const fetched = try zigFetch(c, tree);
     if (!std.mem.eql(u8, fetched, hash)) try say.fail(io, "{s} unpacks to {s}, but it is pinned as {s}: the pin names another tree", .{ url, fetched, hash });

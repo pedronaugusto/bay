@@ -13,6 +13,7 @@ const fixture = @import("fixture.zig");
 const Fixture = fixture.Fixture;
 const succeeded = fixture.succeeded;
 const refused = fixture.refused;
+const release_world = @import("release_world.zig");
 
 /// A file the loopback server answers with, by its path.
 const Served = struct { path: []const u8, body: []const u8 };
@@ -600,4 +601,41 @@ test "a prebuilt whose publisher signs with OpenPGP is pinned by the key file it
     const stated = try f.bay("app", &.{"licenses"});
     try std.testing.expect(succeeded(stated));
     try std.testing.expect(std.mem.find(u8, stated.stdout, "layers (prebuilt)  Apache-2.0\n") != null);
+}
+
+test "a package that pins a prebuilt is released once its URL is read again and gives the pinned archive, and refused where it gives none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var w: release_world.World = try .init(arena.allocator());
+    defer w.deinit();
+    const f = &w.f;
+    const layers: Published = try .init(f, "layers-1", &.{
+        .{ .path = "LICENSE", .body = "MIT License\n" },
+        .{ .path = "lib/data.zig", .body = "pub const text = \"from the prebuilt\";\n" },
+    });
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(f.io, .{});
+    defer listener.deinit(f.io);
+    const served = [_]Served{.{ .path = "/layers-1.tar.gz", .body = layers.archive }};
+    var server = try f.io.concurrent(serve, .{ f.io, &listener, &served });
+    defer server.cancel(f.io) catch {};
+    const url = try f.a.print("bay+http://127.0.0.1:{d}/layers-1.tar.gz", .{listener.socket.address.getPort()});
+    try w.package("lib", "0.1.0", try layers.pin(f, "layers", url, ".none", false));
+    try w.change("lib", "### Fixed\n\n- A fix.\n");
+    for ([_][]const []const u8{ &.{"--dry-run"}, &.{} }) |args| {
+        const released = try w.releaseIn("lib", args);
+        if (!succeeded(released)) std.debug.print("{s}\n", .{released.stderr});
+        try std.testing.expect(succeeded(released));
+    }
+    const released = try w.head("lib");
+    try std.testing.expectEqualStrings(released, try w.remoteAt("lib", "refs/tags/v0.1.1"));
+
+    // The archive bay keeps is the pin's, and its URL now names nothing.
+    try std.testing.expect(layers.kept(f));
+    const manifest = try w.read("lib", "build.zig.zon");
+    try f.write("lib", "build.zig.zon", try std.mem.replaceOwned(u8, f.a, manifest, "/layers-1.tar.gz", "/gone.tar.gz"));
+    try w.change("lib", "### Fixed\n\n- Another fix.\n");
+    const gone = try w.releaseIn("lib", &.{});
+    try std.testing.expect(refused(gone));
+    try release_world.expectContains(gone.stderr, "layers (its URL gives not the archive and tree its pin names, as said above)");
+    try std.testing.expectEqualStrings(released, try w.remoteAt("lib", "refs/heads/main"));
 }
