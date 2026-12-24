@@ -95,8 +95,8 @@ pub const Outcome = union(enum) {
     released: std.SemanticVersion,
 };
 
-/// A git command's outcome, its output trimmed.
-const Ran = struct { ok: bool, out: []const u8, err: []const u8 };
+/// A git command's outcome, its output trimmed, and as git wrote it (`raw`).
+const Ran = struct { ok: bool, out: []const u8, raw: []const u8, err: []const u8 };
 
 fn git(c: Context, args: []const []const u8) !Ran {
     const argv = try std.mem.concat(c.a, []const u8, &.{ &.{"git"}, args });
@@ -109,6 +109,7 @@ fn git(c: Context, args: []const []const u8) !Ran {
     return .{
         .ok = result.term == .exited and result.term.exited == 0,
         .out = std.mem.trim(u8, result.stdout.readForParse(), " \r\n"),
+        .raw = result.stdout.readForParse(),
         .err = std.mem.trim(u8, result.stderr.readForParse(), " \r\n"),
     };
 }
@@ -2494,10 +2495,13 @@ fn bayIn(c: Context, args: []const []const u8) !void {
 /// A copy of the package under its cache (`.zig-cache/bay/<name>`), for a dry run to build in
 /// and write to: a clone of its repository sharing its objects (`git clone --shared`), with the
 /// package's files as they stand in place of the commit's, so the copy's git (its top, its files,
-/// its tags) is its own. A copy of the files alone sits inside the package's repository, and a step that
-/// asks git where it stands (preflight's `generate`, its `git rev-parse --show-toplevel`) reads
-/// the package's top in place of the copy's. Outside a repository, the files alone. `top` is
-/// what to delete once used; `package` the package's directory in it.
+/// its tags) is its own. They are the files git holds or would add: one git ignores is in no
+/// release, and may be large, or a link Windows lets few accounts make. A package in a folder
+/// git ignores has none of its own, so its folder is copied whole. A copy of the files alone
+/// sits inside the package's repository, and a step that asks git where it stands (preflight's
+/// `generate`, its `git rev-parse --show-toplevel`) reads the package's top in place of the
+/// copy's. Outside a repository, the files alone. `top` is what to delete once used; `package`
+/// the package's directory in it.
 pub fn checkout(c: Context, name: []const u8) !struct { top: []const u8, package: []const u8 } {
     const here = try Io.Dir.cwd().realPathFileAlloc(c.io, c.package, c.a);
     const top_copy = try std.Io.Dir.path.join(c.a, &.{ here, ".zig-cache", "bay", name });
@@ -2514,8 +2518,24 @@ pub fn checkout(c: Context, name: []const u8) !struct { top: []const u8, package
     // They replace the commit's, which the clone checked out: a link is made where there is none, and a file the tree
     // no longer holds is not in the copy.
     try resolve.clearTree(c.io, c.a, package);
-    try resolve.copyTree(c.io, c.a, here, package);
+    const files = try filesOf(c);
+    const held = for (files) |path| {
+        if (std.mem.eql(u8, path, "build.zig.zon")) break true;
+    } else false;
+    if (held) try resolve.copyPaths(c.io, c.a, here, package, files) else try resolve.copyTree(c.io, c.a, here, package);
     return .{ .top = top_copy, .package = package };
+}
+
+/// The package's files as git sees them, each once, by its path in the package: those it
+/// tracks, deleted ones among them, and those `git add` would add.
+fn filesOf(c: Context) ![]const []const u8 {
+    const listing = try git(c, &.{ "ls-files", "-z", "--cached", "--others", "--exclude-standard" });
+    if (!listing.ok) try say.fail(c.io, "git ls-files: {s}", .{listing.err});
+    var found: std.array_hash_map.String(void) = .empty;
+    var paths = std.mem.tokenizeScalar(u8, listing.raw, 0);
+    // A path in conflict is listed once a side.
+    while (paths.next()) |path| try found.put(c.a, path, {});
+    return found.keys();
 }
 
 /// The release commit a release would make, made in a copy of the package and built as its

@@ -1015,8 +1015,8 @@ fn planTidy(env: Env) !u8 {
 /// A copy of the package under its cache with the manifests tidy would write in place of its
 /// own, where its builds configure as they will once tidy writes them: a dry run writes nothing
 /// in the package, and the package's own manifest, with forks made for the pins tidy would
-/// write, did not configure (wave1's aperture: aegis's tree the root of the module pinned and of
-/// the module tidy pins). The copy is `release.checkout`'s, a clone of the package's repository
+/// write, does not configure (a member's tree is the root of the module pinned and of the module
+/// tidy pins). The copy is `release.checkout`'s, a clone of the package's repository
 /// with its files laid over it, so a `generate` that asks git where it stands reads the copy.
 /// Its `top` is returned, to delete once used, beside the package's directory in it.
 fn tidiedCopy(env: Env, tidied: tidying.Tidied) !struct { top: []const u8, package: []const u8 } {
@@ -1024,7 +1024,11 @@ fn tidiedCopy(env: Env, tidied: tidying.Tidied) !struct { top: []const u8, packa
     var dir = try Io.Dir.cwd().openDir(env.io, copy.package, .{});
     defer dir.close(env.io);
     try dir.writeFile(env.io, .{ .sub_path = "build.zig.zon", .data = tidied.text });
-    for (tidied.nested) |file| try dir.writeFile(env.io, .{ .sub_path = file.path, .data = file.text });
+    for (tidied.nested) |file| {
+        // One git ignores is not in the copy, nor may its folder be.
+        if (std.Io.Dir.path.dirname(file.path)) |folder| try dir.createDirPath(env.io, folder);
+        try dir.writeFile(env.io, .{ .sub_path = file.path, .data = file.text });
+    }
     return .{ .top = copy.top, .package = copy.package };
 }
 

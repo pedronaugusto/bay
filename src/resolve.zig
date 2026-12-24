@@ -577,21 +577,80 @@ pub fn copyTree(io: Io, a: std.mem.Allocator, from: []const u8, to: []const u8) 
         const target = try std.Io.Dir.path.join(a, &.{ to, entry.path });
         switch (entry.kind) {
             .directory => try Io.Dir.cwd().createDirPath(io, target),
-            .file => try source.copyFile(entry.path, Io.Dir.cwd(), target, io, .{}),
-            .sym_link => {
-                var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-                const link = try intake.readLink(source, io, entry.path, &buffer);
-                // Windows makes a link to a directory apart from one to a file: what it reaches says which.
-                const to_directory = if (source.statFile(io, entry.path, .{})) |stat| stat.kind == .directory else |err| switch (err) {
-                    error.FileNotFound => false, // a link to nothing is kept as a link to a file
-                    else => |e| return e,
-                };
-                // the copy's path is the walker's entry, which names what the walk found inside the directory it walks
-                try Io.Dir.cwd().symLink(io, buffer[0..link], target, .{ .is_directory = to_directory });
+            .file, .sym_link => try copyEntry(io, source, entry.path, entry.kind, target),
+            else => {},
+        }
+    }
+}
+
+/// Copies the file or the link at `path` in `source`, of `kind`, to `target`, whose folder is
+/// there: a link as a link, to what it names.
+fn copyEntry(io: Io, source: Io.Dir, path: []const u8, kind: Io.File.Kind, target: []const u8) !void {
+    if (kind != .sym_link) return source.copyFile(path, Io.Dir.cwd(), target, io, .{});
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const link = try intake.readLink(source, io, path, &buffer);
+    // Windows makes a link to a directory apart from one to a file: what it reaches says which.
+    const to_directory = if (source.statFile(io, path, .{})) |stat| stat.kind == .directory else |err| switch (err) {
+        error.FileNotFound => false, // a link to nothing is kept as a link to a file
+        else => |e| return e,
+    };
+    // the copy's path is one found inside the directory it is copied from
+    try Io.Dir.cwd().symLink(io, buffer[0..link], target, .{ .is_directory = to_directory });
+}
+
+/// Copies from `from` to `to` those of `paths` (each once, relative to `from`) that are there,
+/// as git lists a tree: one deleted since is passed over, a folder it names (a submodule, a
+/// repository of its own) is copied whole, and what `copyTree` leaves out is left out.
+pub fn copyPaths(io: Io, a: std.mem.Allocator, from: []const u8, to: []const u8, paths: []const []const u8) !void {
+    try Io.Dir.cwd().createDirPath(io, to);
+    var source = try Io.Dir.cwd().openDir(io, from, .{});
+    defer source.close(io);
+    for (paths) |listed| {
+        const path = std.mem.trimEnd(u8, listed, "/");
+        var names = std.mem.splitScalar(u8, path, '/');
+        const left_out = while (names.next()) |name| {
+            if (beside(name)) break true;
+        } else false;
+        if (left_out) continue;
+        const stat = source.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => continue,
+            else => |e| return e,
+        };
+        const target = try std.Io.Dir.path.join(a, &.{ to, path });
+        switch (stat.kind) {
+            .directory => {
+                // A file git still tracks may be a folder now, whose own files are listed.
+                const inside = try a.print("{s}/", .{path});
+                const listed_inside = for (paths) |other| {
+                    if (other.len > inside.len and std.mem.startsWith(u8, other, inside)) break true;
+                } else false;
+                if (!listed_inside) try copyTree(io, a, try std.Io.Dir.path.join(a, &.{ from, path }), target);
+            },
+            .file, .sym_link => {
+                if (std.Io.Dir.path.dirname(target)) |folder| try Io.Dir.cwd().createDirPath(io, folder);
+                try copyEntry(io, source, path, stat.kind, target);
             },
             else => {},
         }
     }
+}
+
+test "a copy of the paths git lists holds those that are there, a folder it lists whole, and nothing else" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "from/src", "from/part/deep", "from/was", "from/zig-out" }) |path| try tmp.dir.createDirPath(io, path);
+    for ([_][]const u8{ "from/src/a", "from/part/deep/b", "from/was/c", "from/was/unlisted", "from/unlisted", "from/zig-out/d" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = path });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try copyPaths(io, a, try std.Io.Dir.path.join(a, &.{ root, "from" }), try std.Io.Dir.path.join(a, &.{ root, "to" }), &.{ "src/a", "gone", "src/a/gone", "part/", "was", "was/c", "zig-out/d" });
+    for ([_][]const u8{ "src/a", "part/deep/b", "was/c" }) |path| {
+        const written = try tmp.dir.readFileAlloc(io, try a.print("to/{s}", .{path}), a, .limited(64));
+        try std.testing.expectEqualStrings(try a.print("from/{s}", .{path}), written);
+    }
+    for ([_][]const u8{ "to/unlisted", "to/was/unlisted", "to/gone", "to/zig-out" }) |path| try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, path, .{}));
 }
 
 /// Deletes from `root` what `copyTree` would copy from it, each file and link and each folder

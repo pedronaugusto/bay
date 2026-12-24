@@ -38,6 +38,9 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- The copy a dry run and a train build in holds the files git tracks or would add, and none it ignores: `bay tidy
+  --dry-run` failed on Windows with `PermissionDenied` where an ignored folder held links to directories, and copied
+  every ignored file. A package in a folder git ignores is copied whole.
 - Two development builds of one package at once each read its development root whole: one could rewrite it as the other's
   Zig read it, which failed on half a manifest.
 - A file of a member or of a tool at a path that is made executable is so in the copy a build is made from: only a change
