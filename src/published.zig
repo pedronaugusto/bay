@@ -110,10 +110,27 @@ pub fn newest(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.St
     return .{ .release = .{ .version = found.version, .tag = found.tag.name, .retracted = revision.retracted } };
 }
 
-/// Releases as the remote has them: a tag of the version, fetched by Zig.
+/// `url` (`git+<repo>#<ref>`) at the newest release on its line when the ref is
+/// a release tag, leaving out what the package's newest release retracts; as it
+/// is otherwise: a branch follows itself. What `bay update` moves a pin to, and
+/// `bay install --update` an install.
+pub fn releaseOnLine(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, url: []const u8) ![]const u8 {
+    const hash = std.mem.findScalarLast(u8, url, '#') orelse return url;
+    const pinned = remotes.versionOf(.{ .name = url[hash + 1 ..], .commit = "" }) orelse return url;
+    const repository = remotes.repository(url) orelse return url;
+    const latest = switch (try newest(io, a, zig, packages, scratch, url)) {
+        .release => |found| found,
+        .none, .unread => return url,
+    };
+    const on_line = remotes.newestOnLine(try remotes.tags(io, a, packages.environ, url), pinned, latest.retracted) orelse return url;
+    if (on_line.version.order(pinned) != .gt) return url;
+    return a.print("git+{s}#{s}", .{ repository, on_line.tag.name });
+}
+
 /// A member's release as the remote has it, and the fingerprint its manifest names.
 pub const Release = struct { dependency: manifest.Dependency, fingerprint: u64 };
 
+/// Releases as the remote has them: a tag of the version, fetched by Zig.
 const Remote = struct {
     io: Io,
     a: std.mem.Allocator,

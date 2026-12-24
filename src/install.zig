@@ -2,8 +2,8 @@
 //! the way its author builds them, `zig build install -Doptimize=ReleaseSafe`,
 //! from a copy of its sources, into a prefix: `~/.local` by default, so they land
 //! in `~/.local/bin`. What each install put where is recorded in bay's data
-//! directory, so `bay uninstall` removes exactly that and `--update` follows the
-//! ref an install came from.
+//! directory, so `bay uninstall` removes exactly that and `--update` follows where
+//! an install came from: its branch, or the line of its release.
 const std = @import("std");
 const aegis = @import("aegis");
 const strand = @import("strand");
@@ -59,7 +59,7 @@ pub const Args = struct {
             .name = .{ .help = "The name to record the install under" },
             .force = .{ .help = "Replace programs another install put in place, or move an install of the name from another prefix" },
             .list = .{ .help = "What bay installed, and from where" },
-            .update = .{ .help = "Reinstall each one named, or every one, from its recorded branch or tag" },
+            .update = .{ .help = "Reinstall each one named, or every one, from its recorded branch, or at the newest release on its tag's line" },
             .sources = .{ .positional = true, .value_name = "SOURCE", .hint = .directory, .help = "A URL or directory to install from; with --update, the names to reinstall" },
         },
         .conflicts = &.{&.{ .list, .update }},
@@ -98,21 +98,21 @@ pub fn command(c: Context, args: Args) !u8 {
             for (records.items) |record| {
                 if (rest.len != 0 and !contains(rest, record.name)) continue;
                 if (std.mem.find(u8, record.source, "://") == null) {
-                    if (try one(c, record.source, record.prefix, record.name, false) != 0) return 1;
+                    if (try one(c, record.source, .as_given, record.prefix, record.name, false) != 0) return 1;
                     continue;
                 }
                 const url = try manifest.following(c.a, record.source) orelse {
                     try say.note(c.io, "{s} was installed from an exact commit; bay install it with a branch or tag to follow one", .{record.name});
                     continue;
                 };
-                if (try one(c, url, record.prefix, record.name, false) != 0) return 1;
+                if (try one(c, url, .on_its_line, record.prefix, record.name, false) != 0) return 1;
             }
             return 0;
         },
         .one => {
             if (rest.len > 1) try say.fail(c.io, "install takes one url or directory", .{});
             const source = if (rest.len == 1) rest[0] else c.package orelse try say.fail(c.io, "install needs a url or directory, or a package here", .{});
-            return one(c, source, prefix orelse try defaultPrefix(c), name, force);
+            return one(c, source, .as_given, prefix orelse try defaultPrefix(c), name, force);
         },
     }
 }
@@ -153,13 +153,17 @@ fn buildCommand(c: Context, work: []const u8, stage: []const u8, cache: []const 
     return argv.toOwnedSlice(c.a);
 }
 
-/// Installs one package from `source`, a URL or a directory, replacing an
-/// earlier install of the same name. What it records is absolute, so an
+/// Which revision of a URL an install takes: the one it names, or, for an update, the newest
+/// release on the line of the release it names, as `bay update` moves a pin.
+const Take = enum { as_given, on_its_line };
+
+/// Installs one package from `source`, a URL (`take` says at which revision) or a directory,
+/// replacing an earlier install of the same name. What it records is absolute, so an
 /// `uninstall` or `--update` from anywhere names the same places. Installs run at
 /// once, a workspace's members among them: each place they share is held while one
 /// uses it, and what is installed is read again once the build is done, so each
 /// adds to what the others recorded meanwhile.
-fn one(c: Context, source: []const u8, given_prefix: []const u8, given_name: ?[]const u8, force: bool) !u8 {
+fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, given_name: ?[]const u8, force: bool) !u8 {
     const data = try dirs.data(c.io, c.a, c.environ);
     var recorded = source;
     const prefix = try std.Io.Dir.path.resolveAlloc(c.a, &.{ try Io.Dir.cwd().realPathFileAlloc(c.io, ".", c.a), given_prefix });
@@ -175,7 +179,10 @@ fn one(c: Context, source: []const u8, given_prefix: []const u8, given_name: ?[]
         var held = try lock.wait(c.io, c.a, c.environ, .install_fetch, place, poll);
         defer held.release(c.io);
         // A repository's URL is installed at its newest release, as `bay add` pins it.
-        const url = try published.fetchable(c.io, c.a, c.zig, packages, scratch, source);
+        const url = switch (take) {
+            .as_given => try published.fetchable(c.io, c.a, c.zig, packages, scratch, source),
+            .on_its_line => try published.releaseOnLine(c.io, c.a, c.zig, packages, scratch, source),
+        };
         const dependency = try fetch.fetch(c.io, c.a, c.environ, c.zig, scratch, url, given_name) orelse return 1;
         recorded = dependency.source.remote.url;
         break :directory try packages.directoryOf(.{ .url = dependency.source.remote.url, .hash = dependency.source.remote.hash });

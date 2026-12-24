@@ -88,6 +88,28 @@ test "an update of an install replaces no file bay did not install" {
     try std.testing.expect(succeeded(try f.bay(".", &.{ "install", "--update", "app" })));
 }
 
+test "an install made at a release is updated to the newest release on its line" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    _ = try git(&f, "app", &.{ "init", "--quiet", "--initial-branch=main" });
+    _ = try commitAll(&f, "app", "0.1.0", "v0.1.0");
+    const url = try gitUrl(&f, "app");
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "install", "--prefix", try std.fs.path.join(f.a, &.{ f.root, "prefix" }), try f.a.print("{s}#v0.1.0", .{url}) })));
+    // A fix on the line, and a new line after it, which an update does not take.
+    var previous: []const u8 = "0.1.0";
+    for ([_][]const u8{ "0.1.1", "0.2.0" }) |version| {
+        try f.write("app", "build.zig.zon", try std.mem.replaceOwned(u8, f.a, try manifestOf(&f, "app"), try f.a.print("\"{s}\"", .{previous}), try f.a.print("\"{s}\"", .{version})));
+        _ = try commitAll(&f, "app", version, try f.a.print("v{s}", .{version}));
+        previous = version;
+    }
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "install", "--update", "app" })));
+    const listed = try f.bay(".", &.{ "install", "--list" });
+    try std.testing.expect(std.mem.find(u8, listed.stdout, "?ref=v0.1.1#") != null);
+}
+
 test "a workspace's members installed at once are each recorded, and each uninstalled" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

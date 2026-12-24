@@ -1335,22 +1335,11 @@ fn among(dependencies: []const manifest.Dependency, name: []const u8) bool {
     return false;
 }
 
-/// `url` (`git+<repo>#<ref>`) at the newest release on its line when the ref is
-/// a release tag, leaving out what the package's newest release retracts; as it
-/// is otherwise: a branch follows itself.
+/// What `bay update` fetches for `url`, a pin's repository at the ref it follows
+/// (`published.releaseOnLine`), its scratch beside the package.
 fn releaseOnLine(env: Env, url: []const u8) ![]const u8 {
-    const hash = std.mem.findScalarLast(u8, url, '#') orelse return url;
-    const pinned = remotes.versionOf(.{ .name = url[hash + 1 ..], .commit = "" }) orelse return url;
-    const repository = remotes.repository(url) orelse return url;
     const packages = try store.Store.init(env.io, env.a, env.environ, env.zig, env.package, try env.cloak());
-    const scratch = try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" });
-    const latest = switch (try published.newest(env.io, env.a, env.zig, packages, scratch, url)) {
-        .release => |found| found,
-        .none, .unread => return url,
-    };
-    const newest = remotes.newestOnLine(try remotes.tags(env.io, env.a, env.environ, url), pinned, latest.retracted) orelse return url;
-    if (newest.version.order(pinned) != .gt) return url;
-    return env.a.print("git+{s}#{s}", .{ repository, newest.tag.name });
+    return published.releaseOnLine(env.io, env.a, env.zig, packages, try std.Io.Dir.path.join(env.a, &.{ env.package, root.directory, "add" }), url);
 }
 
 fn contains(names: []const []const u8, name: []const u8) bool {

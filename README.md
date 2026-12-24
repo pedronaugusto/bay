@@ -592,7 +592,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay fetch` | Fetch what both builds take on this host, lazy dependencies their configuration asks for included, and the packages the tools are built from |
 | `bay install [--prefix <dir>] [--name <name>] [--force] [<url or dir>]` | Build a package's programs (ReleaseSafe) into `<dir>/bin`, `~/.local/bin` by default; with no source, the package here |
 | `bay install --list` | What bay installed, and from where |
-| `bay install --update [name...]` | Reinstall each from its recorded branch or tag |
+| `bay install --update [name...]` | Reinstall each from its recorded branch, or at the newest release on its tag's line |
 | `bay uninstall <name>` | Remove exactly what its install put in place |
 | `bay completions <shell>` | The completion script for bash, zsh, fish or PowerShell |
 | `bay man [command]` | A manual page, bay's own or a command's, for `man -l -`; `--directory DIR` writes every page (`bay.1`, `bay-add.1`, ...) for a man path |
