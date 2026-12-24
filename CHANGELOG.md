@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- Two development builds of one package at once each read its development root whole: one could rewrite it as the other's
+  Zig read it, which failed on half a manifest.
 - A file of a member or of a tool at a path that is made executable is so in the copy a build is made from: only a change
   of its contents made the copy again, so a build that ran it kept failing.
 - The Zig bay installs is held to the name Zig signs for the version and system asked for: the signature was held to the

@@ -3,6 +3,7 @@
 //! and whose build runs the package's `pub fn dev(b: *std.Build, tools: type) void`.
 //! Zig fetches, hashes and caches it like any other package.
 const std = @import("std");
+const airlock = @import("airlock");
 const warp = @import("warp");
 const intake = @import("intake.zig");
 const manifest = @import("manifest.zig");
@@ -124,7 +125,9 @@ fn fingerprint(name: []const u8, package: []const u8) u64 {
 }
 
 /// Writes the root under `package_dir`, touching a file only when its text changes,
-/// so an unchanged manifest leaves Zig's configure cache warm.
+/// so an unchanged manifest leaves Zig's configure cache warm. Each file is put in place
+/// whole, as another bay's Zig may be reading it; the caller holds the package's lock
+/// (`resolve.lockCopies`), so two bays never write one from two manifests at once.
 pub fn write(io: std.Io, a: std.mem.Allocator, package_dir: std.Io.Dir, package: manifest.Manifest, pinned: ?select.Place.Remote, tools: []const manifest.Dependency) !void {
     try package_dir.createDirPath(io, directory);
     var dir = try package_dir.openDir(io, directory, .{});
@@ -141,7 +144,27 @@ fn writeIfChanged(io: std.Io, a: std.mem.Allocator, dir: std.Io.Dir, name: []con
         error.FileNotFound => {},
         else => return err,
     }
-    try dir.writeFile(io, .{ .sub_path = name, .data = text });
+    _ = try airlock.writeFile(io, dir, name, text, .{});
+}
+
+test "a development root written again leaves whole what another build has open" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const before: manifest.Manifest = .{ .name = "demo", .minimum_zig_version = "0.17.0", .normal = &.{}, .dev = &.{} };
+    var after = before;
+    after.dev = &.{.{ .name = "local", .source = .{ .path = "../local" } }};
+    try write(io, a, tmp.dir, before, null, &.{});
+    const opened = try tmp.dir.openFile(io, directory ++ "/build.zig.zon", .{});
+    defer opened.close(io);
+    try write(io, a, tmp.dir, after, null, &.{});
+    var buffer: [256]u8 = undefined;
+    var reader = opened.reader(io, &buffer);
+    try std.testing.expectEqualStrings(try manifestText(a, before, null, &.{}), try reader.interface.allocRemaining(a, .limited(1 << 16)));
+    try std.testing.expectEqualStrings(try manifestText(a, after, null, &.{}), try tmp.dir.readFileAlloc(io, directory ++ "/build.zig.zon", a, .limited(1 << 16)));
 }
 
 test "the root depends on the package and each dev dependency" {

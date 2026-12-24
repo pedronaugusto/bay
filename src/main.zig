@@ -733,6 +733,9 @@ fn buildArgv(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where,
         const tools = try tool_graph.reached(env.a, try builds.tools(where));
         var dir = try env.dir();
         defer dir.deinit(env.io);
+        // Let go once written: what a build runs may run bay here.
+        const writing = try resolve.lockCopies(builds.own.input);
+        defer writing.close(env.io);
         root.write(env.io, env.a, dir.borrow().*, parsed, builds.own.packagePin(), tools) catch |err| switch (err) {
             error.NamedAsPackage => try say.fail(env.io, "a dev dependency or a tool is named {s}, the package's own name", .{parsed.name}),
             error.PinnedTwiceDifferently => try say.fail(env.io, "a name is pinned differently in .dependencies and .dev_dependencies: one name is one dependency", .{}),
