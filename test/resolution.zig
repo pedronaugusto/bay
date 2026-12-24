@@ -36,6 +36,26 @@ test "the diamond Zig cannot build builds with one c, the highest pinned" {
     try std.testing.expect(std.mem.find(u8, duplicates.stdout, "(built), pinned by b 0.1.0") != null);
 }
 
+test "a ZIG that is a path from here builds the package, wherever bay runs it and from any directory of the package" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.package("lib", "lib", "0.1.0", "", &.{}, "pub const x = 7;");
+    try f.application("app", try f.pin("lib", "lib"), &.{"lib"}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"lib {d}\\n\", .{@import(\"lib\").x}); }");
+    const real = try std.Io.Dir.cwd().realPathFileAlloc(f.io, options.zig, f.a);
+    try f.folderLink(std.fs.path.dirname(real).?, "zig-here"); // safe: a file's real path has a folder
+    const program = std.fs.path.basename(real);
+    // The first build unpacks lib, for which Zig runs in a directory of bay's own.
+    try f.env.put("ZIG", try std.fs.path.join(f.a, &.{ "..", "zig-here", program }));
+    const built = try f.bay("app", &.{ "build", "run" });
+    if (!succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "lib 7") != null);
+    try f.env.put("ZIG", try std.fs.path.join(f.a, &.{ "..", "..", "zig-here", program }));
+    try std.testing.expect(succeeded(try f.bay("app/src", &.{"build"})));
+}
+
 test "two contents at the selected version are refused, and the root's own pin decides" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

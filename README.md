@@ -550,7 +550,7 @@ bay builds each package with exactly the Zig it names: `.zig_version`, or else
 `.minimum_zig_version`, 0.17.0 or newer. bay keeps its own copy of each version,
 downloaded from ziglang.org on first use and checked against the release index's
 SHA-256 and Zig's minisign key; the Zig on the `PATH` builds only what names no
-version. Setting `ZIG` names another Zig by hand.
+version. Setting `ZIG` names another Zig by hand, a path from here included.
 
 ## In CI
 

@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `ZIG`, and the zig an entry of `PATH` holds, may be a path from here: bay ran it so in other directories, and the first
+  package to fetch failed.
 - `bay audit releases` in a shallow clone that lacks the head a release was cut from says that, and how to bring it: it
   reported the head as one with no `ci/plan.json`, and as no part of the release's history.
 - `bay add` and `bay install` of a repository's URL are refused where its newest release is listed and cannot be

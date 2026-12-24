@@ -318,6 +318,11 @@ pub fn main(init: std.process.Init) !void {
     // Everything bay runs can run bay again, as the same program: a tool that builds
     // another checkout of the package (a benchmark comparison) needs its development build.
     try init.environ_map.put("BAY", try std.process.executablePathAlloc(io, a));
+    // The Zig named by hand is run in the package, in copies of it and by each member's own bay.
+    if (init.environ_map.get("ZIG")) |given| {
+        const zig = try toolchain.fromHere(io, a, given);
+        if (zig.ptr != given.ptr) try init.environ_map.put("ZIG", zig);
+    }
     // A reported failure has said what went wrong; it ends the run without a trace.
     const code = dispatch(io, a, init.environ_map, cli) catch |err| switch (err) {
         error.Reported => 1,

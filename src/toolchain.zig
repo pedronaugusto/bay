@@ -55,8 +55,33 @@ pub fn unpinned(io: Io, a: std.mem.Allocator, environ: *const std.process.Enviro
     return path(io, a, environ, builtin.zig_version_string);
 }
 
+/// `named`, a program as a person names it here, for a run in any directory: a path from here
+/// made absolute, as a program run in another directory is looked for from that one. A bare name
+/// is left, which the PATH finds.
+pub fn fromHere(io: Io, a: std.mem.Allocator, named: []const u8) ![]const u8 {
+    if (std.Io.Dir.path.isAbsolute(named)) return named;
+    for (named) |byte| {
+        if (std.Io.Dir.path.isSep(byte)) break;
+    } else return named;
+    return std.Io.Dir.path.join(a, &.{ try Io.Dir.cwd().realPathFileAlloc(io, ".", a), named });
+}
+
+test "a Zig named by a path from here is absolute, and one named alone is left to the PATH" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    const here = try Io.Dir.cwd().realPathFileAlloc(io, ".", a);
+    for ([_][]const u8{ "./zig-out/bin/zig", "../zig", "bin/zig" }) |named|
+        try testing.expectEqualStrings(try std.Io.Dir.path.join(a, &.{ here, named }), try fromHere(io, a, named));
+    try testing.expectEqualStrings("zig-0.17", try fromHere(io, a, "zig-0.17"));
+    const absolute = try std.Io.Dir.path.join(a, &.{ here, "zig" });
+    try testing.expectEqualStrings(absolute, try fromHere(io, a, absolute));
+}
+
 /// The zig the PATH names, if any: the first entry's that holds a program of that name, an
-/// entry that cannot be read passed over, as a shell finds one.
+/// entry that cannot be read passed over, as a shell finds one, and one that is a path from
+/// here taken from here.
 fn onPath(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !?[]const u8 {
     const list = environ.get("PATH") orelse return null;
     var directories = std.mem.tokenizeScalar(u8, list, std.Io.Dir.path.delimiter);
@@ -68,7 +93,7 @@ fn onPath(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map)
             error.Unexpected => false,
             else => |e| return e,
         };
-        if (found) return candidate;
+        if (found) return try fromHere(io, a, candidate);
     }
     return null;
 }
