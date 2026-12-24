@@ -308,16 +308,18 @@ fn ring(a: std.mem.Allocator, members: []const Member) !?[]const u8 {
     return null;
 }
 
-/// One member: after what it needs, and within the runs `--jobs` allows; its end
-/// published to the members waiting on it, then reported, which may wait for the
-/// members before it to write (`Run.in_order`) and holds none of them back.
+/// One member: after what it needs, and within the runs `--jobs` allows; its end reported, then
+/// published to the members waiting on it, so none of them writes before it. In order
+/// (`Run.in_order`) a report waits for every member before it, whether or not it is needed, so
+/// the end is published first there, and holds none of them back.
 fn one(state: *Run, index: usize) void {
     const member = &state.members[index];
     var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
     defer arena.deinit();
     const attempted = attempt(state, member, arena.allocator());
-    publish(state, index, attempted.ended);
+    if (state.in_order) publish(state, index, attempted.ended);
     report(state, index, member, attempted);
+    if (!state.in_order) publish(state, index, attempted.ended);
 }
 
 /// What a member's run wrote, and how it ended.
