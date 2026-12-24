@@ -1012,8 +1012,8 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
         .{ .id = 504, .name = "preflight-nightly-x" },
     };
     const offered: []const FakeGitHub.Route = &.{
-        .{ .target = "/repos/o/h/actions/artifacts/501/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/501", .{api}) }} },
-        .{ .target = "/repos/o/h/actions/artifacts/502/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/502", .{api}) }} },
+        .{ .target = "/repos/o/h/actions/artifacts/501/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/501", .{try fake.storage(a)}) }} },
+        .{ .target = "/repos/o/h/actions/artifacts/502/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/502", .{try fake.storage(a)}) }} },
         .{ .target = "/storage/501", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "toolchain-linux.tar.gz", linux) }} },
         .{ .target = "/storage/502", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "toolchain-macos.tar.gz", macos) }} },
         .{ .target = "/repos/o/h/releases/tags/", .replies = &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }} },
@@ -1083,7 +1083,7 @@ test "a release on GitHub carries a release-<file> its proving run lists past th
     else
         .{ .id = 1000 + n, .name = try a.print("preflight-part-{d}", .{n}) });
     const offered: []const FakeGitHub.Route = &.{
-        .{ .target = "/repos/o/h/actions/artifacts/501/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/501", .{api}) }} },
+        .{ .target = "/repos/o/h/actions/artifacts/501/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/501", .{try fake.storage(a)}) }} },
         .{ .target = "/storage/501", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "toolchain-linux.tar.gz", linux) }} },
         .{ .target = "/repos/o/h/releases/tags/", .replies = &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }} },
         .{ .target = "/repos/o/h/releases", .replies = &.{.{ .status = .created, .body = try a.print("{{\"id\":7,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"{s}\"}}", .{ api, page }) }} },

@@ -310,7 +310,17 @@ pub const FakeGitHub = struct {
         return .{ .server = try address.listen(io, .{ .reuse_address = true }) };
     }
 
+    /// The path the API is under, as an enterprise's GitHub has it. The targets of `routes` and
+    /// of `seen` are without it.
+    const api_path = "/api/v3";
+
+    /// The API's base.
     pub fn url(f: *FakeGitHub, a: std.mem.Allocator) ![]const u8 {
+        return a.print("{s}{s}", .{ try f.storage(a), api_path });
+    }
+
+    /// Where GitHub keeps what a download is sent to: off the API, so it takes no token.
+    pub fn storage(f: *FakeGitHub, a: std.mem.Allocator) ![]const u8 {
         return a.print("http://127.0.0.1:{d}", .{f.server.socket.address.getPort()});
     }
 
@@ -346,7 +356,7 @@ pub const FakeGitHub = struct {
         var out = stream.writer(io, &out_buffer);
         var http: std.http.Server = .init(&in.interface, &out.interface);
         var asked = try http.receiveHead();
-        const target = try a.dupe(u8, asked.head.target);
+        const target = try a.dupe(u8, std.mem.cutPrefix(u8, asked.head.target, api_path) orelse asked.head.target);
         const method = asked.head.method;
         var authorization: []const u8 = "";
         var headers = asked.iterateHeaders();
