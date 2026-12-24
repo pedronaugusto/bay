@@ -26,6 +26,7 @@ const tool_graph = @import("tool_graph.zig");
 const own = @import("own");
 const release = @import("release.zig");
 const tidying = @import("tidy.zig");
+const upstream = @import("upstream.zig");
 const machines = @import("machines.zig");
 const airlock = @import("airlock");
 const aegis = @import("aegis");
@@ -1280,12 +1281,51 @@ fn movedTo(names: []const []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// The tag `upgrade` pins `name`, at `remote` now, at; null, with why, where it stays. An upstream
+/// with no manifest pinned at a tag goes to the newest one named alike, as `outdated` compares it
+/// (`v1.15` to `v1.16`, never to an older `v1.1.1`); a package goes to its newest release. One
+/// pinned at a newer version than that, or at a commit that contains it, is past it and stays.
+fn newestFor(env: Env, packages: *store.Store, scratch: []const u8, name: []const u8, remote: @FieldType(manifest.Source, "remote")) !?[]const u8 {
+    const tags = try remotes.tags(env.io, env.a, env.environ, remote.url);
+    const at = git.parts(remote.url);
+    const commit = if (git.commitOf(remote.url)) |pinned| pinned.id else null;
+    if (store.unnamed(remote.hash)) {
+        const tagged = for (tags) |tag| {
+            const named = if (at.ref) |ref| std.mem.eql(u8, tag.name, git.tagIn(ref)) else if (commit) |id| std.mem.eql(u8, tag.commit, id) else false;
+            if (named and upstream.numbered(tag.name) != null) break tag.name;
+        } else null;
+        if (tagged) |pinned| return upstream.newer(pinned, tags) orelse pinned;
+    }
+    // What the newest release retracts is left out, as `update` leaves it.
+    const retracted: []const []const u8 = switch (try published.newest(env.io, env.a, env.zig, packages, scratch, remote.url)) {
+        .release => |latest| latest.retracted,
+        .none, .unread => &.{},
+    };
+    const newest = remotes.newestKept(tags, retracted) orelse {
+        try say.note(env.io, "{s} has no release tag; it stays as it is", .{name});
+        return null;
+    };
+    if (at.ref) |ref| if (remotes.versionOf(.{ .name = git.tagIn(ref), .commit = "" })) |pinned| {
+        // At a release: ordered by its version, one retracted moved back to the newest kept.
+        if (newest.version.order(pinned) != .lt or remotes.isRetracted(retracted, pinned)) return newest.tag.name;
+        try say.note(env.io, "{s} is at {s}, past its newest release, {s}; it stays as it is", .{ name, ref, newest.tag.name });
+        return null;
+    };
+    const pinned = commit orelse return newest.tag.name;
+    if (std.mem.eql(u8, pinned, newest.tag.commit)) return newest.tag.name;
+    const identity = (try packages.load(.{ .remote = .{ .url = remote.url, .hash = remote.hash } })).identity;
+    const heads = try packages.heads(identity, &.{ .{ .repository = at.repository, .id = pinned }, .{ .repository = at.repository, .id = newest.tag.commit } });
+    if (heads.len != 1 or !std.mem.eql(u8, heads[0], pinned)) return newest.tag.name;
+    try say.note(env.io, "{s} is at {s}, which holds its newest release, {s}; it stays as it is", .{ name, pinned[0..12], newest.tag.name });
+    return null;
+}
+
 /// `bay upgrade`: each dependency named, or every one with a git URL when none
 /// is, pinned at the newest release tag of its repository, as `cargo upgrade`
 /// moves a requirement: across lines, whether it was pinned at a tag or at a
 /// bare commit, in the list or lists it is in, leaving out what its newest
-/// release retracts. All are written, then the package is tidied once. A
-/// repository without a release tag stays as it is.
+/// release retracts. None is moved back (`newestFor`). All are written, then the
+/// package is tidied once. A repository without a release tag stays as it is.
 fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
     for (names) |name| {
@@ -1303,17 +1343,8 @@ fn upgrade(env: Env, names: []const []const u8) !?[:0]const u8 {
             };
             if (!std.mem.startsWith(u8, remote.url, "git+")) continue;
             const repository = remotes.repository(remote.url) orelse continue;
-            const tags = try remotes.tags(env.io, env.a, env.environ, remote.url);
-            // What the newest release retracts is left out, as `update` leaves it.
-            const retracted: []const []const u8 = switch (try published.newest(env.io, env.a, env.zig, packages, scratch, remote.url)) {
-                .release => |latest| latest.retracted,
-                .none, .unread => &.{},
-            };
-            const newest = remotes.newestKept(tags, retracted) orelse {
-                try say.note(env.io, "{s} has no release tag; it stays as it is", .{dependency.name});
-                continue;
-            };
-            const to = try env.a.print("git+{s}#{s}", .{ repository, newest.tag.name });
+            const newest = try newestFor(env, packages, scratch, dependency.name, remote) orelse continue;
+            const to = try env.a.print("git+{s}#{s}", .{ repository, newest });
             var next = try fetched(env, to, dependency.name) orelse return null;
             next.lazy = dependency.lazy;
             if (std.mem.eql(u8, next.source.remote.url, remote.url)) continue;
@@ -1561,6 +1592,6 @@ test {
     _ = toolchain;
     _ = tool_graph;
     _ = @import("tree.zig");
-    _ = @import("upstream.zig");
+    _ = upstream;
     _ = workspace;
 }

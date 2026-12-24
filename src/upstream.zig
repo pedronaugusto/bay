@@ -8,6 +8,7 @@ const select = @import("select.zig");
 const store = @import("store.zig");
 const remotes = @import("remote.zig");
 const git = @import("git.zig");
+const github = @import("github.zig");
 
 /// What a pinned URL says of the repository it comes from.
 pub const Upstream = struct {
@@ -19,13 +20,13 @@ pub const Upstream = struct {
     tag: ?[]const u8 = null,
 };
 
-/// The repository and tag of a pinned URL: a git URL's `?ref=`, or a GitHub
+/// The repository and tag of a pinned URL: a git URL's `?ref=`, short or whole (`git.tagIn`), or a GitHub
 /// `archive/refs/tags/<tag>` archive or `releases/download/<tag>/` asset. Another
 /// URL names neither.
 pub fn of(a: std.mem.Allocator, url: []const u8) !Upstream {
     if (std.mem.startsWith(u8, url, "git+")) {
         const parts = git.parts(url);
-        return .{ .tags = url, .github = github(parts.repository), .tag = parts.ref };
+        return .{ .tags = url, .github = github.slug(parts.repository), .tag = if (parts.ref) |ref| git.tagIn(ref) else null };
     }
     const prefix = "https://github.com/";
     if (!std.mem.startsWith(u8, url, prefix)) return .{};
@@ -57,16 +58,6 @@ fn assetTag(rest: []const u8) ?[]const u8 {
     const tail = rest[prefix.len..];
     const slash = std.mem.findScalar(u8, tail, '/') orelse return null;
     return if (slash == 0) null else tail[0..slash];
-}
-
-/// `owner/repo` of a github.com repository URL; null for another host or path.
-pub fn github(repository: []const u8) ?[]const u8 {
-    const prefix = "https://github.com/";
-    if (!std.mem.startsWith(u8, repository, prefix)) return null;
-    var path = std.mem.trimEnd(u8, repository[prefix.len..], "/");
-    if (std.mem.endsWith(u8, path, ".git")) path = path[0 .. path.len - ".git".len];
-    if (std.mem.countScalar(u8, path, '/') != 1 or path[0] == '/' or path[path.len - 1] == '/') return null;
-    return path;
 }
 
 /// The key each nameless place is pinned under, read from every revision's pins:
@@ -172,6 +163,10 @@ test "a pinned URL names its repository and tag: a git ref, a GitHub archive or 
     try testing.expectEqualStrings("git+https://github.com/KhronosGroup/Vulkan-Headers?ref=v1.4.367#9fbc2a78", pinned.tags.?);
     try testing.expectEqualStrings("KhronosGroup/Vulkan-Headers", pinned.github.?);
     try testing.expectEqualStrings("v1.4.367", pinned.tag.?);
+    // Named by its whole ref, the tag is the same one.
+    try testing.expectEqualStrings("v1.4.367", (try of(a, "git+https://github.com/KhronosGroup/Vulkan-Headers?ref=refs/tags/v1.4.367#9fbc2a78")).tag.?);
+    // A private repository is pinned over SSH, and its advisories read as any other's.
+    try testing.expectEqualStrings("o/r", (try of(a, "git+ssh://git@github.com/o/r?ref=v1.0.0#9fbc2a78")).github.?);
     // A commit's archive names no tag, though its repository is known.
     const commit = try of(a, "https://github.com/jkuhlmann/cgltf/archive/360db1a95480fe102ae9c69b27c5d101167ff5ba.tar.gz");
     try testing.expectEqualStrings("jkuhlmann/cgltf", commit.github.?);

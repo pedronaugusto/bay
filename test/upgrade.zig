@@ -270,6 +270,41 @@ test "upgrade pins every git dependency at its newest release, across lines, tog
     try std.testing.expect(refused(try f.bay("app", &.{ "upgrade", "nothing" })));
 }
 
+test "upgrade moves no pin back: an upstream's two-part tags are compared as numbers, a commit past the newest release stays" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    // A C library whose oldest tag has three parts and whose later ones have two.
+    try f.tmp.dir.createDirPath(f.io, "mesh");
+    _ = try resolution_world.git(&f, "mesh", &.{ "init", "--quiet", "--initial-branch=main" });
+    var middle: []const u8 = "";
+    for ([_][]const u8{ "v1.1.1", "v1.15", "v1.16" }) |tag| {
+        try f.write("mesh", "mesh.h", tag);
+        const commit = try resolution_world.commitAll(&f, "mesh", tag, tag);
+        if (std.mem.eql(u8, tag, "v1.15")) middle = commit;
+    }
+    const url = try gitUrl(&f, "mesh");
+    // Pinned at v1.15 by its tag, by the tag's whole ref and by its commit: each to v1.16.
+    for ([_][]const u8{ "v1.15", "refs/tags/v1.15", middle }) |ref| {
+        try f.application("app", "", &.{}, "pub fn main() void {}");
+        try std.testing.expect(succeeded(try f.bay("app", &.{ "add", "--name", "mesh", try f.a.print("{s}#{s}", .{ url, ref }) })));
+        if (!std.mem.eql(u8, ref, middle)) try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"outdated"})).stdout, "mesh v1.15 -> v1.16 (an upstream with no manifest)") != null);
+        try std.testing.expect(succeeded(try f.bay("app", &.{"upgrade"})));
+        try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), "?ref=v1.16#") != null);
+    }
+    // A package at a commit made after its newest release, which holds it.
+    const repository = try gitRepository(&f);
+    try f.write("lib", "src/root.zig", "pub const version = \"after 0.1.0\";");
+    const after = try resolution_world.commitAll(&f, "lib", "After", null);
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#{s}", .{ repository.url, after }) })));
+    const pinned = try manifestOf(&f, "app");
+    const stays = try f.bay("app", &.{"upgrade"});
+    try std.testing.expect(succeeded(stays));
+    try std.testing.expect(std.mem.find(u8, stays.stderr, try f.a.print("lib is at {s}, which holds its newest release, v0.1.0; it stays as it is", .{after[0..12]})) != null);
+    try std.testing.expectEqualStrings(pinned, try manifestOf(&f, "app"));
+}
+
 test "a package fetched with git is fetched again when Zig's copy of it is gone" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

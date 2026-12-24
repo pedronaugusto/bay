@@ -207,6 +207,13 @@ pub fn parts(url: []const u8) Parts {
     return result;
 }
 
+/// The tag `ref` names, given whole (`refs/tags/v1.2.0`) or short; a short name may be a
+/// branch's, which only the repository's own tags tell apart.
+pub fn tagIn(ref: []const u8) []const u8 {
+    const under = "refs/tags/";
+    return if (std.mem.startsWith(u8, ref, under)) ref[under.len..] else ref;
+}
+
 /// What a fetch pinned: the URL as Zig records one, with the ref followed and
 /// the commit it named, and the package's hash.
 pub const Fetched = struct { url: []const u8, hash: []const u8 };
@@ -270,7 +277,7 @@ pub fn taggedPin(url: []const u8) ?struct { tag: []const u8, commit: []const u8 
     const ref = p.ref orelse return null;
     const commit = p.fragment orelse return null;
     if (!isCommit(commit)) return null;
-    if (std.mem.startsWith(u8, ref, "refs/tags/")) return .{ .tag = ref["refs/tags/".len..], .commit = commit };
+    if (std.mem.startsWith(u8, ref, "refs/tags/")) return .{ .tag = tagIn(ref), .commit = commit };
     _ = std.SemanticVersion.parse(if (std.mem.startsWith(u8, ref, "v")) ref[1..] else ref) catch return null;
     return .{ .tag = ref, .commit = commit };
 }

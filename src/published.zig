@@ -116,7 +116,7 @@ pub fn newest(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.St
 /// `bay install --update` an install.
 pub fn releaseOnLine(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, url: []const u8) ![]const u8 {
     const hash = std.mem.findScalarLast(u8, url, '#') orelse return url;
-    const pinned = remotes.versionOf(.{ .name = url[hash + 1 ..], .commit = "" }) orelse return url;
+    const pinned = remotes.versionOf(.{ .name = git.tagIn(url[hash + 1 ..]), .commit = "" }) orelse return url;
     const repository = remotes.repository(url) orelse return url;
     const latest = switch (try newest(io, a, zig, packages, scratch, url)) {
         .release => |found| found,

@@ -38,6 +38,13 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `bay upgrade` moves no pin back: an upstream with no manifest goes to the newest tag named as its own is, as `bay
+  outdated` compares them (`v1.15` to `v1.16`, where it went to an older `v1.1.1`), and a pin at a commit that holds the
+  newest release stays, and is said to.
+- A tag pinned by its whole ref (`?ref=refs/tags/v1.15`) is read as the tag it is by `bay outdated`, `bay update` and
+  `bay audit`: `outdated` said its package was at its newest release.
+- `bay audit` reads the advisories of a GitHub package pinned over SSH (`git+ssh://git@github.com/…`), as a private
+  repository's is: it named it as one it could not read.
 - One content of a package pinned at a release's tag, at another commit of the same files and as an archive is selected
   and checked as all of them, so a graph is accepted or refused whatever order its packages are listed in: the way read
   first stood for the others, and a release pinned on another line could go unsaid.
