@@ -1,4 +1,4 @@
-//! A git remote's tags, read as git reads them over smart HTTP: the ref
+//! A git remote's tags and branches, read as git reads them over smart HTTP: the ref
 //! advertisement that `GET <repo>/info/refs?service=git-upload-pack` answers,
 //! in pkt-lines. Nothing is cloned or fetched beyond that listing.
 const std = @import("std");
@@ -16,12 +16,21 @@ pub const Tag = struct {
     commit: []const u8,
 };
 
-/// The tags of the repository `url` names, in the order the remote lists them.
+/// A repository's tags and branches, each in the order the remote lists them; a branch is its
+/// name after `refs/heads/` and the commit it is at.
+pub const Refs = struct { tags: []const Tag, branches: []const Tag };
+
+/// The tags of the repository `url` names (`refs`).
+pub fn tags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const Tag {
+    return (try refs(io, a, environ, url)).tags;
+}
+
+/// The tags and branches of the repository `url` names.
 /// `url` is any form bay pins: `git+https://host/owner/repo?ref=x#commit`,
 /// `git+https://host/owner/repo#commit`, a plain `https://` URL, or one git
-/// fetches (`git.handles`), whose tags git lists.
-pub fn tags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const Tag {
-    if (git.handles(url)) return listed(a, try git.tagListing(io, a, environ, url));
+/// fetches (`git.handles`), whose refs git lists.
+fn refs(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) !Refs {
+    if (git.handles(url)) return listed(a, try git.refListing(io, a, environ, url));
     const repo = repository(url) orelse try say.fail(io, "{s} is not a git+https URL", .{url});
     const refs_url = try a.print("{s}/info/refs?service=git-upload-pack", .{repo});
     var client: download.Client = try .init(a, io, environ);
@@ -34,33 +43,92 @@ pub fn tags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
 }
 
 /// What is untrue of a pin that names a version tag beside its commit (`git.taggedPin`), the
-/// package named: its repository has no such tag, or has it at another commit. Null where the
-/// tag is at the commit, and for a pin that names none.
+/// package named: its repository has no such tag, or has it at another commit. Of an upstream
+/// that is no Zig package, what `untrueRef` says. Null where the tag is at the commit, and for a
+/// pin that names none.
 pub fn untrueTag(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, name: []const u8, url: []const u8, hash: []const u8) !?[]const u8 {
     const pin = git.taggedPin(url) orelse return null;
+    if (std.mem.startsWith(u8, hash, "N-V-")) return untrueRef(io, a, environ, name, url);
     for (try tags(io, a, environ, url)) |tag| if (std.mem.eql(u8, tag.name, pin.tag) and std.mem.eql(u8, tag.commit, pin.commit)) return null;
-    const package = !std.mem.startsWith(u8, hash, "N-V-");
-    return try a.print("{s} ({s}{s} is no tag at {s} on its repository)", .{ name, if (package) "a Zig package: " else "", pin.tag, pin.commit[0..12] });
+    return try a.print("{s} (a Zig package: {s} is no tag at {s} on its repository)", .{ name, pin.tag, pin.commit[0..12] });
 }
 
-/// The tags in a `git ls-remote --tags` listing: `<id>\t<ref>` per line, an
+/// What keeps the ref named beside the whole commit of a git pin of no Zig package from being a
+/// tag of its repository at that commit, the pin named `name`: it is a branch, a tag at another
+/// commit, no tag, or the name of a tag and of a branch at two commits, which git takes for
+/// either. An upstream names its tags as it likes (`v1.15`, `VER-2-13-3`), so only its
+/// repository tells one from a branch. `v1.15` and `refs/tags/v1.15` are one tag. Null where the
+/// ref is that tag, and for a pin with no ref or no whole commit.
+pub fn untrueRef(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, name: []const u8, url: []const u8) !?[]const u8 {
+    const pin = git.commitOf(url) orelse return null;
+    const ref = git.parts(url).ref orelse return null;
+    const why = try notTheTag(a, try refs(io, a, environ, url), ref, pin.id) orelse return null;
+    return try a.print("{s} (no Zig package{s})", .{ name, why });
+}
+
+/// `untrueRef`'s reason, of the refs its repository has.
+fn notTheTag(a: std.mem.Allocator, held: Refs, ref: []const u8, commit: []const u8) !?[]const u8 {
+    const moves = ", at {s}, which moves: a branch of its repository; pin its exact commit, which its hash fixes as a tag would";
+    if (std.mem.startsWith(u8, ref, "refs/heads/")) return try a.print(moves, .{ref});
+    const name = if (std.mem.startsWith(u8, ref, "refs/tags/")) ref["refs/tags/".len..] else ref;
+    const branch = commitAt(held.branches, name);
+    const tag = commitAt(held.tags, name) orelse {
+        if (branch != null and name.len == ref.len) return try a.print(moves, .{ref});
+        return try a.print(": {s} is no tag of its repository", .{name});
+    };
+    if (branch) |other| if (!std.mem.eql(u8, other, tag))
+        return try a.print(": {s} is both a branch and a tag of its repository, at two commits, {s} and {s}; pin its exact commit alone", .{ name, other[0..12], tag[0..12] });
+    if (!std.mem.eql(u8, tag, commit)) return try a.print(": {s} is a tag at {s} on its repository, not at {s}", .{ name, tag[0..12], commit[0..12] });
+    return null;
+}
+
+fn commitAt(list: []const Tag, name: []const u8) ?[]const u8 {
+    for (list) |ref| if (std.mem.eql(u8, ref.name, name)) return ref.commit;
+    return null;
+}
+
+/// The tags and branches of a listing, as its refs are read one by one: the one reader of both
+/// `git ls-remote`'s and an advertisement's.
+const Reading = struct {
+    tags: std.ArrayList(Tag) = .empty,
+    branches: std.ArrayList(Tag) = .empty,
+    peeled: std.StringHashMapUnmanaged([]const u8) = .empty,
+
+    fn deinit(r: *Reading, a: std.mem.Allocator) void {
+        r.tags.deinit(a);
+        r.branches.deinit(a);
+        r.peeled.deinit(a);
+    }
+
+    /// `ref` at `id`; an annotated tag's `^{}` entry after it is the commit it peels to. A ref
+    /// that is no tag and no branch is left out.
+    fn take(r: *Reading, a: std.mem.Allocator, ref: []const u8, id: []const u8) !void {
+        if (std.mem.cutPrefix(u8, ref, "refs/heads/")) |name| return r.branches.append(a, .{ .name = name, .commit = id });
+        const name = std.mem.cutPrefix(u8, ref, "refs/tags/") orelse return;
+        if (std.mem.cutSuffix(u8, name, "^{}")) |tag| try r.peeled.put(a, tag, id) else try r.tags.append(a, .{ .name = name, .commit = id });
+    }
+
+    fn done(r: *Reading, a: std.mem.Allocator) !Refs {
+        for (r.tags.items) |*tag| if (r.peeled.get(tag.name)) |target| {
+            tag.commit = target;
+        };
+        const read = try r.tags.toOwnedSlice(a);
+        errdefer a.free(read);
+        return .{ .tags = read, .branches = try r.branches.toOwnedSlice(a) };
+    }
+};
+
+/// The refs in a `git ls-remote` listing: `<id>\t<ref>` per line, an
 /// annotated tag followed by `<id>\t<ref>^{}`, the commit it peels to.
-pub fn listed(a: std.mem.Allocator, listing: []const u8) ![]const Tag {
-    var list: std.ArrayList(Tag) = .empty;
-    var peeled: std.StringHashMapUnmanaged([]const u8) = .empty;
-    defer peeled.deinit(a);
+pub fn listed(a: std.mem.Allocator, listing: []const u8) !Refs {
+    var reading: Reading = .{};
+    defer reading.deinit(a);
     var lines = std.mem.tokenizeScalar(u8, listing, '\n');
     while (lines.next()) |line| {
         const tab = std.mem.findScalar(u8, line, '\t') orelse continue;
-        const ref = std.mem.trimEnd(u8, line[tab + 1 ..], "\r");
-        if (!std.mem.startsWith(u8, ref, "refs/tags/")) continue;
-        const name = ref["refs/tags/".len..];
-        if (std.mem.endsWith(u8, name, "^{}")) try peeled.put(a, name[0 .. name.len - "^{}".len], line[0..tab]) else try list.append(a, .{ .name = name, .commit = line[0..tab] });
+        try reading.take(a, std.mem.trimEnd(u8, line[tab + 1 ..], "\r"), line[0..tab]);
     }
-    for (list.items) |*tag| if (peeled.get(tag.name)) |target| {
-        tag.commit = target;
-    };
-    return list.toOwnedSlice(a);
+    return reading.done(a);
 }
 
 /// The repository a pinned URL names: `git+` dropped, and the query (`?ref=`)
@@ -79,19 +147,17 @@ pub fn repository(url: []const u8) ?[]const u8 {
 
 pub const ParseError = error{ InvalidAdvertisement, OutOfMemory };
 
-/// The tags in a ref advertisement: the service line and a flush, then one
+/// The refs in a ref advertisement: the service line and a flush, then one
 /// pkt-line per ref, `<id> <ref>`, the first carrying capabilities after a NUL,
 /// and an annotated tag followed by `<id> <ref>^{}`, the object it peels to.
-/// The list is allocated with `a`; its strings point into `body`.
-pub fn parse(a: std.mem.Allocator, body: []const u8) ParseError![]const Tag {
+/// The lists are allocated with `a`; their strings point into `body`.
+pub fn parse(a: std.mem.Allocator, body: []const u8) ParseError!Refs {
     var rest = body;
     const service = try packet(&rest) orelse return error.InvalidAdvertisement;
     if (!std.mem.eql(u8, std.mem.trimEnd(u8, service, "\n"), "# service=git-upload-pack")) return error.InvalidAdvertisement;
     if (try packet(&rest) != null) return error.InvalidAdvertisement;
-    var list: std.ArrayList(Tag) = .empty;
-    errdefer list.deinit(a);
-    var peeled: std.StringHashMapUnmanaged([]const u8) = .empty;
-    defer peeled.deinit(a);
+    var reading: Reading = .{};
+    defer reading.deinit(a);
     while (try packet(&rest)) |data| {
         var text = std.mem.trimEnd(u8, data, "\n");
         if (std.mem.findScalar(u8, text, 0)) |capabilities| text = text[0..capabilities];
@@ -100,19 +166,10 @@ pub fn parse(a: std.mem.Allocator, body: []const u8) ParseError![]const Tag {
         const space = std.mem.findScalar(u8, text, ' ') orelse return error.InvalidAdvertisement;
         const id = text[0..space];
         if (!objectId(id)) return error.InvalidAdvertisement;
-        const ref = text[space + 1 ..];
-        if (!std.mem.startsWith(u8, ref, "refs/tags/")) continue;
-        const name = ref["refs/tags/".len..];
-        if (std.mem.endsWith(u8, name, "^{}"))
-            try peeled.put(a, name[0 .. name.len - "^{}".len], id)
-        else
-            try list.append(a, .{ .name = name, .commit = id });
+        try reading.take(a, text[space + 1 ..], id);
     }
     if (rest.len != 0) return error.InvalidAdvertisement;
-    for (list.items) |*tag| if (peeled.get(tag.name)) |target| {
-        tag.commit = target;
-    };
-    return list.toOwnedSlice(a);
+    return reading.done(a);
 }
 
 /// The next pkt-line's data, or null at a flush (`0000`); `rest` moves past it.
@@ -229,12 +286,17 @@ fn pkt(comptime data: []const u8) []const u8 {
 test "a recorded advertisement gives each tag and the commit an annotated one peels to" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const list = try parse(arena.allocator(), recorded);
+    const refs_read = try parse(arena.allocator(), recorded);
+    const list = refs_read.tags;
     try testing.expectEqual(3, list.len);
     try testing.expectEqualStrings("0.1", list[0].name);
     try testing.expectEqualStrings("7ff02530f810f2138866b089b807d6e5b6bc41d7", list[0].commit);
     try testing.expectEqualStrings("0.7.4", list[2].name);
     try testing.expectEqualStrings("709fed6b739422f62dafce048669430fbc956770", list[2].commit);
+    // Its branch, and HEAD for neither.
+    try testing.expectEqual(1, refs_read.branches.len);
+    try testing.expectEqualStrings("master", refs_read.branches[0].name);
+    try testing.expectEqualStrings("b6de4fe31b4c519887cef8b080eb1816b18795ae", refs_read.branches[0].commit);
 }
 
 test "a lightweight tag is its own commit; v1 and SHA-256 listings read the same" {
@@ -243,12 +305,12 @@ test "a lightweight tag is its own commit; v1 and SHA-256 listings read the same
     const sha256: [64]u8 = @splat('c');
     const body = comptime pkt("# service=git-upload-pack\n") ++ "0000" ++ pkt("version 1\n") ++
         pkt(sha256 ++ " HEAD\x00object-format=sha256\n") ++ pkt(sha256 ++ " refs/tags/v1.2.0\n") ++ "0000";
-    const list = try parse(arena.allocator(), body);
+    const list = (try parse(arena.allocator(), body)).tags;
     try testing.expectEqual(1, list.len);
     try testing.expectEqualStrings("v1.2.0", list[0].name);
     try testing.expectEqualStrings(&sha256, list[0].commit);
     // An empty repository advertises no refs, only its capabilities.
-    try testing.expectEqual(0, (try parse(arena.allocator(), comptime pkt("# service=git-upload-pack\n") ++ "0000" ++ pkt(@as([40]u8, @splat('0')) ++ " capabilities^{}\x00agent=git\n") ++ "0000")).len);
+    try testing.expectEqual(0, (try parse(arena.allocator(), comptime pkt("# service=git-upload-pack\n") ++ "0000" ++ pkt(@as([40]u8, @splat('0')) ++ " capabilities^{}\x00agent=git\n") ++ "0000")).tags.len);
 }
 
 test "what is not a smart HTTP listing is refused" {
@@ -307,7 +369,10 @@ test "a git ls-remote listing gives each tag and the commit an annotated one pee
     const a = "1111111111111111111111111111111111111111";
     const b = "2222222222222222222222222222222222222222";
     const c = "3333333333333333333333333333333333333333";
-    const list = try listed(arena.allocator(), a ++ "\trefs/tags/v0.1.0\n" ++ b ++ "\trefs/tags/v0.2.0\n" ++ c ++ "\trefs/tags/v0.2.0^{}\n");
+    const read = try listed(arena.allocator(), a ++ "\trefs/heads/v0.2.0\n" ++ a ++ "\trefs/tags/v0.1.0\n" ++ b ++ "\trefs/tags/v0.2.0\n" ++ c ++ "\trefs/tags/v0.2.0^{}\n");
+    const list = read.tags;
+    try testing.expectEqual(1, read.branches.len);
+    try testing.expectEqualStrings(a, read.branches[0].commit);
     try testing.expectEqual(2, list.len);
     try testing.expectEqualStrings(a, list[0].commit);
     try testing.expectEqualStrings("v0.2.0", list[1].name);

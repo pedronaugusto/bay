@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `bay release`, a train and its plan take a tag of any name beside the exact commit of an upstream that is no Zig
+  package (`?ref=v1.15#<commit>`, or `?ref=refs/tags/v1.15#<commit>`), where its repository has that tag at that
+  commit; only a version of three numbers passed before. The refusal says what else the name is: a branch, a tag at
+  another commit, no tag, or a branch and a tag at two commits. The last is refused of a version's tag too, and
+  `bay audit` finds it.
+
 ## [0.4.2] - 2026-12-23
 
 ### Added

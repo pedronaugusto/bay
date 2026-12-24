@@ -245,9 +245,9 @@ pub fn fetch(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map
     };
 }
 
-/// The repository's tag listing, as `git ls-remote --tags` prints it.
-pub fn tagListing(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const u8 {
-    return git(io, a, try fetching(io, a, environ), null, &.{ "ls-remote", "--tags", parts(url).repository });
+/// The repository's branches and tags, as `git ls-remote --heads --tags` prints them.
+pub fn refListing(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const u8 {
+    return git(io, a, try fetching(io, a, environ), null, &.{ "ls-remote", "--heads", "--tags", parts(url).repository });
 }
 
 /// A git pin as a release names one: `?ref=` a version (`v1.2.3`, or without the `v`) and

@@ -1436,7 +1436,8 @@ fn tagsAreTrue(c: Context, parsed: manifest.Manifest, before: []const Released) 
 }
 
 /// Every remote pin of the manifest is fixed as a release must be (`pinRule`): a Zig package at
-/// a version tag on its repository, an archive that is no package at its exact commit. A
+/// a version tag on its repository, an archive that is no package at its exact commit, alone or
+/// beside a tag of its repository at it. A
 /// release pinned on a branch or any ref that moves builds from code nothing fixes, and its
 /// consumers would take it. Until the development tools in `commit_pins.until` are released, a
 /// development pin may also be an exact commit (`devCommit`), named in the output; a runtime
@@ -1456,11 +1457,12 @@ fn pinsAreReleases(c: Context, parsed: manifest.Manifest, before: []const Releas
             // `tagsAreTrue` read the tag from its repository.
             .fixed, .git_tag => {},
             .refused => |reason| try wrong.append(c.a, reason),
+            .git_ref => if (try advertised.untrueRef(c.io, c.a, c.environ, dependency.name, at.url)) |untrue| try wrong.append(c.a, untrue),
             .archive_tag => |archive| if (!isRelease(try advertised.tags(c.io, c.a, c.environ, try c.a.print("git+{s}", .{archive.repository})), archive.revision))
                 try wrong.append(c.a, try c.a.print("{s} ({s}, an archive of {s}, no version tag of its repository)", .{ dependency.name, if (archive.package) "a Zig package" else "no Zig package", archive.revision })),
         },
     };
-    if (wrong.items.len != 0) try say.fail(c.io, "{s} pinned at no release: a release builds from what is fixed, a Zig package at a version tag and an archive that is no package at its exact commit, never a branch or a ref that moves; pin each so (bay update) and release again", .{try listed(c.a, wrong.items)});
+    if (wrong.items.len != 0) try say.fail(c.io, "{s} pinned at no release: a release builds from what is fixed, a Zig package at a version tag and an archive that is no package at its exact commit, alone or with a tag of its repository at it, never a branch or a ref that moves; pin each so (bay update) and release again", .{try listed(c.a, wrong.items)});
     if (at_commits.items.len != 0)
         try say.note(c.io, "development pins at a commit, allowed until {s} {s} released: {s}", .{ try listed(c.a, unreleased), if (unreleased.len == 1) "is" else "are", try listed(c.a, at_commits.items) });
     try pinsHoldTheirHashes(c, parsed, before);
@@ -1670,12 +1672,16 @@ test "a development pin is at a commit where its fragment is one, never at a bra
 /// at a version tag, read from its repository (`tagsAreTrue` for a `git_tag`, the caller for an
 /// `archive_tag`). An archive
 /// that is no package (a grammar, a body of queries) has no version to tag, and its exact
-/// commit with its hash fixes it as a tag would (`fixed`). A branch, or any ref that moves, is
+/// commit with its hash fixes it as a tag would (`fixed`). A ref beside that commit says it is
+/// that tag's, whatever the upstream calls its tags: a version's or a tag's whole ref is read
+/// from its repository as a package's is (`git_tag`), any other name by the caller (`git_ref`),
+/// as nothing in it says whether it is a tag's or a branch's. A branch, or any ref that moves, is
 /// refused for both, the reason saying which case it is. `pinsHoldTheirHashes` then proves the
 /// hash, and so the case, is what the URL holds.
 const PinRule = union(enum) {
     fixed,
     git_tag,
+    git_ref,
     archive_tag: struct { repository: []const u8, revision: []const u8, package: bool },
     refused: []const u8,
 };
@@ -1689,8 +1695,8 @@ fn pinRule(a: std.mem.Allocator, name: []const u8, url: []const u8, hash: []cons
             if (git_source.releasePin(url) != null and git_source.taggedPin(url) != null) return .git_tag;
             return .{ .refused = try a.print("{s} (a Zig package at {s}: a package is released at a version tag)", .{ name, at }) };
         }
-        const exact = if (p.fragment) |fragment| git_source.isCommit(fragment) else false;
-        if (exact and (p.ref == null or git_source.releasePin(url) != null)) return .fixed;
+        if (git_source.taggedPin(url) != null) return .git_tag;
+        if (git_source.commitOf(url) != null) return if (p.ref == null) .fixed else .git_ref;
         return .{ .refused = try a.print("{s} (no Zig package, at {s}, which moves: pin its exact commit, which its hash fixes as a tag would)", .{ name, at }) };
     }
     // A forge's archive of one revision is that revision of its repository. A known forge's URL
@@ -1733,6 +1739,8 @@ test "a Zig package is released at a version tag, an archive that is no package 
         "git+https://github.com/o/aegis?ref=main#" ++ commit,
         "git+https://github.com/o/aegis#" ++ commit,
         "git+https://github.com/o/aegis?ref=v0.3.0#" ++ commit[0..12],
+        "git+https://github.com/o/aegis?ref=v0.3#" ++ commit,
+        "git+https://github.com/o/aegis?ref=refs/tags/v0.3#" ++ commit,
         "https://github.com/o/aegis/archive/main.tar.gz",
     }) |url| {
         const rule = try pinRule(a, "aegis", url, package);
@@ -1741,11 +1749,16 @@ test "a Zig package is released at a version tag, an archive that is no package 
     // No package (no build.zig.zon): fixed by its exact commit, as an archive or a git pin.
     try std.testing.expectEqual(.fixed, std.meta.activeTag(try pinRule(a, "grammar_c", "https://github.com/o/tree-sitter-c/archive/" ++ commit ++ ".tar.gz", plain)));
     try std.testing.expectEqual(.fixed, std.meta.activeTag(try pinRule(a, "grammar_c", "git+https://github.com/o/tree-sitter-c#" ++ commit, plain)));
+    // A ref beside that commit is read from its repository: only there is a name a tag's or a branch's.
+    for ([_][]const u8{ "v1.2.3", "refs/tags/v1.15" }) |ref|
+        try std.testing.expectEqual(.git_tag, std.meta.activeTag(try pinRule(a, "grammar_c", try a.print("git+https://github.com/o/tree-sitter-c?ref={s}#{s}", .{ ref, commit }), plain)));
+    for ([_][]const u8{ "v1.15", "master" }) |ref|
+        try std.testing.expectEqual(.git_ref, std.meta.activeTag(try pinRule(a, "grammar_c", try a.print("git+https://github.com/o/tree-sitter-c?ref={s}#{s}", .{ ref, commit }), plain)));
     // No package at a ref that moves: refused, named no package.
     for ([_][]const u8{
         "https://github.com/o/tree-sitter-c/archive/master.tar.gz",
         "https://github.com/o/tree-sitter-c/archive/refs/heads/master.tar.gz",
-        "git+https://github.com/o/tree-sitter-c?ref=master#" ++ commit,
+        "git+https://github.com/o/tree-sitter-c?ref=v1.15#" ++ commit[0..12],
         "git+https://github.com/o/tree-sitter-c#master",
     }) |url| {
         const rule = try pinRule(a, "grammar_c", url, plain);

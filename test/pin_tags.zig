@@ -1,6 +1,7 @@
 //! A pin that names a version tag beside its commit is held to it, a development pin too: the
 //! repository has that tag, at that commit. `bay release`, a train's plan and `bay audit` each
 //! refuse one that is not, and take the same commit pinned with no tag named.
+//! An upstream with no manifest names its tags as it likes, and is held to the tag it is at.
 const std = @import("std");
 const fixture = @import("fixture.zig");
 const worlds = @import("release_world.zig");
@@ -81,6 +82,70 @@ test "a development pin that names a tag its repository has not, or has at anoth
     try named(&w, commit, "v0.6.1");
     try landed(&w, "Name the tag at the commit");
     for (commands) |command| try std.testing.expect(succeeded(try w.f.bay(command[0], command[1])));
+}
+
+test "an upstream with no manifest is released at a tag of any name at its commit, and refused at a branch, a tag at another commit, no tag, and a name a branch and a tag share at two commits" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    // The upstream: a repository of one file and no build.zig.zon, two commits, its tags at the
+    // second and named as upstreams name theirs, one of them annotated.
+    try w.f.tmp.dir.createDirPath(w.f.io, "upstream");
+    try w.git("upstream", &.{ "init", "--quiet", "--initial-branch=main" });
+    for ([_][]const u8{ "1", "2" }) |body| {
+        try w.f.write("upstream", "upstream.h", body);
+        try w.git("upstream", &.{ "add", "." });
+        try w.git("upstream", &.{ "commit", "--quiet", "-m", body });
+    }
+    const commit = try w.head("upstream");
+    const earlier = try w.out("upstream", &.{ "rev-parse", "HEAD~1" });
+    for ([_][]const u8{ "v1.15", "both", "same", "v2.0.0" }) |tag| try w.git("upstream", &.{ "tag", tag });
+    try w.git("upstream", &.{ "tag", "--annotate", "--message", "Annotated", "VER-2-13" });
+    for ([_][]const u8{ "both", "v2.0.0" }) |branch| try w.git("upstream", &.{ "branch", branch, earlier });
+    try w.git("upstream", &.{ "branch", "same" });
+    try w.git(".", &.{ "clone", "--quiet", "--mirror", try w.path("upstream"), try w.path("remotes/upstream.git") });
+    try w.package("user", "0.1.0", "");
+    try w.change("user", "### Fixed\n\n- A fix.\n");
+    const at = try w.pinUrl("upstream");
+    const alone = try w.f.a.print("{s}#{s}", .{ at, commit });
+    try std.testing.expect(succeeded(try w.f.bay("user", &.{ "add", "--name", "upstream", alone })));
+    const manifest = try w.read("user", "build.zig.zon");
+    try std.testing.expect(std.mem.find(u8, manifest, "\"N-V-") != null);
+
+    const both = "upstream (no Zig package: {s} is both a branch and a tag of its repository, at two commits, ";
+    const cases = [_]struct { ref: []const u8, commit: []const u8, said: ?[]const u8 }{
+        .{ .ref = "v1.15", .commit = commit, .said = null },
+        .{ .ref = "VER-2-13", .commit = commit, .said = null },
+        .{ .ref = "same", .commit = commit, .said = null },
+        .{ .ref = "v1.15", .commit = earlier, .said = try a.print("upstream (no Zig package: v1.15 is a tag at {s} on its repository, not at {s}", .{ commit[0..12], earlier[0..12] }) },
+        // The annotated tag itself is no commit: it is at the commit it peels to.
+        .{ .ref = "VER-2-13", .commit = try w.out("upstream", &.{ "rev-parse", "VER-2-13" }), .said = try a.print("VER-2-13 is a tag at {s} on its repository, not at ", .{commit[0..12]}) },
+        .{ .ref = "both", .commit = commit, .said = try a.print(both, .{"both"}) },
+        .{ .ref = "both", .commit = earlier, .said = try a.print(both, .{"both"}) },
+        .{ .ref = "v2.0.0", .commit = commit, .said = try a.print(both, .{"v2.0.0"}) },
+        .{ .ref = "gone", .commit = commit, .said = "upstream (no Zig package: gone is no tag of its repository" },
+    };
+    // A tag's name and its whole ref are one answer.
+    for (cases) |case| for ([_][]const u8{ "", "refs/tags/" }) |whole|
+        try releasedAt(&w, manifest, alone, try a.print("{s}?ref={s}{s}#{s}", .{ at, whole, case.ref, case.commit }), case.said);
+    try releasedAt(&w, manifest, alone, try a.print("{s}?ref=main#{s}", .{ at, commit }), "upstream (no Zig package, at main, which moves: ");
+    try releasedAt(&w, manifest, alone, try a.print("{s}?ref=refs/heads/same#{s}", .{ at, commit }), "upstream (no Zig package, at refs/heads/same, which moves: ");
+    try releasedAt(&w, manifest, alone, try a.print("{s}?ref=v1.15#{s}", .{ at, commit[0..12] }), "upstream (no Zig package, at v1.15, which moves: ");
+}
+
+/// A dry run of user's release with `url` in place of the pin `alone` of `manifest`: taken, or
+/// refused with `said`.
+fn releasedAt(w: *World, manifest: []const u8, alone: []const u8, url: []const u8, said: ?[]const u8) !void {
+    try w.f.write("user", "build.zig.zon", try std.mem.replaceOwned(u8, w.f.a, manifest, alone, url));
+    try landed(w, url);
+    const ran = try w.f.bay("user", &.{ "release", "--dry-run" });
+    errdefer std.debug.print("at {s}\n", .{url});
+    if (said) |refusal| {
+        try std.testing.expect(refused(ran));
+        try expectSaid(ran, refusal);
+    } else try std.testing.expect(succeeded(ran));
 }
 
 test "a train's plan holds a member it pushes with no tag to the tags its pins name" {

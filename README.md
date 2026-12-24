@@ -184,8 +184,11 @@ What fixes a pin depends on what it pins. A Zig package (its archive holds a
 `build.zig.zon`, which Zig's hash records: an archive with none hashes as `N-V-…`) has
 versions, so a release pins it at a version tag at the commit the tag names. An archive
 that is no Zig package (a tree-sitter grammar, a body of queries) has no version to tag:
-its exact commit, with the hash bay proves its URL holds, fixes it as a tag would. A
-branch, or any ref that moves, is refused for both, and the refusal says which case it is.
+its exact commit, with the hash bay proves its URL holds, fixes it as a tag would. The tag it
+was taken at may stand beside that commit, under whatever name the upstream gave it
+(`?ref=v1.15#<commit>`, or the tag's whole ref, `?ref=refs/tags/v1.15#<commit>`), where its
+repository has that tag at that commit and no branch of that name at another. A branch, or
+any ref that moves, is refused for both, and the refusal says which case it is.
 Until preflight 0.20.0 and shakedown 0.8.0 are released (read from the repositories of
 the package's own pins on them), a development pin may also be at an exact commit, its
 hash proved as every pin's is; `bay release` names each such pin in its output. A runtime
