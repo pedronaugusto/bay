@@ -159,9 +159,11 @@ pub fn select(a: Allocator, loader: anytype, roots: []const Pin, mains: []const 
         const revision = try loader.load(place);
         if (known) |one| {
             const selection = graph.keys.get(place.key()).?; // safe: every place read has its key
-            if (graph.mains.contains(selection)) continue;
+            // An override pinned by hash is what its main module says of it.
+            if (graph.mains.get(selection)) |main| if (std.mem.eql(u8, main.place.key(), place.key())) continue;
             if (saysMore({}, revision, one)) try graph.read.put(a, place.key(), revision);
-            try reached.getPtr(selection).?.append(a, revision); // safe: a hash read is reached
+            // None is held of a main module: it is built whatever pins it.
+            if (reached.getPtr(selection)) |ways| try ways.append(a, revision);
             continue;
         }
         const identity = try revision.identity.key(a);
