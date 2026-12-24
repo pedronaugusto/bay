@@ -17,7 +17,10 @@ const zig_store = @import("zig_store.zig");
 /// The entry Zig records for `url`, named `name` or by the package's own
 /// manifest; null when the fetch failed, which Zig has reported. A URL Zig
 /// cannot reach (`git.handles`) is fetched with git, and recorded the same way.
+/// `scratch` is this fetch's alone while it runs: another bay's through it waits.
 pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8, name: ?[]const u8) !?manifest.Dependency {
+    var turn = try hold(io, a, scratch);
+    defer turn.close(io);
     if (git.handles(url)) {
         const fetched = try git.fetch(io, a, environ, zig, scratch, url);
         const given = name orelse (manifest.named(fetched.hash) orelse try say.fail(io, "{s} has no name in its hash {s}; name it with --name", .{ url, fetched.hash })).name;
@@ -29,6 +32,58 @@ pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.M
     const hash = try stored(io, a, environ, zig, scratch, url);
     const given = name orelse (manifest.named(hash) orelse try say.fail(io, "{s} has no name in its hash {s}; name it with --name", .{ url, hash })).name;
     return .{ .name = given, .source = .{ .remote = .{ .url = url, .hash = hash } } };
+}
+
+/// The lock on `scratch`, held: a fetch empties it, fills it and reads it back by name, and two
+/// bays in one package share it, so each would take what the other brought. A file beside it,
+/// which the system lets go when the process ends, however it ends.
+fn hold(io: Io, a: std.mem.Allocator, scratch: []const u8) !Io.File {
+    if (std.Io.Dir.path.dirname(scratch)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
+    return Io.Dir.cwd().createFile(io, try a.print("{s}.lock", .{scratch}), .{ .lock = .exclusive, .truncate = false });
+}
+
+test "a fetch holds its scratch from before it brings anything until it ends" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const scratch = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "bay", "add" });
+    // Asked for the archive, the server tries the lock as another bay would, then has no archive.
+    const Server = struct {
+        loopback: download.Loopback,
+        lock: []const u8,
+        shut: bool = false,
+
+        fn run(s: *@This(), on: Io) void {
+            const stream = s.loopback.server.borrowMut().accept(on) catch return;
+            defer stream.close(on);
+            var in: [4096]u8 = undefined;
+            var reader = stream.reader(on, &in);
+            var last: [4]u8 = @splat(0);
+            while (!std.mem.eql(u8, &last, "\r\n\r\n")) {
+                @memmove(last[0..3], last[1..4]);
+                last[3] = reader.interface.takeByte() catch return;
+            }
+            if (Io.Dir.cwd().createFile(on, s.lock, .{ .lock = .exclusive, .lock_nonblocking = true, .truncate = false })) |taken| taken.close(on) else |err| s.shut = err == error.WouldBlock;
+            var out: [128]u8 = undefined;
+            var writer = stream.writer(on, &out);
+            writer.interface.writeAll("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n") catch return;
+            writer.interface.flush() catch return;
+        }
+    };
+    var server: Server = .{ .loopback = try .init(io), .lock = try a.print("{s}.lock", .{scratch}) };
+    defer server.loopback.deinit(io);
+    var environ: std.process.Environ.Map = .init(a);
+    const thread = try std.Thread.spawn(.{}, Server.run, .{ &server, io });
+    const fetched = fetch(io, a, &environ, "zig", scratch, try a.print("{s}/lib.tar.gz", .{try server.loopback.url(a)}), null);
+    thread.join();
+    try std.testing.expectError(error.Reported, fetched);
+    try std.testing.expect(server.shut);
+    // Ended, it leaves the scratch to the next.
+    const next = try Io.Dir.cwd().createFile(io, server.lock, .{ .lock = .exclusive, .lock_nonblocking = true, .truncate = false });
+    next.close(io);
 }
 
 /// The entry `zig fetch --save` records for the git `url`, named `name` or by the package's own
@@ -60,7 +115,7 @@ fn savedByZig(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8
 /// The hash of the package archived at `url` (`https:`, `http:`, `file:` or a path), kept in
 /// Zig's store as Zig's build keeps it: brought into `scratch`, unpacked, its one top
 /// directory taken away where it has one, hashed and placed by zig_store.zig.
-pub fn stored(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8) ![]const u8 {
+fn stored(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8) ![]const u8 {
     try Io.Dir.cwd().deleteTree(io, scratch);
     try Io.Dir.cwd().createDirPath(io, scratch);
     const path = if (localPath(url)) |local| local else brought: {
