@@ -625,10 +625,12 @@ copies its sources and builds them as anything that depends on the package would
 what it ships, without its development dependencies, as `cargo install` does. Zig's
 package cache is never written to. bay records what each install put where in
 `~/.local/share/bay/installed.zon` (`$XDG_DATA_HOME/bay`): `uninstall` removes exactly
-that, and a file bay did not install is never replaced without `--force`. A name is one
-install: installing it under another prefix than the one recorded is refused, naming that
-install, unless `--force` moves it (its files there removed); `--name` records another
-beside it. Installed programs run without bay.
+that, and a file bay did not install, or another install's, is never replaced without
+`--force`, which takes it. A name is one install: installing it under another prefix than
+the one recorded is refused, naming that install, unless `--force` moves it (its files
+there removed); `--name` records another beside it. `--update` builds a directory or a
+branch again as it stands, and an install made at a release at the newest one on its
+line; one made at an exact commit stays. Installed programs run without bay.
 
 ## How it works
 

@@ -127,16 +127,22 @@ pub fn uninstall(c: Context, name: []const u8) !u8 {
     var records = try load(c);
     for (records.items, 0..) |record, index| {
         if (!std.mem.eql(u8, record.name, name)) continue;
-        for (record.files) |file| Io.Dir.cwd().deleteFile(c.io, try std.Io.Dir.path.join(c.a, &.{ record.prefix, file })) catch |err| switch (err) {
-            error.FileNotFound => {},
-            else => return err,
-        };
+        for (record.files) |file| try removeFile(c, record.prefix, file);
         _ = records.orderedRemove(index);
         try save(c, records.items);
         try say.note(c.io, "{s} uninstalled", .{record.name});
         return 0;
     }
     try notInstalled(c, name);
+}
+
+/// Removes `file` from `prefix`; one removed by hand since leaves nothing to remove.
+fn removeFile(c: Context, prefix: []const u8, file: []const u8) !void {
+    Io.Dir.cwd().deleteFile(c.io, try std.Io.Dir.path.join(c.a, &.{ prefix, file })) catch |err| switch (err) {
+        // Nor does one whose directory is a file now.
+        error.FileNotFound, error.NotDir => {},
+        else => |e| return e,
+    };
 }
 
 fn notInstalled(c: Context, name: []const u8) say.Failure!noreturn {
@@ -252,7 +258,7 @@ fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, giv
         const destination = try std.Io.Dir.path.join(c.a, &.{ prefix, file });
         for (records.items) |record| {
             if (std.mem.eql(u8, record.name, name) or !std.mem.eql(u8, record.prefix, prefix)) continue;
-            if (contains(record.files, file)) try say.fail(c.io, "{s} belongs to {s}; bay uninstall {s} first", .{ destination, record.name, record.name });
+            if (!force and contains(record.files, file)) try say.fail(c.io, "{s} belongs to {s}: bay uninstall {s} first, or --force takes it from that install", .{ destination, record.name, record.name });
         }
         const ours = if (previous) |index| std.mem.eql(u8, records.items[index].prefix, prefix) and contains(records.items[index].files, file) else false;
         // A link is there itself, whatever it leads to.
@@ -263,19 +269,25 @@ fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, giv
             else => |e| return e,
         };
     }
-    // What the earlier install put in place and this one does not: all of it, when the prefix moved.
-    if (previous) |index| for (records.items[index].files) |file| {
-        if (std.mem.eql(u8, records.items[index].prefix, prefix) and contains(files, file)) continue;
-        Io.Dir.cwd().deleteFile(c.io, try std.Io.Dir.path.join(c.a, &.{ records.items[index].prefix, file })) catch |err| switch (err) {
-            // Removed by hand since: nothing is left to remove.
-            error.FileNotFound => {},
-            else => |e| return e,
-        };
-    };
     var stage_dir = try Io.Dir.cwd().openDir(c.io, stage, .{});
     defer stage_dir.close(c.io);
     var prefix_dir = try Io.Dir.cwd().createDirPathOpen(c.io, prefix, .{});
     defer prefix_dir.close(c.io);
+    // What the earlier install put in place and this one does not: all of it, when the prefix moved.
+    const left: []const []const u8 = if (previous) |index| try leftBehind(c.a, records.items[index], prefix, files) else &.{};
+    const moved = if (previous) |index| !std.mem.eql(u8, records.items[index].prefix, prefix) else false;
+    if (moved) for (left) |file| try removeFile(c, records.items[previous.?].prefix, file); // safe: only an earlier install moves
+    // The record names every file bay put in the prefix from before the first is put there until
+    // after the last is removed, so an install that stops between is one `uninstall` knows whole.
+    const during: Record = .{ .name = name, .source = recorded, .prefix = prefix, .files = if (moved) files else try std.mem.concat(c.a, []const u8, &.{ files, left }) };
+    try takeFrom(c.a, &records, name, prefix, files);
+    const own = find(records.items, name) orelse at: {
+        try records.append(c.a, during);
+        break :at records.items.len - 1;
+    };
+    records.items[own] = during;
+    try save(c, records.items);
+    if (!moved) for (left) |file| try removeFile(c, prefix, file);
     for (tree.files) |file| {
         try moveAside(c, prefix_dir, file);
         stage_dir.copyFile(file, prefix_dir, file, c.io, .{ .make_path = true }) catch |err|
@@ -287,8 +299,7 @@ fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, giv
         _ = airlock.symLink(c.io, prefix_dir, link.target, link.path, .{ .target_kind = if (link.to_directory) .directory else .file }) catch |err|
             try say.fail(c.io, "could not put the link {s} in {s}: {t}", .{ link.path, prefix, err });
     }
-    const record: Record = .{ .name = name, .source = recorded, .prefix = prefix, .files = files };
-    if (previous) |index| records.items[index] = record else try records.append(c.a, record);
+    records.items[own].files = files;
     try save(c, records.items);
     // The copy and what it built are not read again; one that stays is removed by the next
     // install of the name.
@@ -296,6 +307,54 @@ fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, giv
     try say.note(c.io, "{s} installed from {s}", .{ name, recorded });
     for (files) |file| try say.out(c.io, "{s}\n", .{try std.Io.Dir.path.join(c.a, &.{ prefix, file })});
     return 0;
+}
+
+/// The files the install `earlier` put in place that one of the same name, of `files` under
+/// `prefix`, does not put over them.
+fn leftBehind(a: std.mem.Allocator, earlier: Record, prefix: []const u8, files: []const []const u8) ![]const []const u8 {
+    if (!std.mem.eql(u8, earlier.prefix, prefix)) return earlier.files;
+    var left: std.ArrayList([]const u8) = .empty;
+    for (earlier.files) |file| if (!contains(files, file)) try left.append(a, file);
+    return left.items;
+}
+
+/// Takes `files` under `prefix` out of every record but `name`'s, which has them now; an install
+/// left with no file is one no more.
+fn takeFrom(a: std.mem.Allocator, records: *std.ArrayList(Record), name: []const u8, prefix: []const u8, files: []const []const u8) !void {
+    var index: usize = 0;
+    while (index < records.items.len) {
+        const record = &records.items[index];
+        if (!std.mem.eql(u8, record.name, name) and std.mem.eql(u8, record.prefix, prefix)) {
+            record.files = try leftBehind(a, record.*, prefix, files);
+            if (record.files.len == 0) {
+                _ = records.orderedRemove(index);
+                continue;
+            }
+        }
+        index += 1;
+    }
+}
+
+test "a file one install takes from another is in the one's record alone, and an install left with none is gone" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var records: std.ArrayList(Record) = .empty;
+    try records.appendSlice(a, &.{
+        .{ .name = "one", .source = "s", .prefix = "p", .files = &.{ "bin/one", "bin/both" } },
+        .{ .name = "two", .source = "s", .prefix = "p", .files = &.{"bin/both"} },
+        .{ .name = "elsewhere", .source = "s", .prefix = "q", .files = &.{"bin/both"} },
+        .{ .name = "three", .source = "s", .prefix = "p", .files = &.{"bin/both"} },
+    });
+    try takeFrom(a, &records, "three", "p", &.{"bin/both"});
+    try std.testing.expectEqual(3, records.items.len);
+    try std.testing.expectEqual(1, records.items[0].files.len);
+    try std.testing.expectEqualStrings("bin/one", records.items[0].files[0]);
+    try std.testing.expectEqualStrings("elsewhere", records.items[1].name);
+    try std.testing.expectEqualStrings("three", records.items[2].name);
+    for (records.items[1..]) |record| try std.testing.expectEqual(1, record.files.len);
+    // Under another prefix, everything of the earlier install is left behind.
+    try std.testing.expectEqual(1, (try leftBehind(a, records.items[1], "p", &.{"bin/both"})).len);
 }
 
 /// How often an install looks again whether the one it waits for is done.

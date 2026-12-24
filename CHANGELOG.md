@@ -36,6 +36,10 @@
   bay had left there, or built with the pin in place of the override. The copy goes once the install is done.
 - `bay install --update` moves an install made at a release to the newest one on its line, as `bay update` moves a pin: it
   built the same tag again and said it was installed.
+- `bay install --force` replaces a file another install put in place, as its help says, and that install no longer
+  counts it as its own: it was refused all the same.
+- An install that stops while it puts its files in place leaves a record of each, so `bay uninstall` removes them and the
+  next install does not take them for the person's.
 - `bay install --update <name>` refuses a name that is not installed, before it builds any: it did nothing and exited 0.
 - `bay install --update` replaces no file bay did not install, as an install without `--force` does not: a program the
   package's build came to install overwrote a file of the person's by that name, which `bay uninstall` then deleted.

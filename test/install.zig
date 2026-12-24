@@ -145,6 +145,39 @@ test "an install of a directory builds with the packages its paths name, as they
     try std.testing.expectEqualStrings("lib is as it is now\n", (try f.run(".", &.{program})).stderr);
 }
 
+test "an install that stops part way is recorded with every file it was to put in place, and --force takes another's file" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const program = if (@import("builtin").os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app";
+    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    const build = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig", f.a, .limited(1 << 20));
+    try f.write("app", "build.zig", try std.mem.replaceOwned(u8, f.a, build, "    b.installArtifact(exe);\n", "    b.installArtifact(exe);\n    b.installFile(\"src/main.zig\", \"share/notes\");\n"));
+    // A file where the install needs a directory: what it installs cannot all be put there.
+    try f.tmp.dir.createDirPath(f.io, "prefix");
+    try f.write("prefix", "share", "a file");
+    const stopped = try f.bay("app", &.{ "install", "--prefix", prefix, "--force" });
+    try std.testing.expect(refused(stopped));
+    const listed = try f.bay(".", &.{ "install", "--list" });
+    try std.testing.expect(std.mem.find(u8, listed.stdout, "notes") != null);
+    // So an uninstall takes away what it did put there, and nothing else.
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "uninstall", "app" })));
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, program, .{}));
+    try f.tmp.dir.access(f.io, "prefix/share", .{});
+
+    // Two installs of one program: the second takes it only with --force, and the first is then none.
+    try f.tmp.dir.deleteFile(f.io, "prefix/share");
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix, "--name", "first" })));
+    const shut = try f.bay("app", &.{ "install", "--prefix", prefix, "--name", "second" });
+    try std.testing.expect(refused(shut));
+    try std.testing.expect(std.mem.find(u8, shut.stderr, "belongs to first: bay uninstall first first, or --force takes it from that install") != null);
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix, "--name", "second", "--force" })));
+    try std.testing.expect(refused(try f.bay(".", &.{ "uninstall", "first" })));
+    try f.tmp.dir.access(f.io, program, .{});
+}
+
 test "a workspace's members installed at once are each recorded, and each uninstalled" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
