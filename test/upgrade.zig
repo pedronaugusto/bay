@@ -178,6 +178,23 @@ test "a re-pin makes again what the development build makes from the pins, a tid
     try std.testing.expect(!try generated.current(&f));
 }
 
+test "--locked refuses each command that is there to write a manifest, before it writes or commits anything" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    _ = try gitRepository(&f);
+    try releaseLib(&f, &.{"0.1.1"}, null);
+    const before = try manifestOf(&f, "app");
+    for ([_][]const []const u8{ &.{ "pin", "lib", "0.1.1" }, &.{"init"}, &.{ "new", "made" }, &.{"release"} }) |args| {
+        const locked = try f.bay("app", try std.mem.concat(f.a, []const u8, &.{ &.{"--locked"}, args }));
+        try std.testing.expect(refused(locked));
+        try std.testing.expect(std.mem.find(u8, locked.stderr, try f.a.print("--locked: bay {s} writes a manifest", .{args[0]})) != null);
+    }
+    try std.testing.expectEqualStrings(before, try manifestOf(&f, "app"));
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, "app/made", .{}));
+}
+
 test "upgrade takes the newest release that its newest release does not retract" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

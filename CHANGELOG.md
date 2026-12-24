@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `--locked` refuses `bay pin`, `bay release`, `bay init` and `bay new`, which write a manifest whatever it holds, but for
+  a dry run: they ignored it.
 - A prebuilt pinned with a `.size` past 4 GiB is refused by name before anything is downloaded; the largest one a pin
   can write stopped bay with an integer overflow.
 - An empty or relative `XDG_DATA_HOME` or `XDG_CONFIG_HOME` is passed over for the default under the home, as the XDG

@@ -333,9 +333,23 @@ fn deferTidy(cli: *Cli) bool {
     return true;
 }
 
+/// The name of `command` where making or committing a manifest is what it is for, so `--locked`
+/// refuses it whole; null for any other, whose write is refused where it would change one
+/// (`writeManifestAt`), and for a dry run or the hidden half of a release, which write none here.
+fn writesWhole(command: std.meta.Child(@FieldType(Cli, "command"))) ?[]const u8 {
+    return switch (command) {
+        .init => "init",
+        .new => "new",
+        .pin => |args| if (args.dry_run) null else "pin",
+        .release => |args| if (args.dry_run or args.gate_bundle != null or args.plan_member != null) null else "release",
+        else => null,
+    };
+}
+
 fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli: Cli) !u8 {
     const command = cli.command.?; // safe: main answered a command line without one
     if (cli.jobs != null and !cli.workspace) try say.fail(io, "--jobs is for --workspace", .{});
+    if (cli.locked) if (writesWhole(command)) |name| try say.fail(io, "--locked: bay {s} writes a manifest", .{name});
     if (command == .release) return releaseCommand(io, a, environ, cli, command.release);
     if (command == .pin) {
         if (cli.workspace) try say.fail(io, "bay pin moves one package: a workspace's members move onto each other's releases with bay --workspace release", .{});
