@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- An empty or relative `XDG_DATA_HOME` or `XDG_CONFIG_HOME` is passed over for the default under the home, as the XDG
+  specification says: bay kept its data in a `bay` folder of whichever directory it ran in.
 - A train's plan starts each member as soon as the ones it needs have ended: it also waited for every member listed
   before it to write its output, so one slow build held back members that did not need it.
 - `bay upgrade` moves no pin back: an upstream with no manifest goes to the newest tag named as its own is, as `bay
