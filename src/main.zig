@@ -1404,9 +1404,14 @@ fn newestFor(env: Env, packages: *store.Store, scratch: []const u8, name: []cons
     if (store.unnamed(remote.hash)) {
         const tagged = for (tags) |tag| {
             const named = if (at.ref) |ref| std.mem.eql(u8, tag.name, git.tagIn(ref)) else if (commit) |id| std.mem.eql(u8, tag.commit, id) else false;
-            if (named and upstream.numbered(tag.name) != null) break tag.name;
+            if (named and upstream.numbered(tag.name) != null) break tag;
         } else null;
-        if (tagged) |pinned| return upstream.newer(pinned, tags) orelse pinned;
+        if (tagged) |pinned| {
+            if (upstream.newer(pinned.name, tags)) |newer| return newer;
+            // At its newest already: left as it is written, unless it names no tag or the tag has moved.
+            const there = at.ref != null and if (commit) |id| std.mem.eql(u8, id, pinned.commit) else false;
+            return if (there) null else pinned.name;
+        }
     }
     // What the newest release retracts is left out, as `update` leaves it.
     const retracted: []const []const u8 = switch (try published.newest(env.io, env.a, env.zig, packages, scratch, remote.url)) {
