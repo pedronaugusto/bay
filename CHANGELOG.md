@@ -2,17 +2,6 @@
 
 ## [Unreleased]
 
-## [0.4.3] - 2026-12-24
-
-### Fixed
-
-- `bay release`, a train and its plan take a tag of any name beside the exact commit of an upstream that is no Zig
-  package (`?ref=v1.15#<commit>`, or `?ref=refs/tags/v1.15#<commit>`), where its repository has that tag at that
-  commit; only a version of three numbers passed before. The refusal says what else the name is: a branch, a tag at
-  another commit, no tag, or a branch and a tag at two commits. The last is refused of a version's tag too, and
-  `bay audit` finds it.
-
-## [0.4.2] - 2026-12-23
 ### Breaking
 
 - `bay release` and a train take a development pin at a release alone, as they take a runtime pin, whatever the package:
@@ -32,6 +21,36 @@
 
 ### Added
 
+- `runners.zon`, beside `machines.zon` in bay's configuration directory: the runners the GitHub account has at once and
+  what a batch keeps free, `.{ .jobs = 20, .macos = 5, .keep = .{ .jobs = 6, .macos = 2 } }`. One bay cannot read is
+  refused before a train moves anything.
+- Any CI that writes a `ci/plan.json` can prove a release: the format is versioned, and preflight's docs/plan.md
+  describes it. A plan of another `schema_version` is refused, naming it and the one bay reads.
+- `BAY_JOBS` is what `--jobs` is for `bay --workspace <command>` and a train where it is not given, in place of one per
+  CPU. A value that is no count is refused, naming the variable. Another count builds nothing of a train again.
+
+### Fixed
+
+- A prebuilt's archive and a NuGet root are on the disk before they are kept by their digest: each was renamed unsynced,
+  and a machine that lost power could keep an empty file under it. Two bays that fetch one root at once each write a file
+  of their own.
+- A run that warms a member's caches and never lists a job, as one GitHub refused to start, is let go after 40 looks, and
+  said: the train waited on it for good where its plan left no room for the next.
+
+## [0.4.3] - 2026-12-24
+
+### Fixed
+
+- `bay release`, a train and its plan take a tag of any name beside the exact commit of an upstream that is no Zig
+  package (`?ref=v1.15#<commit>`, or `?ref=refs/tags/v1.15#<commit>`), where its repository has that tag at that
+  commit; only a version of three numbers passed before. The refusal says what else the name is: a branch, a tag at
+  another commit, no tag, or a branch and a tag at two commits. The last is refused of a version's tag too, and
+  `bay audit` finds it.
+
+## [0.4.2] - 2026-12-23
+
+### Added
+
 - `.tools` in `build.zig.zon`, beside `.dependencies` and `.dev_dependencies`: the programs and build helpers the
   development build runs, each resolved in a graph of its own, as `bay install` resolves it. Nothing the package pins
   reaches a tool and nothing a tool pins moves or refuses a pin of the package, so a tool may ship an
@@ -48,21 +67,9 @@
 - `bay release` holds a tool's pin to a version tag, at the commit and the hash it has there, never to a bare commit. A
   release and a train build every tool from its pin and move none; `bay pin <tool> <version>` moves one, named in the
   CHANGELOG as `- Developed with <tool> <version>.`
-- `runners.zon`, beside `machines.zon` in bay's configuration directory: the runners the GitHub account has at once and
-  what a batch keeps free, `.{ .jobs = 20, .macos = 5, .keep = .{ .jobs = 6, .macos = 2 } }`. One bay cannot read is
-  refused before a train moves anything.
-- Any CI that writes a `ci/plan.json` can prove a release: the format is versioned, and preflight's docs/plan.md
-  describes it. A plan of another `schema_version` is refused, naming it and the one bay reads.
-- `BAY_JOBS` is what `--jobs` is for `bay --workspace <command>` and a train where it is not given, in place of one per
-  CPU. A value that is no count is refused, naming the variable. Another count builds nothing of a train again.
 
 ### Fixed
 
-- A prebuilt's archive and a NuGet root are on the disk before they are kept by their digest: each was renamed unsynced,
-  and a machine that lost power could keep an empty file under it. Two bays that fetch one root at once each write a file
-  of their own.
-- A run that warms a member's caches and never lists a job, as one GitHub refused to start, is let go after 40 looks, and
-  said: the train waited on it for good where its plan left no room for the next.
 - An artifact proves a release only where the run that made it is of the repository's own code: `bay release` counts no
   other for a tier and refuses a `release-<file>` of another, and `bay audit releases` names a tag whose run is not.
 - `bay outdated` names a package whose repository or newest release could not be read among those it did not check, and `bay audit` names it and fails, as what it retracts is not known; `bay add` and `bay install` of a repository's URL whose tags could not be listed are refused. Each took a repository that could not be read for one with no release: nothing was retracted, everything was at its newest, and the default branch was fetched.
