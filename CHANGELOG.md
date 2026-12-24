@@ -38,6 +38,9 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- `bay licenses` names every license one file holds, not the first bay looks for, and knows the BSD licenses by their
+  clauses however the third is worded, with BSD-4-Clause and NCSA beside them: a file with Apache's text and MIT's was
+  listed as Apache-2.0, and an older BSD-3-Clause as BSD-2-Clause.
 - `bay tree --why` finds a package with no manifest by the name `bay tree` shows it under, and says when the package
   builds with nothing of the name given: it printed nothing for either.
 - `bay --workspace update`, `upgrade` and `remove` of a name act in the members that pin it, and refuse one none of them

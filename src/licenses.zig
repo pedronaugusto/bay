@@ -104,12 +104,14 @@ fn prebuiltLicense(io: Io, a: std.mem.Allocator, directory: []const u8, file: []
         error.FileNotFound => return a.print("no {s} in its tree, which its pin names: look before shipping", .{file}),
         else => |e| return e,
     };
-    return try identify(a, text) orelse a.print("terms in {s} that bay does not read: look before shipping", .{file});
+    const stated = try identify(a, text);
+    if (stated.len != 0) return std.mem.join(a, " AND ", stated);
+    return a.print("terms in {s} that bay does not read: look before shipping", .{file});
 }
 
 /// The license a package's files state, as SPDX names it: each license file's,
-/// joined with `AND` when there are several (`LICENSE-MIT` and `LICENSE-APACHE`
-/// together are usually a choice, which the files themselves say).
+/// joined with `AND` when there are several, in one file or more (`LICENSE-MIT` and
+/// `LICENSE-APACHE` together are usually a choice, which the files themselves say).
 fn licenseOf(io: Io, a: std.mem.Allocator, directory: []const u8) !?[]const u8 {
     var dir = Io.Dir.cwd().openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {
         error.Canceled => return err,
@@ -123,11 +125,13 @@ fn licenseOf(io: Io, a: std.mem.Allocator, directory: []const u8) !?[]const u8 {
     while (try entries.next(io)) |entry| {
         if (entry.kind != .file or !isLicenseFile(entry.name)) continue;
         const text = (try intake.readFile(io, dir, entry.name, a, .fromRaw(1 << 20))).readForParse();
-        if (try identify(a, text)) |id| {
+        const stated = try identify(a, text);
+        if (stated.len == 0) unread += 1;
+        for (stated) |id| {
             for (found.items) |known| {
                 if (std.mem.eql(u8, known, id)) break;
             } else try found.append(a, id);
-        } else unread += 1;
+        }
     }
     if (found.items.len == 0) return null;
     std.mem.sortUnstable([]const u8, found.items, {}, struct {
@@ -146,42 +150,53 @@ fn isLicenseFile(name: []const u8) bool {
     return false;
 }
 
-/// The SPDX identifier of a license's text: the identifier line it carries,
-/// else what its wording is. Null for text bay does not know.
-pub fn identify(a: std.mem.Allocator, text: []const u8) !?[]const u8 {
+/// What a license file's text states, as SPDX names it: the identifier line it carries,
+/// else each license whose wording it holds. None for text bay does not know.
+pub fn identify(a: std.mem.Allocator, text: []const u8) ![]const []const u8 {
     if (std.mem.find(u8, text, "SPDX-License-Identifier:")) |at| {
         const rest = std.mem.trimStart(u8, text[at + "SPDX-License-Identifier:".len ..], " \t");
         const end = std.mem.findAny(u8, rest, "\r\n*/") orelse rest.len;
         const id = std.mem.trimEnd(u8, rest[0..end], " \t");
-        if (id.len != 0) return id;
+        if (id.len != 0) return a.dupe([]const u8, &.{id});
     }
+    // A license is stated by every phrase of `all`, and by none of `none`: what another license
+    // adds to the same wording.
     const Known = struct { id: []const u8, all: []const []const u8, none: []const []const u8 = &.{} };
-    // The most specific first: a wording that holds another's is checked before it.
+    const bsd = "Redistribution and use in source and binary forms";
+    const endorsing = "endorse or promote products";
+    const advertising = "All advertising materials mentioning features";
+    const llvm = "LLVM Exceptions to the Apache 2.0 License";
+    const permitted = "Permission to use, copy, modify, and/or distribute this software for any";
+    const kept = "provided that the above copyright notice";
     const known = [_]Known{
         .{ .id = "AGPL-3.0", .all = &.{"GNU AFFERO GENERAL PUBLIC LICENSE"} },
-        .{ .id = "LGPL-3.0", .all = &.{ "GNU LESSER GENERAL PUBLIC LICENSE", "Version 3" } },
-        .{ .id = "LGPL-2.1", .all = &.{ "GNU LESSER GENERAL PUBLIC LICENSE", "Version 2.1" } },
-        .{ .id = "GPL-3.0", .all = &.{ "GNU GENERAL PUBLIC LICENSE", "Version 3" } },
-        .{ .id = "GPL-2.0", .all = &.{ "GNU GENERAL PUBLIC LICENSE", "Version 2" } },
+        .{ .id = "LGPL-3.0", .all = &.{"GNU LESSER GENERAL PUBLIC LICENSE Version 3"} },
+        .{ .id = "LGPL-2.1", .all = &.{"GNU LESSER GENERAL PUBLIC LICENSE Version 2.1"} },
+        .{ .id = "GPL-3.0", .all = &.{"GNU GENERAL PUBLIC LICENSE Version 3"} },
+        .{ .id = "GPL-2.0", .all = &.{"GNU GENERAL PUBLIC LICENSE Version 2"} },
         .{ .id = "MPL-2.0", .all = &.{"Mozilla Public License Version 2.0"} },
-        .{ .id = "Apache-2.0 WITH LLVM-exception", .all = &.{ "Apache License", "Version 2.0", "LLVM Exceptions to the Apache 2.0 License" } },
-        .{ .id = "Apache-2.0", .all = &.{ "Apache License", "Version 2.0" } },
+        .{ .id = "Apache-2.0 WITH LLVM-exception", .all = &.{ "Apache License", "Version 2.0", llvm } },
+        .{ .id = "Apache-2.0", .all = &.{ "Apache License", "Version 2.0" }, .none = &.{llvm} },
         .{ .id = "Unlicense", .all = &.{"This is free and unencumbered software released into the public domain"} },
         .{ .id = "BSL-1.0", .all = &.{"Boost Software License - Version 1.0"} },
-        .{ .id = "BSD-3-Clause", .all = &.{ "Redistribution and use in source and binary forms", "Neither the name" } },
-        .{ .id = "BSD-2-Clause", .all = &.{"Redistribution and use in source and binary forms"} },
-        .{ .id = "MIT", .all = &.{"Permission is hereby granted, free of charge, to any person obtaining a copy"} },
-        .{ .id = "ISC", .all = &.{ "Permission to use, copy, modify, and/or distribute this software for any", "provided that the above copyright notice" } },
-        .{ .id = "0BSD", .all = &.{"Permission to use, copy, modify, and/or distribute this software for any"} },
+        .{ .id = "BSD-4-Clause", .all = &.{ bsd, endorsing, advertising } },
+        .{ .id = "BSD-3-Clause", .all = &.{ bsd, endorsing }, .none = &.{advertising} },
+        .{ .id = "BSD-2-Clause", .all = &.{bsd}, .none = &.{ endorsing, advertising } },
+        .{ .id = "NCSA", .all = &.{"University of Illinois/NCSA Open Source License"} },
+        // NCSA's grant opens as this one does, "to deal with the Software".
+        .{ .id = "MIT", .all = &.{ "Permission is hereby granted, free of charge, to any person obtaining a copy", "to deal in the" } },
+        .{ .id = "ISC", .all = &.{ permitted, kept } },
+        .{ .id = "0BSD", .all = &.{permitted}, .none = &.{kept} },
         .{ .id = "Zlib", .all = &.{ "This software is provided 'as-is'", "Altered source versions must be plainly marked" } },
     };
     const flat = try flatten(a, text);
-    for (known) |license| {
-        for (license.all) |phrase| {
-            if (std.mem.find(u8, flat, try flatten(a, phrase)) == null) break;
-        } else return license.id;
+    var stated: std.ArrayList([]const u8) = .empty;
+    each: for (known) |license| {
+        for (license.all) |phrase| if (std.mem.find(u8, flat, phrase) == null) continue :each;
+        for (license.none) |phrase| if (std.mem.find(u8, flat, phrase) != null) continue :each;
+        try stated.append(a, license.id);
     }
-    return null;
+    return stated.toOwnedSlice(a);
 }
 
 /// Text with every run of whitespace one space, so wrapping does not change wording.
@@ -199,18 +214,28 @@ test "a license is known by its identifier line or its wording, however it is wr
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const mit = "MIT License\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the\nSoftware without restriction";
+    const apache = "                                 Apache License\n                           Version 2.0, January 2004";
+    const bsd = "Redistribution and use in source and binary forms, with or without\nmodification";
     const cases = [_]struct { []const u8, []const u8 }{
-        .{ "MIT", "MIT License\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software" },
+        .{ "MIT", mit },
         .{ "MIT OR Apache-2.0", "// SPDX-License-Identifier: MIT OR Apache-2.0\n" },
-        .{ "Apache-2.0", "                                 Apache License\n                           Version 2.0, January 2004" },
+        .{ "Apache-2.0", apache },
+        // Two licenses in one file are both stated.
+        .{ "Apache-2.0 AND MIT", apache ++ "\n\n" ++ mit },
         // LLVM's, as libc++ ships it: Apache's text with LLVM's exceptions after it.
         .{ "Apache-2.0 WITH LLVM-exception", "The LLVM Project is under the Apache License v2.0 with LLVM Exceptions:\n\n                                 Apache License\n                           Version 2.0, January 2004\n...\n---- LLVM Exceptions to the Apache 2.0 License ----\n\nAs an exception, if, as a result of your compiling your source code" },
-        .{ "BSD-3-Clause", "Redistribution and use in source and binary forms, with or without\nmodification... 3. Neither the name of the copyright holder" },
-        .{ "BSD-2-Clause", "Redistribution and use in source and binary forms, with or without modification" },
+        // LLVM's older license opens as MIT does.
+        .{ "NCSA", "University of Illinois/NCSA\nOpen Source License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of\nthis software and associated documentation files (the \"Software\"), to deal with\nthe Software without restriction" },
+        .{ "BSD-3-Clause", bsd ++ "... 3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or\npromote products derived from this software" },
+        // The third clause as older files word it.
+        .{ "BSD-3-Clause", bsd ++ "... 3. The name of the author may not be used to endorse or promote products\nderived from this software" },
+        .{ "BSD-4-Clause", bsd ++ "... 3. All advertising materials mentioning features or use of this software must... 4. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products" },
+        .{ "BSD-2-Clause", bsd },
         .{ "ISC", "Permission to use, copy, modify, and/or distribute this software for any\npurpose with or without fee is hereby granted, provided that the above\ncopyright notice" },
         .{ "0BSD", "Permission to use, copy, modify, and/or distribute this software for any\npurpose with or without fee is hereby granted." },
         .{ "LGPL-2.1", "GNU LESSER GENERAL PUBLIC LICENSE\n Version 2.1, February 1999" },
     };
-    for (cases) |case| try std.testing.expectEqualStrings(case[0], (try identify(a, case[1])).?);
-    try std.testing.expectEqual(null, try identify(a, "All rights reserved."));
+    for (cases) |case| try std.testing.expectEqualStrings(case[0], try std.mem.join(a, " AND ", try identify(a, case[1])));
+    try std.testing.expectEqual(0, (try identify(a, "All rights reserved.")).len);
 }

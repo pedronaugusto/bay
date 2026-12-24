@@ -195,7 +195,7 @@ test "an upstream with no manifest is known by its key and tag: outdated compare
     // its newest release.
     try f.tmp.dir.createDirPath(f.io, "headers/include");
     try f.write("headers", "include/h.h", "#define H 1\n");
-    try f.write("headers", "LICENSE", "MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software\n");
+    try f.write("headers", "LICENSE", "MIT License\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal in the Software without restriction\n");
     for ([_][]const []const u8{ &.{ "git", "init", "--quiet", "--initial-branch=main" }, &.{ "git", "add", "." }, &.{ "git", "commit", "--quiet", "-m", "1.0.0" }, &.{ "git", "tag", "v1.0.0" } }) |argv|
         try std.testing.expect(succeeded(try f.run("headers", argv)));
     // Files whose URL names no tag: what bay cannot compare it names.
