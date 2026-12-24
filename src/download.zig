@@ -267,7 +267,7 @@ pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u6
             const body = from.reader(&transfer_buffer);
             var length: u64 = 0;
             while (true) {
-                length += body.stream(into, .limited64(most + 1 - length)) catch |err| switch (err) {
+                length += body.stream(into, .limited64((most +| 1) - length)) catch |err| switch (err) {
                     error.EndOfStream => return length,
                     else => |e| return e,
                 };
@@ -347,7 +347,8 @@ test "a body shorter than its answer declares is refused, and one whole, chunked
     var server: Loopback = try .init(io);
     defer server.deinit(io);
     const url = try a.print("{s}/", .{try server.url(a)});
-    for ([_]struct { answer: []const u8, body: ?[]const u8 }{
+    for ([_]struct { answer: []const u8, body: ?[]const u8, limit: u64 = 16 }{
+        .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nabc", .body = "abc", .limit = std.math.maxInt(u64) },
         .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\nabc", .body = null },
         .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n", .body = null },
         .{ .answer = "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nabc", .body = "abc" },
@@ -357,7 +358,7 @@ test "a body shorter than its answer declares is refused, and one whole, chunked
         const thread = try std.Thread.spawn(.{}, Loopback.answer, .{ &server, io, case.answer });
         var client: Client = try .init(a, io, &environ);
         defer client.deinit();
-        const got = getAlloc(&client, a, url, .{ .limit = 16 });
+        const got = getAlloc(&client, a, url, .{ .limit = case.limit });
         thread.join();
         if (case.body) |body| try std.testing.expectEqualStrings(body, try got) else try std.testing.expectError(error.Reported, got);
     }

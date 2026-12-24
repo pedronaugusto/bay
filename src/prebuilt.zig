@@ -72,6 +72,7 @@ pub fn bring(c: Context, url: []const u8, hash: []const u8, fields: manifest.Pre
     const a = c.a;
     const https = try httpsOf(c, url, fields.publisher);
     const bound = treeSize(hash) orelse try say.fail(io, "{s} is pinned as {s}, which is no hash Zig gives a package", .{ url, hash });
+    if (fields.size > largest) try say.fail(io, "{s} is pinned at {d} bytes: bay brings no archive past 4 GiB", .{ url, fields.size });
     const kept = try keptDirectory(c);
     // One at a time: another bay bringing a prebuilt waits here, then finds what it brought.
     const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ kept, "fetch.lock" }), .{ .lock = .exclusive, .truncate = false });
@@ -88,7 +89,7 @@ pub fn bring(c: Context, url: []const u8, hash: []const u8, fields: manifest.Pre
 /// What `bay add` pins of a prebuilt: Zig's hash of its tree, and bay's fields.
 pub const Pinned = struct { hash: []const u8, prebuilt: manifest.Prebuilt };
 
-/// The largest archive `pin` downloads, and the largest tree it unpacks: past 4 GiB, Zig's
+/// The largest archive bay downloads, and the largest tree `pin` unpacks: past 4 GiB, Zig's
 /// hash no longer records the tree's size (`treeSize`), so no later fetch could bound it.
 const largest: u64 = std.math.maxInt(u32);
 

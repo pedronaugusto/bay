@@ -38,6 +38,8 @@
   built the same tag again and said it was installed.
 - Two bays that fetch in one package at once (`bay audit` beside `bay outdated`, two `bay add`s) take turns: each could
   record the package the other had brought.
+- A prebuilt pinned with a `.size` past 4 GiB is refused by name before anything is downloaded; the largest one a pin
+  can write stopped bay with an integer overflow.
 - An empty or relative `XDG_DATA_HOME` or `XDG_CONFIG_HOME` is passed over for the default under the home, as the XDG
   specification says: bay kept its data in a `bay` folder of whichever directory it ran in.
 - A train's plan starts each member as soon as the ones it needs have ended: it also waited for every member listed
