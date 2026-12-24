@@ -67,6 +67,27 @@ test "an install of a name recorded under another prefix is refused, naming that
     try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "second", program }), .{});
 }
 
+test "an update of an install replaces no file bay did not install" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.application("app", "", &.{}, "pub fn main() void {}");
+    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix })));
+    // The person's own file, where the package's next build installs one of its own.
+    try f.write("prefix/bin", "second", "the person's own");
+    const build = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig", f.a, .limited(1 << 20));
+    try f.write("app", "build.zig", try std.mem.replaceOwned(u8, f.a, build, "    b.installArtifact(exe);\n", "    b.installArtifact(exe);\n    b.installFile(\"src/main.zig\", \"bin/second\");\n"));
+    const updated = try f.bay(".", &.{ "install", "--update", "app" });
+    try std.testing.expect(refused(updated));
+    try std.testing.expect(std.mem.find(u8, updated.stderr, "exists and bay did not install it; --force replaces it") != null);
+    try std.testing.expectEqualStrings("the person's own", try f.tmp.dir.readFileAlloc(f.io, "prefix/bin/second", f.a, .limited(1 << 10)));
+    // Asked for, it is replaced, and then the install's own to update.
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix, "--force" })));
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "install", "--update", "app" })));
+}
+
 test "a workspace's members installed at once are each recorded, and each uninstalled" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

@@ -98,14 +98,14 @@ pub fn command(c: Context, args: Args) !u8 {
             for (records.items) |record| {
                 if (rest.len != 0 and !contains(rest, record.name)) continue;
                 if (std.mem.find(u8, record.source, "://") == null) {
-                    if (try one(c, record.source, record.prefix, record.name, true) != 0) return 1;
+                    if (try one(c, record.source, record.prefix, record.name, false) != 0) return 1;
                     continue;
                 }
                 const url = try manifest.following(c.a, record.source) orelse {
                     try say.note(c.io, "{s} was installed from an exact commit; bay install it with a branch or tag to follow one", .{record.name});
                     continue;
                 };
-                if (try one(c, url, record.prefix, record.name, true) != 0) return 1;
+                if (try one(c, url, record.prefix, record.name, false) != 0) return 1;
             }
             return 0;
         },

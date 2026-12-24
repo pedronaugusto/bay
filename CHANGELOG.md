@@ -31,6 +31,8 @@
 
 ### Fixed
 
+- `bay install --update` replaces no file bay did not install, as an install without `--force` does not: a program the
+  package's build came to install overwrote a file of the person's by that name, which `bay uninstall` then deleted.
 - `bay audit` reads the advisories of a package whose repository was renamed or moved to another owner since it was
   pinned, and a release goes on where the package's own was: bay asks GitHub's API again where it says the repository is
   now, on the API alone, so the token goes nowhere else. The first answer ended the command with `answered 301`.
