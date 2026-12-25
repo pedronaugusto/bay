@@ -684,8 +684,16 @@ packages and git repositories they write, with a stand-in for GitHub's API on th
 `bay test-ci` leaves out the slow ones, and `bay test-release` runs those alone: whole
 releases, trains, workspaces, installs and prebuilts. The readers of manifests, archives
 and OpenPGP signatures are held to properties on generated and damaged input, which the
-nightly also runs under Zig's fuzzer. `bay test -Dtest-filter=<words>` runs the tests
-whose names hold those words.
+nightly also runs under Zig's fuzzer. `bay test-threads` runs the tests that start threads,
+or a bay that does, which the nightly runs under ThreadSanitizer. `bay test
+-Dtest-filter=<words>` runs the tests whose names hold those words.
+
+`bay test-release` has four parts, which the nightly runs as jobs: `test-installs`
+(installs, prebuilts and workspaces), `test-releases` (one package's releases, and the
+trains that are stopped or met by another), `test-trains` and `test-plans` (a train's plan).
+Linux and Windows run all four. macOS runs the first two, where files, links, processes and
+locks are met: bay's own code asks for Windows and never for macOS, so the order a train
+builds and pushes in is the same there as on Linux.
 
 ## License
 

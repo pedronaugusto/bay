@@ -21,11 +21,12 @@
       ],
       "tiers": [
         "nightly"
-      ]
+      ],
+      "within": "source checks"
     },
     {
-      "name": "bay release end to end, first part",
-      "step": "test-release-1",
+      "name": "installs, prebuilts and workspaces end to end",
+      "step": "test-installs",
       "os": [
         "macos-latest",
         "windows-latest"
@@ -35,37 +36,45 @@
       ]
     },
     {
-      "name": "bay release end to end, second part",
-      "step": "test-release-2",
-      "os": [
-        "macos-latest",
-        "windows-latest"
-      ],
-      "tiers": [
-        "nightly"
-      ]
-    },
-    {
-      "name": "bay release end to end, third part on Windows",
-      "step": "test-release-3",
-      "os": [
-        "windows-latest"
-      ],
-      "tiers": [
-        "nightly"
-      ],
-      "within": "test (windows-latest, ReleaseSafe) shard 2/2"
-    },
-    {
-      "name": "bay release end to end, third part on macOS",
-      "step": "test-release-3",
+      "name": "releases end to end",
+      "step": "test-releases",
       "os": [
         "macos-latest"
       ],
       "tiers": [
         "nightly"
+      ]
+    },
+    {
+      "name": "releases end to end on Windows",
+      "step": "test-releases",
+      "os": [
+        "windows-latest"
       ],
-      "within": "test (macos-latest, ReleaseSafe)"
+      "tiers": [
+        "nightly"
+      ],
+      "within": "installs, prebuilts and workspaces end to end (windows-latest)"
+    },
+    {
+      "name": "trains end to end",
+      "step": "test-trains",
+      "os": [
+        "windows-latest"
+      ],
+      "tiers": [
+        "nightly"
+      ]
+    },
+    {
+      "name": "train plans end to end",
+      "step": "test-plans",
+      "os": [
+        "windows-latest"
+      ],
+      "tiers": [
+        "nightly"
+      ]
     }
   ],
   "git": {
