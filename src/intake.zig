@@ -102,6 +102,11 @@ pub fn reader(file: Io.File, io: Io, buffer: []u8) Io.File.Reader {
     return file.reader(io, buffer);
 }
 
+/// A reader over a connection.
+pub fn readerOfStream(stream: Io.net.Stream, io: Io, buffer: []u8) Io.net.Stream.Reader {
+    return stream.reader(io, buffer);
+}
+
 /// A streaming reader over `file`: a pipe, standard input, or a file read once from its start.
 pub fn readerStreaming(file: Io.File, io: Io, buffer: []u8) Io.File.Reader {
     return file.readerStreaming(io, buffer);

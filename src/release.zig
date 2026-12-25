@@ -1173,13 +1173,13 @@ fn lacking(c: Context, api: github.Api, repository: []const u8, tag: ReleaseTag)
             try lacks.append(c.a, try c.a.print("its Proved-by names {s}, no run of {s}", .{ page, repository }));
             continue;
         };
-        const ran = github.run(api, repository, run_id, &problem) catch |err| switch (err) {
+        const ran = (github.run(api, repository, run_id, &problem) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.GitHub => {
                 try lacks.append(c.a, try c.a.print("its run {s} could not be read: {s}", .{ page, problem.what }));
                 continue;
             },
-        } orelse {
+        }) orelse {
             // GitHub lets go of a run in time, which takes nothing from the release it proved.
             held = false;
             continue;
@@ -2866,35 +2866,52 @@ fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
         if (version.* != null or developed.items.len != 0) try resolvesAsReleased(c, zig, car, after, cars, versions, commits, number);
         const at: Cut = if (under_way) .under_way else .cut;
         try builds.append(c.a, .{ .planned = planned, .after_text = after_text, .log = log, .shipped = if (under_way) renamed else shipped.items, .version = version.*, .at = at, .reaches = reaches[number - 1] });
-        if (version.*) |v| {
-            // Proved before it is built where runs prove it; gated once built where none do.
-            const proved: []const u8, const gated_here: []const u8 = if (try hostedOf(member, up)) |h|
-                .{ try c.a.print("; proved by every job of its release tier green on GitHub ({s}), in any run, on {s}'s head, which it is cut from", .{ h.repository, up.onto }), "," }
-            else
-                .{ "", try c.a.print(", gated {s} before it lands,", .{gated.written()}) };
-            const made_how = if (under_way) try c.a.print("v{f} taken up at HEAD, never cut again", .{v}) else try c.a.print("v{f} written from its section and committed", .{v});
-            try say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; {s}{s}; configured and built here (bay fetch, bay check){s} landed on {s} and tagged\n", .{ made_how, proved, gated_here, up.onto });
-        } else if (developed.items.len != 0) {
-            try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (try hostedOf(member, up) == null) try c.a.print(", gated {s},", .{gated.written()}) else "", up.onto });
-        } else try say.out(c.io, "   then: nothing\n", .{});
-        if (options.dry_run) stopped[number - 1] = for (car.needs) |need| {
-            if (!stopped[need]) continue;
-            try say.note(c.io, "{s}: the train would skip it, since {s} would not release", .{ car.name, cars[need].name });
-            break true;
-        } else if (version.*) |v| refused: {
-            refusedInTurn(member, up, landed, try tagName(c, v), before, after, cars, versions) catch |err| switch (err) {
-                error.Reported => {
-                    try say.note(c.io, "{s}: the train would refuse it in its turn, as said above, and go on with every member that does not depend on it", .{car.name});
-                    break :refused true;
-                },
-                else => return err,
-            };
-            break :refused false;
-        } else false;
+        try planThen(c, member, up, version.*, if (under_way) .under_way else .cut, developed.items.len != 0, gated.written());
+        if (options.dry_run) stopped[number - 1] = try wouldStop(c, member, up, landed, before, after, cars, car, versions, stopped, version.*);
     }
     try planBuilds(c, cars, builds.items, kept, options.jobs);
     try closingPlan(c, cars, versions, developed_with);
     return if (std.mem.findScalar(bool, stopped, true) != null) 1 else 0;
+}
+
+/// Tells what a member's turn does once its pins are moved: what makes its version commit, what
+/// proves it and where it lands; for one that releases nothing and `develops` with pins the
+/// train moves, how that is checked and pushed. `gated` names where a gate runs.
+fn planThen(c: Context, member: Context, up: Upstream, version: ?std.SemanticVersion, at: Cut, develops: bool, gated: []const u8) !void {
+    const hosted = if (version != null or develops) try hostedOf(member, up) else null;
+    if (version) |v| {
+        // Proved before it is built where runs prove it; gated once built where none do.
+        const proved: []const u8, const gated_here: []const u8 = if (hosted) |h|
+            .{ try c.a.print("; proved by every job of its release tier green on GitHub ({s}), in any run, on {s}'s head, which it is cut from", .{ h.repository, up.onto }), "," }
+        else
+            .{ "", try c.a.print(", gated {s} before it lands,", .{gated}) };
+        const made_how = switch (at) {
+            .under_way => try c.a.print("v{f} taken up at HEAD, never cut again", .{v}),
+            .cut => try c.a.print("v{f} written from its section and committed", .{v}),
+        };
+        try say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; {s}{s}; configured and built here (bay fetch, bay check){s} landed on {s} and tagged\n", .{ made_how, proved, gated_here, up.onto });
+    } else if (develops) {
+        try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (hosted == null) try c.a.print(", gated {s},", .{gated}) else "", up.onto });
+    } else try say.out(c.io, "   then: nothing\n", .{});
+}
+
+/// Whether the train would release nothing of `car` though the plan releases it at `version`,
+/// which it says: a member it needs is `stopped`, or its turn would refuse it (`refusedInTurn`).
+fn wouldStop(c: Context, member: Context, up: Upstream, landed: bool, before: manifest.Manifest, after: manifest.Manifest, cars: []const each.Car, car: each.Car, versions: []const ?std.SemanticVersion, stopped: []const bool, version: ?std.SemanticVersion) !bool {
+    for (car.needs) |need| {
+        if (!stopped[need]) continue;
+        try say.note(c.io, "{s}: the train would skip it, since {s} would not release", .{ car.name, cars[need].name });
+        return true;
+    }
+    const v = version orelse return false;
+    refusedInTurn(member, up, landed, try tagName(c, v), before, after, cars, versions) catch |err| switch (err) {
+        error.Reported => {
+            try say.note(c.io, "{s}: the train would refuse it in its turn, as said above, and go on with every member that does not depend on it", .{car.name});
+            return true;
+        },
+        else => return err,
+    };
+    return false;
 }
 
 /// Refuses a member a train releases at `tag` where its turn would, for what GitHub's runs prove:

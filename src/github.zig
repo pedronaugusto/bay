@@ -3,9 +3,11 @@
 //! authorizes it; GITHUB_API_URL, as GitHub's own runners set it, names another
 //! server (GitHub Enterprise, or a test's).
 const std = @import("std");
+const aegis = @import("aegis");
 const strand = @import("strand");
 const Io = std.Io;
 const download = @import("download.zig");
+const intake = @import("intake.zig");
 
 pub const default_api = "https://api.github.com";
 
@@ -785,7 +787,7 @@ test "a look at GitHub whose connection goes silent is unanswered at its deadlin
 /// after each, as GitHub's API does: each answer sent as it is written here. Keeps each
 /// request's line and what it sent.
 const KeptServer = struct {
-    server: Io.net.Server,
+    server: aegis.own.Server,
     answers: []const []const u8,
     a: std.mem.Allocator,
     asked: std.ArrayList(struct { line: []const u8, sent: []const u8 }) = .empty,
@@ -809,7 +811,7 @@ const KeptServer = struct {
         const base = try a.print("http://127.0.0.1:{d}", .{server.socket.address.getPort()});
         const release = try a.print("{{\"id\":8,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"page\",\"assets\":[{s}]}}", .{ base, held });
         const first = try a.print("HTTP/1.1 200 OK\r\ncontent-length: {d}\r\n\r\n{s}", .{ release.len, release });
-        var kept_server: KeptServer = .{ .server = server, .a = kept_arena.allocator(), .answers = try std.mem.concat(a, []const u8, &.{ &.{first}, answers }) };
+        var kept_server: KeptServer = .{ .server = .init(server), .a = kept_arena.allocator(), .answers = try std.mem.concat(a, []const u8, &.{ &.{first}, answers }) };
         defer kept_server.server.deinit(io);
         var client: download.Client = try .init(a, io, &environ);
         const thread = try std.Thread.spawn(.{}, KeptServer.serve, .{&kept_server});
@@ -818,7 +820,7 @@ const KeptServer = struct {
         // Closes the connection, which ends the server where it waits for a request bay did not make.
         client.deinit();
         thread.join();
-        if (page) |_| {} else |_| std.debug.print("{s}\n", .{problem.what});
+        if (page) |_| {} else |_| try std.testing.expectEqualStrings("", problem.what);
         try std.testing.expectEqualStrings("page", try page);
         try std.testing.expectEqual(null, kept_server.failed);
         try std.testing.expectEqual(lines.len, kept_server.asked.items.len);
@@ -837,10 +839,10 @@ const KeptServer = struct {
 
     fn answer(s: *KeptServer) !void {
         const io = std.testing.io;
-        const stream = try s.server.accept(io);
+        const stream = try s.server.borrowMut().accept(io);
         defer stream.close(io);
         var in: [16 * 1024]u8 = undefined;
-        var reader = stream.reader(io, &in);
+        var reader = intake.readerOfStream(stream, io, &in);
         var out: [4096]u8 = undefined;
         var writer = stream.writer(io, &out);
         for (s.answers) |said| {

@@ -504,19 +504,24 @@ pub const Loopback = struct {
     /// Takes one connection, reads its request to its blank line, so the close after the answer
     /// resets nothing, and sends `response` as it is written: a thread's work beside the request.
     pub fn answer(s: *Loopback, io: Io, response: []const u8) void {
-        const stream = s.server.borrowMut().accept(io) catch return;
+        // glint-ignore: Z026 -- the request may be given up before its answer is through, and the test looks at the request
+        s.answered(io, response) catch {};
+    }
+
+    fn answered(s: *Loopback, io: Io, response: []const u8) !void {
+        const stream = try s.server.borrowMut().accept(io);
         defer stream.close(io);
         var in: [4096]u8 = undefined;
-        var reader = stream.reader(io, &in);
+        var reader = intake.readerOfStream(stream, io, &in);
         var last: [4]u8 = @splat(0);
         while (!std.mem.eql(u8, &last, "\r\n\r\n")) {
             @memmove(last[0..3], last[1..4]);
-            last[3] = reader.interface.takeByte() catch return;
+            last[3] = try reader.interface.takeByte();
         }
         var out: [256]u8 = undefined;
         var writer = stream.writer(io, &out);
-        writer.interface.writeAll(response) catch return;
-        writer.interface.flush() catch return;
+        try writer.interface.writeAll(response);
+        try writer.interface.flush();
     }
 
     pub fn deinit(s: *Loopback, io: Io) void {

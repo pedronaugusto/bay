@@ -532,6 +532,13 @@ fn closeDir(dir: *Io.Dir, io: Io) void {
     dir.close(io);
 }
 
+/// An open file, which its one owner closes.
+const OpenFile = aegis.own.OwnedIo(Io.File, closeFile);
+
+fn closeFile(file: *Io.File, io: Io) void {
+    file.close(io);
+}
+
 const Env = struct {
     io: Io,
     a: std.mem.Allocator,
@@ -787,7 +794,7 @@ fn licensesCommand(env: Env, dev: bool) !u8 {
 /// change, and the first one's would be gone. What the build makes from the pins is made after
 /// it is given up, since that runs the package's own steps, which may run bay.
 const Turn = struct {
-    lock: ?Io.File,
+    lock: ?OpenFile,
 
     /// Under `--locked` none is taken: nothing is written.
     fn take(env: Env) !Turn {
@@ -802,11 +809,11 @@ const Turn = struct {
             },
             else => |e| return e,
         };
-        return .{ .lock = lock };
+        return .{ .lock = .init(lock) };
     }
 
     fn giveUp(turn: *Turn, io: Io) void {
-        if (turn.lock) |lock| lock.close(io);
+        if (turn.lock) |*lock| lock.deinit(io);
         turn.lock = null;
     }
 };
