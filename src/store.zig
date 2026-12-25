@@ -39,8 +39,8 @@ pub const Store = struct {
     cloak: ?nuget_signature.Cloak = null,
     /// Package directories by hash, once found.
     found: std.array_hash_map.String([]const u8) = .empty,
-    /// How long a fetch Zig makes for the store may take in all, as a git fetch may.
-    remote_deadline: intake.Wait = intake.remote_deadline,
+    /// How long each try of a fetch Zig makes for the store may take in all.
+    fetch_tries: []const intake.Wait = intake.fetch_tries,
 
     /// The store for a package: its `zig-pkg`, which both its builds use, and bay's unpacked copies.
     /// `cloak` is the project's own (`nuget_signature.chosen` of the manifest the caller read),
@@ -148,10 +148,10 @@ pub const Store = struct {
         // the path dependencies of a package unpacked under an absolute --pkg-dir absolute,
         // then refuses them ("expected path relative to build root").
         const destination = try std.Io.Dir.path.join(store.a, &.{ "..", std.Io.Dir.path.basename(store.unpacked) });
-        // Stopped at its deadline, as a git fetch is: Zig's fetch has no read timeout, and a
+        // Stopped at its deadline and tried again: Zig's fetch has no read timeout, and a
         // connection gone silent would hold the build for good.
-        const result = intake.runWithin(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .stderr_limit = .limited(1 << 20) }, store.remote_deadline) catch |err| switch (err) {
-            error.Timeout => try say.fail(store.io, "{s} build --fetch of {s} did not finish within {f}", .{ store.zig, remote.url, store.remote_deadline }),
+        const result = intake.runTries(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .stderr_limit = .limited(1 << 20) }, store.fetch_tries) catch |err| switch (err) {
+            error.Timeout => try say.fail(store.io, "{s} build --fetch of {s} did not finish within {f}, the last of {d} tries", .{ store.zig, remote.url, store.fetch_tries[store.fetch_tries.len - 1], store.fetch_tries.len }),
             else => try say.fail(store.io, "could not run {s} build --fetch: {t}", .{ store.zig, err }),
         };
         if (result.term != .exited or result.term.exited != 0) {
@@ -376,7 +376,7 @@ test "Zig finds a package unpacked in the project's zig-pkg or kept as its archi
     try std.testing.expect(try store.withZig(hash));
 }
 
-test "a package Zig fetches for the store is named as its fetch starts, and stopped, named, at its deadline" {
+test "a package Zig fetches for the store is named as its fetch starts, and stopped, named, at its last try's deadline" {
     // A program that sleeps on the system's own shell.
     if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -399,7 +399,7 @@ test "a package Zig fetches for the store is named as its fetch starts, and stop
         .directories = &.{ try std.Io.Dir.path.join(a, &.{ root, "zig-pkg" }), try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }) },
         .global = try std.Io.Dir.path.join(a, &.{ root, "global" }),
         .unpacked = try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }),
-        .remote_deadline = .literal("300ms"),
+        .fetch_tries = &.{ .literal("200ms"), .literal("300ms") },
     };
     const remote: select.Place.Remote = .{ .url = "https://example.invalid/pkg.tar.gz", .hash = "pkg-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" };
     const started = Io.Clock.awake.now(io);

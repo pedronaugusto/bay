@@ -142,9 +142,9 @@ fn toolPath(c: Context) ![]const u8 {
     defer lock.close(io);
     if (try exists(io, tool)) return tool;
     try say.note(io, "building {s} from cloak {s}, once", .{ tool_name, remote.hash });
-    // Stopped at its deadline, as a request is: a fetch whose connection went silent would wait for good.
-    const fetched = intake.runWithin(a, io, .{ .argv = &.{ remote.zig, "fetch", remote.url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, intake.remote_deadline) catch |err| switch (err) {
-        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}", .{ remote.zig, remote.url, intake.remote_deadline }),
+    // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
+    const fetched = intake.runTries(a, io, .{ .argv = &.{ remote.zig, "fetch", remote.url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, intake.fetch_tries) catch |err| switch (err) {
+        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ remote.zig, remote.url, intake.remote_deadline, intake.fetch_tries.len }),
         else => try say.fail(io, "could not run {s} fetch: {t}", .{ remote.zig, err }),
     };
     if (fetched.term != .exited or fetched.term.exited != 0) {

@@ -51,6 +51,39 @@ pub fn runWithin(gpa: std.mem.Allocator, io: Io, options: std.process.RunOptions
     return run(gpa, io, bounded);
 }
 
+/// How long each try of a fetch Zig makes may take in all. Zig's fetch has no read timeout, and a
+/// connection that went silent mostly answers when asked anew: it is given up early and tried
+/// again. The last try has the whole deadline, for a line that is slow and not silent.
+pub const fetch_tries: []const Wait = &.{ .literal("1m"), .literal("3m"), remote_deadline };
+
+/// `runWithin` for a program that may be stopped and run again from the start, as Zig's fetch is:
+/// given each of `tries` in turn, until it ends within one. `error.Timeout` past the last.
+pub fn runTries(gpa: std.mem.Allocator, io: Io, options: std.process.RunOptions, tries: []const Wait) std.process.RunError!Ran {
+    for (tries[0 .. tries.len - 1]) |deadline| {
+        return runWithin(gpa, io, options, deadline) catch |err| if (err == error.Timeout) continue else return err;
+    }
+    return runWithin(gpa, io, options, tries[tries.len - 1]);
+}
+
+test "a program stopped at a try's deadline is run again, and its outcome is the try's it ended within" {
+    // A program of the system's own shell.
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Silent the first time it gets as far as saying so, and done at once the next.
+    const silent_once: std.process.RunOptions = .{ .argv = &.{ "sh", "-c", "if [ -e asked ]; then exit 3; fi; : > asked; sleep 10" }, .cwd = .{ .dir = tmp.dir } };
+    // More than one short try: a loaded machine may stop the first before its shell began.
+    const second: Wait = .literal("1s");
+    const ran = try runTries(arena.allocator(), io, silent_once, &.{ second, second, second, .literal("1m") });
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 3 }, ran.term);
+    // Silent each time: the last try's deadline ends it.
+    const short: Wait = .literal("100ms");
+    try std.testing.expectError(error.Timeout, runTries(arena.allocator(), io, .{ .argv = &.{ "sleep", "10" } }, &.{ short, short }));
+}
+
 test "a program that runs past its deadline is stopped there, where it was waited on to its end" {
     const io = std.testing.io;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

@@ -97,9 +97,9 @@ fn savedByZig(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8
     try dir.writeFile(io, .{ .sub_path = "build.zig", .data = "pub fn build(_: *@import(\"std\").Build) void {}\n" });
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try root.scratchManifest(a, "bay_add", "") });
     const save = if (name) |given| try a.print("--save={s}", .{given}) else "--save";
-    // Stopped at its deadline, as a request is: a fetch whose connection went silent would wait for good.
-    const fetched = intake.runWithin(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = .{ .path = scratch }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }, intake.remote_deadline) catch |err| switch (err) {
-        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}", .{ zig, url, intake.remote_deadline }),
+    // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
+    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = .{ .path = scratch }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }, intake.fetch_tries) catch |err| switch (err) {
+        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, intake.remote_deadline, intake.fetch_tries.len }),
         else => try say.fail(io, "could not run {s}: {t}", .{ zig, err }),
     };
     if (fetched.term != .exited or fetched.term.exited != 0) {

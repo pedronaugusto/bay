@@ -71,6 +71,8 @@
 - `bay --workspace release --dry-run` fails for a member whose turn would be refused on what GitHub proves of it: its
   base's runs not green, or a pin of another member at a commit that member's release is not cut from. It said every
   member was proved there and read none of it, so the train released some before it refused the rest.
+- A package Zig fetches for bay is tried again when its connection goes silent, after one minute and after three: it
+  was waited on for fifteen, longer than many CI jobs may run, and then failed.
 - `bay --workspace release --dry-run` is refused while a train runs in the workspace, as a second train is: it emptied
   the copies the running one was building its release commits in.
 - `bay licenses` names every license one file holds, not the first bay looks for, and knows the BSD licenses by their
