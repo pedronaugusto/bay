@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
 ### Breaking
 
 - `bay release` and a train take a development pin at a release alone, as they take a runtime pin, whatever the package:
@@ -31,6 +33,7 @@
 
 ### Changed
 
+- Pins aegis 0.6.0, ensign 0.5.0, airlock 0.9.0, hold 0.3.0, warp 0.6.0, strand 0.18.0 and almanac 0.2.0.
 - A release's `### Security` entries come first in its section, before `### Breaking`. They came last.
 
 ### Fixed
