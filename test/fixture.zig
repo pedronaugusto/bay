@@ -123,11 +123,27 @@ pub const Fixture = struct {
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "gitconfig", .data = "" });
         for ([_][]const u8{ "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME" }) |name| try env.put(name, "bay test");
         for ([_][]const u8{ "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL" }) |name| try env.put(name, "test@example.org");
+        // Each bay under ThreadSanitizer, one another bay starts too, writes its reports here (`raced`).
+        if (@import("builtin").sanitize_thread) try env.put("TSAN_OPTIONS", try a.print("log_path={s}/" ++ race_report, .{root}));
         return .{ .a = a, .io = std.testing.io, .bay_path = try Io.Dir.cwd().realPathFileAlloc(std.testing.io, options.bay, a), .tmp = tmp, .root = root, .env = env };
     }
 
     pub fn deinit(f: *Fixture) void {
+        if (@import("builtin").sanitize_thread) f.raced() catch |err| std.debug.panic("ThreadSanitizer's reports could not be read: {t}", .{err});
         f.tmp.cleanup();
+    }
+
+    const race_report = "race-report";
+
+    /// Fails the test where ThreadSanitizer reported a race in a bay it started, whatever that bay's
+    /// command was to end as: a race ends it as a refusal does, and a gate's output is in a log.
+    fn raced(f: *Fixture) !void {
+        var root = try Io.Dir.cwd().openDir(f.io, f.root, .{ .iterate = true });
+        defer root.close(f.io);
+        var entries = root.iterate();
+        while (try entries.next(f.io)) |entry| if (std.mem.startsWith(u8, entry.name, race_report ++ ".")) {
+            std.debug.panic("a race in bay:\n{s}", .{try root.readFileAlloc(f.io, entry.name, f.a, .unlimited)});
+        };
     }
 
     /// A package with one module, `name`, whose root is `source`, importing each dependency's module.

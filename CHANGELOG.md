@@ -7,6 +7,8 @@
 - The nightly's thread check runs the tests that start threads, or a bay that does: the units, the releases, the
   trains, the prebuilts, and of the other end-to-end tests those that run a workspace's members at once or answer bay
   from a server. `bay test-threads` runs them. The tests it leaves out have one thread in every process.
+  The bay those tests start is checked with them, its own source included, and a race in it fails the test whatever
+  its command was to end as.
 - The nightly's end-to-end jobs are by subject: installs, prebuilts and workspaces (`bay test-installs`), releases with
   the trains that are stopped or met by another (`bay test-releases`), the other trains (`bay test-trains`) and a train's
   plans (`bay test-plans`). Linux and Windows run them all, macOS the first two.

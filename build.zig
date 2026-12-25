@@ -240,6 +240,16 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     b.step("test-unit", "Run the unit tests alone, the properties the fuzz steps fuzz among them").dependOn(&run_unit.step);
     check.dependOn(&unit.step);
     const exe = b.addExecutable(.{ .name = "bay", .root_module = program(b, package, target, optimize) });
+    // The thread check reads the bay the tests start as well, whole: preflight builds
+    // ThreadSanitizer into the tests' modules, the dependencies bay shares with them, and not into
+    // bay's own source, whose threads run a workspace's members, a release's gates and a download.
+    if (sanitizesThreads(b)) {
+        exe.use_llvm = true;
+        for (exe.root_module.getGraph().modules) |module| {
+            module.sanitize_thread = true;
+            module.link_libc = true;
+        }
+    }
     check.dependOn(&exe.step);
     const options = b.addOptions();
     options.addOptionPath("bay", exe.getEmittedBin());
