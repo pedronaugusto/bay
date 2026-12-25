@@ -46,14 +46,15 @@
       ]
     },
     {
-      "name": "bay release end to end, third part",
+      "name": "bay release end to end, third part on Windows",
       "step": "test-release-3",
       "os": [
         "windows-latest"
       ],
       "tiers": [
         "nightly"
-      ]
+      ],
+      "within": "test (windows-latest, ReleaseSafe) shard 2/2"
     },
     {
       "name": "bay release end to end, third part on macOS",
