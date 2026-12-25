@@ -25,8 +25,7 @@
             .hash = "hold-0.2.3-jtBiek4xBgDqEKbPkP7BlI305nkeWA4zYKSZBQa9RzOs",
         },
 
-        // Pinned at a commit that holds the fix of its lzma window's copy, which Zig 0.17.1's
-        // archive met, and preflight's pin of it; the train moves it onto warp's version commit.
+        // The gzip, xz and zstd archives bay unpacks, and the CRC-32 in a package's fingerprint.
         .warp = .{
             .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.4#c2c821959e4e21335b1eda11118aa41dac14e006",
             .hash = "warp-0.5.4-JASxFXR5NQDnrVfjZMaKlSlHOvyqRcv6Z7RNS7seJDKR",
@@ -34,8 +33,7 @@
 
         // JSON and ZON read and written bounded: GitHub's answers, the toolchain and NuGet
         // indexes, the advisories, a train's plan, bay.work, machines.zon and the install
-        // records. Pinned at its land/strand-train commit, which the train moves onto strand's
-        // version commit.
+        // records.
         .strand = .{
             .url = "git+https://github.com/pedronaugusto/strand?ref=v0.17.1#fec752f7784f11a1539620f97bd9dde8a4bf320b",
             .hash = "strand-0.17.1-8LNWVrW5KQCIgfac8CNY8L8EH4Q2o0WsF4OXhkSIO4Wp",
