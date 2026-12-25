@@ -6,8 +6,8 @@
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.1#1114a8af2ebaa48bee6aa21ba89f077ed6ea65a0",
-            .hash = "aegis-0.5.1-rsxourZqDgA5PtZgqxWGXDk3Pi5lhNR_x5RuATjKxETM",
+            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.6.0#4316d55f13214f2c2ede08677e947c0dd57b1993",
+            .hash = "aegis-0.6.0-rsxouhplDwC0BU9owGD90dg7gLVM0sOEkevGPTkI4kAM",
         },
 
         .ensign = .{
@@ -28,8 +28,8 @@
         // Pinned at a commit that holds the fix of its lzma window's copy, which Zig 0.17.1's
         // archive met, and preflight's pin of it; the train moves it onto warp's version commit.
         .warp = .{
-            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.2#76c7f7cd3dfce48b7b79a1df5988e02869b8bf7e",
-            .hash = "warp-0.5.2-JASxFb6WMQAYYeKqbndg4FWu-FBn7U3S6PeXc5d5euXT",
+            .url = "git+https://github.com/pedronaugusto/warp?ref=v0.5.4#c2c821959e4e21335b1eda11118aa41dac14e006",
+            .hash = "warp-0.5.4-JASxFXR5NQDnrVfjZMaKlSlHOvyqRcv6Z7RNS7seJDKR",
         },
 
         // JSON and ZON read and written bounded: GitHub's answers, the toolchain and NuGet
@@ -37,8 +37,8 @@
         // records. Pinned at its land/strand-train commit, which the train moves onto strand's
         // version commit.
         .strand = .{
-            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.16.1#77aa2a51792e651fe74135257894cc9b9f64f65c",
-            .hash = "strand-0.16.1-8LNWVm5zJwD60l37Fxj7RuKwnpMSOsjaAVuI_fLEzUos",
+            .url = "git+https://github.com/pedronaugusto/strand?ref=v0.17.1#fec752f7784f11a1539620f97bd9dde8a4bf320b",
+            .hash = "strand-0.17.1-8LNWVrW5KQCIgfac8CNY8L8EH4Q2o0WsF4OXhkSIO4Wp",
         },
 
         // The UTC dates and times bay writes: a release's date, when a lock was taken, and the
@@ -50,14 +50,14 @@
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.8.3#6f72708d7d75a810dc9b33bd6d8ebba476647ab9",
-            .hash = "shakedown-0.8.3-BR8U4zqoIADizT7FXO9_DKEk-XIkExhQkcpBoZRGcwCO",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.9.0#ed18b4b88aa3ab307802498d474d9537e0cb7138",
+            .hash = "shakedown-0.9.0-BR8U48_kIgAEUIgIUgU3FaCq_J7wn4_1wequfcaKYVaB",
         },
     },
     .tools = .{
         .preflight = .{
-            .url = "git+https://github.com/pedronaugusto/preflight?ref=v0.23.1#742fcc09b4b1f5a22f22d7050bfdfb23b18ef9bb",
-            .hash = "preflight-0.23.1-LX1ZwoEuOADMu1kzfkW-04R6AAHtfDV_ctYo7WRDochB",
+            .url = "git+https://github.com/pedronaugusto/preflight?ref=v0.24.1#1f2cb52261adf74a8c02c32b41ce00439a30de64",
+            .hash = "preflight-0.24.1-LX1ZwnuCQQAThk03S_-JkbJpYlGVKdveXucm9UJO-PNe",
         },
     },
 }
