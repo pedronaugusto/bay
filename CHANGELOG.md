@@ -29,6 +29,10 @@
 - `BAY_JOBS` is what `--jobs` is for `bay --workspace <command>` and a train where it is not given, in place of one per
   CPU. A value that is no count is refused, naming the variable. Another count builds nothing of a train again.
 
+### Changed
+
+- A release's `### Security` entries come first in its section, before `### Breaking`. They came last.
+
 ### Fixed
 
 - `bay release`, a train and `bay pin` take a package that pins a prebuilt (`bay+https://…`): its archive is downloaded

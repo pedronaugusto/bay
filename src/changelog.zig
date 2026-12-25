@@ -5,26 +5,27 @@
 const std = @import("std");
 const aegis = @import("aegis");
 
-/// A group of the section, in the order a release writes them: breaking
-/// changes first, then Keep a Changelog's own.
+/// A group of the section, in the order a release writes them: what a reader
+/// must act on first, a security fix and then a breaking change, then Keep a
+/// Changelog's own.
 pub const Group = enum {
+    security,
     breaking,
     added,
     changed,
     deprecated,
     removed,
     fixed,
-    security,
 
     pub fn heading(group: Group) []const u8 {
         return switch (group) {
+            .security => "Security",
             .breaking => "Breaking",
             .added => "Added",
             .changed => "Changed",
             .deprecated => "Deprecated",
             .removed => "Removed",
             .fixed => "Fixed",
-            .security => "Security",
         };
     }
 
@@ -347,7 +348,7 @@ fn parseSection(a: std.mem.Allocator, text: []const u8, range: Range, problem: *
             continue;
         }
         if (current == null) {
-            problem.* = .{ .line = lineOf(text, offset), .what = "an entry under no group: put it under ### Breaking, ### Added, ### Changed, ### Deprecated, ### Removed, ### Fixed or ### Security" };
+            problem.* = .{ .line = lineOf(text, offset), .what = "an entry under no group: put it under ### Security, ### Breaking, ### Added, ### Changed, ### Deprecated, ### Removed or ### Fixed" };
             return error.Malformed;
         }
         const bullet = !indented and (std.mem.startsWith(u8, raw, "- ") or std.mem.startsWith(u8, raw, "* ") or std.mem.eql(u8, raw, "-"));
@@ -563,6 +564,15 @@ test "a section's groups are merged by heading, in release order, and its change
     try std.testing.expectEqual(2, section.groups[1].entries.len);
     try std.testing.expectEqualStrings("Performance", section.groups[2].name);
     try std.testing.expectEqual(Change.breaking, section.change());
+}
+
+test "a release writes what its reader acts on first: a security fix, then a breaking change, then the rest" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var problem: Problem = undefined;
+    const text = "## [Unreleased]\n\n### Fixed\n\n- F.\n\n### Added\n\n- A.\n\n### Breaking\n\n- B.\n\n### Security\n\n- S.\n";
+    const cut_text = try cut(arena.allocator(), text, parseVersion("0.2.0").?, "2026-12-25", &problem);
+    try std.testing.expectEqualStrings("## [Unreleased]\n\n## [0.2.0] - 2026-12-25\n\n### Security\n\n- S.\n\n### Breaking\n\n- B.\n\n### Added\n\n- A.\n\n### Fixed\n\n- F.\n", cut_text);
 }
 
 test "an entry under no group is refused with its line, and a missing section is named" {

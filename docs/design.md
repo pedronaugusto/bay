@@ -140,9 +140,9 @@ release` is the one writer of a `vX.Y.Z` tag, of its GitHub Release and of a dep
 else reads them, and `bay audit releases` checks that it was so.
 
 - **The CHANGELOG is the input.** Every user-visible change adds a `- ` entry under `## [Unreleased]`, in one of
-  `### Breaking`, `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. Each repository's `.gitattributes`
-  gives CHANGELOG.md git's `union` merge driver, so concurrent branches adding lines never conflict; bay orders the
-  section at release. One reader of the format, bay's `changelog` module (std only), which preflight imports, so the
+  `### Security`, `Breaking`, `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, the order a release writes them
+  in. Each repository's `.gitattributes` gives CHANGELOG.md git's `union` merge driver, so concurrent branches adding
+  lines never conflict; bay orders the section at release. One reader of the format, bay's `changelog` module (std only), which preflight imports, so the
   checker reads what the writer writes.
 - **A tool's pin is held as a runtime pin is**: at a version tag of its repository, at the commit the tag names, with the
   hash its URL holds, and never at a bare commit. A release and a train build the tool from that pin and move none, so a
