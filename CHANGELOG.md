@@ -20,11 +20,13 @@
 
 ### Fixed
 
-- A fetch whose connection goes silent is given up after 60 seconds and tried again, four times in all, and the error
+- A fetch whose connection goes silent is given up after 60 seconds and tried again, four tries in all, and the error
   names the package, the host and what was waited for. It waited up to 15 minutes, longer than a hosted job may run.
   What still arrives, however slowly, keeps its 15 minutes. This holds for what bay downloads (archives, prebuilts,
   Zig, a run's artifacts) and for what it reads with git over https, or over ssh where you name no ssh of your own;
   `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME` set another limit for git. A push is never repeated for it.
+  A package whose host's name is not found, as with no network, has two tries, a second apart, and the error says so.
+  bay says why it asks again before it waits, a git remote as well.
   A lazy package only the build's configuration asks for is still Zig's to fetch, and waits as Zig does.
 - `bay release` and a train leave a `site.json` of another version off the release, and say at the end that they did,
   naming both versions; `bay release --dry-run` says it before anything is made. It was attached, so a site read the

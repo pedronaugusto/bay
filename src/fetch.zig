@@ -163,7 +163,7 @@ fn brought(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map
     var writer = file.writer(io, &buffer);
     var client: download.Client = try .init(a, io, environ);
     defer client.deinit();
-    _ = download.get(&client, url, .{ .file = &writer }, .{ .limit = 1 << 34, .package = hash }) catch |err| switch (err) {
+    _ = download.get(&client, url, .{ .file = &writer }, .{ .limit = 1 << 34, .retry = download.package_retry, .package = hash }) catch |err| switch (err) {
         error.WriteFailed => return writer.err orelse err,
         else => |e| return e,
     };

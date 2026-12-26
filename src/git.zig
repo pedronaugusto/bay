@@ -62,6 +62,19 @@ pub fn unreached(stderr: []const u8) bool {
     return false;
 }
 
+/// The line of git's `stderr` that says why the remote was not reached or went silent, for one
+/// that says so (`unreached`, `silenced`), without git's own `fatal: `.
+fn whyUnreached(stderr: []const u8) []const u8 {
+    var lines = std.mem.tokenizeAny(u8, stderr, "\r\n");
+    while (lines.next()) |line| if (unreached(line) or silenced(line)) return if (std.mem.startsWith(u8, line, "fatal: ")) line["fatal: ".len..] else line;
+    return "the remote was not reached";
+}
+
+/// Whether git's `stderr` says the remote's name was not found: curl's words and ssh's.
+fn unnamed(stderr: []const u8) bool {
+    return std.mem.find(u8, stderr, "Could not resolve host") != null;
+}
+
 /// What a git tells the programs it runs (a hook, an alias, `rebase --exec`) of the repository
 /// it is in, each of which a git run by them takes over the directory it is run in.
 const repository_variables = [_][]const u8{
@@ -190,6 +203,11 @@ const silence_seconds = download.silence_deadline.convertClamped(.second, u32, .
 /// refusal among them, is the outcome at once. The last run's outcome; `error.Timeout` where it did
 /// not end within the deadline, never run again.
 pub fn run(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, cwd: ?[]const u8, argv: []const []const u8) !intake.Ran {
+    return runTried(a, io, environ, cwd, argv, .{});
+}
+
+/// `run`, asked again as `retry` says.
+fn runTried(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, cwd: ?[]const u8, argv: []const []const u8, retry: download.Retry) !intake.Ran {
     const plain = try environment(a, environ);
     const Ask = struct {
         a: std.mem.Allocator,
@@ -216,11 +234,17 @@ pub fn run(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map
             };
             const ended = ask.ran.term == .exited and ask.ran.term.exited == 0;
             const said = ask.ran.stderr.readForParse();
+            if (!ended and unnamed(said)) return error.Unnamed;
             if (!ended and (unreached(said) or (!ask.pushes and silenced(said)))) return error.Unreached;
         }
 
+        /// Says why the remote is asked again, in git's words, before the wait.
+        pub fn waits(ask: *@This(), _: anyerror) !void {
+            try say.note(ask.io, "git: {s}: asking again", .{whyUnreached(ask.ran.stderr.readForParse())});
+        }
+
         pub fn again(err: anyerror) bool {
-            return err == error.Unreached;
+            return err == error.Unreached or err == error.Unnamed;
         }
     };
     const pushes = for (argv) |arg| {
@@ -244,8 +268,8 @@ pub fn run(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map
         .stdout_limit = .limited(256 << 20),
         .stderr_limit = .limited(1 << 20),
     } };
-    download.retriedOn(io, .{}, &ask, Ask.again) catch |err| switch (err) {
-        error.Unreached => {},
+    download.retriedOn(io, retry, &ask, Ask.again) catch |err| switch (err) {
+        error.Unreached, error.Unnamed => {},
         error.RemoteTimeout => return error.Timeout,
         else => |e| return e,
     };
@@ -369,7 +393,7 @@ pub const Brought = union(enum) {
 /// `anyone` may read it, and kept in Zig's cache at `global` where it hashes to `hash`, or to anything where
 /// that is null. Whatever keeps git from it that is not the network (no git, a server that gives no
 /// commit by its id, a tree this disk cannot hold, another hash) leaves it to Zig, whose fetch
-/// judges the pin. A remote never reached or gone silent, asked `download.Retry`'s tries, is the end
+/// judges the pin. A remote never reached or gone silent, asked `download.package_retry`'s tries, is the end
 /// of it: Zig would wait on the same one.
 pub fn bring(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, global: []const u8, scratch: []const u8, url: []const u8, hash: ?[]const u8) !Brought {
     const p = parts(url);
@@ -388,7 +412,8 @@ pub fn bring(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map
     if (fetched.code != 0) {
         if (!unreached(fetched.stderr) and !silenced(fetched.stderr)) return .{ .declined = try a.print("git could not fetch it ({s})", .{lastLine(fetched.stderr)}) };
         try say.relay(io, fetched.stderr);
-        try say.fail(io, "could not fetch {s}{s}: {s} was not reached or went silent, in each of {d} tries", .{ url, if (hash) |pinned| try a.print(", pinned as {s}", .{pinned}) else "", hostOf(p.repository), (download.Retry{}).tries });
+        if (unnamed(fetched.stderr)) try say.fail(io, "could not fetch {s}{s}: the name {s} was not found, in each of {d} tries", .{ url, if (hash) |pinned| try a.print(", pinned as {s}", .{pinned}) else "", hostOf(p.repository), download.package_retry.names });
+        try say.fail(io, "could not fetch {s}{s}: {s} was not reached or went silent, in each of {d} tries", .{ url, if (hash) |pinned| try a.print(", pinned as {s}", .{pinned}) else "", hostOf(p.repository), download.package_retry.tries });
     }
     checkout(io, a, environ, repository, commit, files) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => |e| return e,
@@ -527,7 +552,7 @@ pub fn isCommit(text: []const u8) bool {
 /// The commit `ref` names on the remote: a tag's target, named by the tag or its whole ref
 /// (`refs/tags/v1.0.0`), a branch's head, or HEAD.
 fn resolve(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8, ref: []const u8) ![]const u8 {
-    const listing = try git(io, a, environ, null, &.{ "ls-remote", repository });
+    const listing = try gitTried(io, a, environ, null, &.{ "ls-remote", repository }, download.package_retry);
     const wanted = [_][]const u8{
         try a.print("refs/tags/{s}^{{}}", .{ref}),
         try a.print("refs/tags/{s}", .{ref}),
@@ -800,8 +825,8 @@ const itself = "--git-dir=.";
 /// said on stderr: for a question git answers by its exit code.
 fn status(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: []const u8, args: []const []const u8) !struct { code: u8, stderr: []const u8 } {
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-C", directory, itself }, args });
-    // A fetch reaches a remote: run as every git that may (`run`).
-    const result = run(a, io, environ, null, argv) catch |err| switch (err) {
+    // A fetch reaches a remote, for a package: run as every git that may (`run`), asked again so.
+    const result = runTried(a, io, environ, null, argv, download.package_retry) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "git {s} did not finish within {f}", .{ args[0], intake.remote_deadline }),
         else => try say.fail(io, "could not run git: {t}", .{err}),
     };
@@ -814,12 +839,17 @@ fn status(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map,
 /// Runs git, in `directory`, a repository of bay's own, when given, and returns its stdout; a
 /// failure is reported with what git said.
 fn git(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: ?[]const u8, args: []const []const u8) ![]const u8 {
+    return gitTried(io, a, environ, directory, args, .{});
+}
+
+/// `git`, asked again as `retry` says.
+fn gitTried(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: ?[]const u8, args: []const []const u8, retry: download.Retry) ![]const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(a, "git");
     if (directory) |path| try argv.appendSlice(a, &.{ "-C", path, itself });
     try argv.appendSlice(a, args);
     // A git that reaches a remote (ls-remote, fetch) is run as every git that may (`run`).
-    const result = run(a, io, environ, null, argv.items) catch |err| switch (err) {
+    const result = runTried(a, io, environ, null, argv.items, retry) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "git {s} did not finish within {f}", .{ args[0], intake.remote_deadline }),
         else => try say.fail(io, "could not run git: {t}", .{err}),
     };
@@ -847,6 +877,13 @@ test "git that never reached its remote is told from a refusal the remote gave, 
         std.debug.print("taken for a refusal, where the remote was never reached:\n{s}\n", .{said});
         return error.TestUnexpectedResult;
     };
+    // A name not found, in curl's words and in ssh's, is told from a remote that is not there.
+    try std.testing.expect(unnamed("fatal: unable to access 'https://example.org/r/': Could not resolve host: example.org"));
+    try std.testing.expect(unnamed("ssh: Could not resolve hostname example.org: nodename nor servname provided, or not known"));
+    try std.testing.expect(!unnamed("ssh: connect to host example.org port 22: Connection refused"));
+    // Said while it waits to ask again: the line that tells why, not git's last.
+    try std.testing.expectEqualStrings("unable to access 'https://example.org/r/': Could not resolve host: example.org", whyUnreached("fatal: unable to access 'https://example.org/r/': Could not resolve host: example.org\n"));
+    try std.testing.expectEqualStrings("ssh: connect to host example.org port 22: Connection refused", whyUnreached("ssh: connect to host example.org port 22: Connection refused\r\nfatal: Could not read from remote repository.\n"));
     // A refusal the remote gave, or a failure here: never run again.
     for ([_][]const u8{
         "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",

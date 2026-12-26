@@ -111,7 +111,8 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
 - `.zig_version` (default `.minimum_zig_version`) names the exact Zig, since pre-1.0 releases break. bay runs that
   Zig, downloaded from ziglang.org with its minisign signature checked, kept under bay's data directory; `ZIG` names one
   by hand. CI installs nothing but bay.
-- A connection that goes silent is given up after 60 s and the request made again, four in all: `zig build --fetch`
+- A connection that goes silent is given up after 60 s and the request made again, four in all (two for a package whose
+  host's name is not found: whoever builds with no network waits to be told): `zig build --fetch`
   waits on one for good, past the ten minutes a hosted job has. bay watches its own downloads byte by byte; git has its
   low-speed limit over https and ssh its keep-alives, and bay ends a git that was sent nothing at all, as the system
   waits minutes for a connection that never opens. A body that still arrives has 15 minutes, as an archive over a slow

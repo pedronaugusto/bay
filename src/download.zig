@@ -100,7 +100,23 @@ fn closeIdle(client: *std.http.Client) Io.Cancelable!void {
 pub const Retry = struct {
     tries: u8 = 4,
     wait: Wait = .literal("1s"),
+    /// The most of them where the host's name is not found.
+    names: u8 = 4,
+
+    /// How many tries there are in all where one failed with `err`.
+    fn most(retry: Retry, err: anyerror) u8 {
+        return for (unnamed_errors) |kind| {
+            if (err == kind) break @min(retry.names, retry.tries);
+        } else retry.tries;
+    }
 };
+
+/// How a package is asked for: once more alone where its host's name is not found, as whoever
+/// builds with no network, or with the host misspelled, waits to be told.
+pub const package_retry: Retry = .{ .names = 2 };
+
+/// The transient errors of a name that was not found; `error.Unnamed` is git's (git.zig).
+const unnamed_errors = [_]anyerror{ error.UnknownHostName, error.TemporaryNameServerFailure, error.NameServerFailure, error.Unnamed };
 
 /// The errors of a network that is briefly not there: a name its resolver could
 /// not look up then, a route gone, a connection reset or timed out. An answer
@@ -127,13 +143,14 @@ pub fn transient(err: anyerror) bool {
 /// `ask.once()` until it succeeds: asked again on `io` where it fails with an error `again`
 /// takes, as `retry` says, and then failing with that error; any other error is returned at
 /// once. A program bay runs against a remote (git) is asked again so, only where it says it
-/// never reached it.
+/// never reached it. `ask.waits(err)` is called before each wait: what is waited for is said there.
 pub fn retriedOn(io: Io, retry: Retry, ask: anytype, comptime again: fn (anyerror) bool) !void {
     var wait = retry.wait;
     var tries: u8 = 1;
     while (true) : (tries += 1) {
         ask.once() catch |err| {
-            if (tries >= retry.tries or !again(err)) return err;
+            if (tries >= retry.most(err) or !again(err)) return err;
+            try ask.waits(err);
             try io.sleep(wait.toIoDuration(), .awake);
             wait = wait.saturatingMul(2);
             continue;
@@ -247,7 +264,7 @@ pub fn getFrom(client: *Client, source: anytype, sink: Sink, options: Get) !u64 
         if (once(client, url, sink, options, &stopped)) |length| return length else |err| if (err != error.Stopped) return err;
         const said: Stopped.Said = .{ .url = url, .stopped = stopped, .options = options };
         if (!stopped.passes()) try say.fail(io, "{f}", .{said});
-        if (tries >= options.retry.tries) try say.fail(io, "{f}, the last of {d} tries", .{ said, tries });
+        if (tries >= stopped.most(options.retry)) try say.fail(io, "{f}, the last of {d} tries", .{ said, tries });
         try say.note(io, "{f}: asking again", .{said});
         try io.sleep(wait.toIoDuration(), .awake);
         wait = wait.saturatingMul(2);
@@ -268,6 +285,14 @@ const Stopped = union(enum) {
         return switch (stopped) {
             .reach, .ask, .answer => |err| transient(err),
             .silent => true,
+        };
+    }
+
+    /// How many tries there are in all where one stopped so.
+    fn most(stopped: Stopped, retry: Retry) u8 {
+        return switch (stopped) {
+            .reach, .ask, .answer => |err| retry.most(err),
+            .silent => retry.tries,
         };
     }
 
@@ -611,6 +636,12 @@ test "what the network fails twice is asked again and answers, and what the serv
     const Stub = struct {
         fails: []const anyerror,
         tries: usize = 0,
+        waited: usize = 0,
+
+        fn waits(stub: *@This(), err: anyerror) !void {
+            try std.testing.expectEqual(stub.fails[stub.tries - 1], err);
+            stub.waited += 1;
+        }
 
         fn once(stub: *@This()) !void {
             stub.tries += 1;
@@ -620,14 +651,24 @@ test "what the network fails twice is asked again and answers, and what the serv
     var blips: Stub = .{ .fails = &.{ error.TemporaryNameServerFailure, error.ConnectionResetByPeer } };
     try retriedOn(io, quick, &blips, transient);
     try std.testing.expectEqual(3, blips.tries);
+    try std.testing.expectEqual(2, blips.waited);
     // A refusal (a status said, a hash that is not the one pinned) is the answer: never asked again.
     var refused: Stub = .{ .fails = &.{error.Reported} };
     try std.testing.expectError(error.Reported, retriedOn(io, quick, &refused, transient));
     try std.testing.expectEqual(1, refused.tries);
+    try std.testing.expectEqual(0, refused.waited);
     // A network that stays away fails with its own error once the tries are spent.
     var down: Stub = .{ .fails = &.{ error.NetworkUnreachable, error.NetworkUnreachable, error.NetworkUnreachable, error.NetworkUnreachable, error.NetworkUnreachable } };
     try std.testing.expectError(error.NetworkUnreachable, retriedOn(io, quick, &down, transient));
     try std.testing.expectEqual(4, down.tries);
+    // A name that is not found is asked for as often as any, and for a package once more alone.
+    for ([_]Retry{ quick, .{ .wait = quick.wait, .names = package_retry.names } }, [_]usize{ 4, 2 }) |retry, tries| {
+        for (unnamed_errors[0..3]) |unnamed| {
+            var nameless: Stub = .{ .fails = &@as([5]anyerror, @splat(unnamed)) };
+            try std.testing.expectError(unnamed, retriedOn(io, retry, &nameless, transient));
+            try std.testing.expectEqual(tries, nameless.tries);
+        }
+    }
 }
 
 /// A server on the loopback, for the tests of what a request does. It accepts nothing until a

@@ -496,7 +496,7 @@ test "a package Zig fetches for the store is named as its fetch starts, and stop
     var environ = try std.testing.environ.createMap(a);
     defer environ.deinit();
     // A Zig whose fetch never ends: a connection gone silent, as Zig's fetch waits on one.
-    try tmp.dir.writeFile(io, .{ .sub_path = "zig", .data = "#!/bin/sh\nsleep 10\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "zig", .data = "#!/bin/sh\nexec sleep 60\n" });
     try tmp.dir.setFilePermissions(io, "zig", .fromMode(0o755), .{});
     var store: Store = .{
         .io = io,
@@ -508,10 +508,18 @@ test "a package Zig fetches for the store is named as its fetch starts, and stop
         .unpacked = try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }),
         .fetch_tries = &.{ .literal("200ms"), .literal("300ms") },
     };
-    const remote: select.Place.Remote = .{ .url = "https://example.invalid/pkg.tar.gz", .hash = "pkg-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" };
+    // An archive on a disk is Zig's to fetch, and bay asks no network for it first.
+    const remote: select.Place.Remote = .{ .url = "file:///nowhere/pkg.tar.gz", .hash = "pkg-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" };
     const started = Io.Clock.awake.now(io);
     try std.testing.expectError(error.Reported, store.fetch(remote));
-    try std.testing.expect(started.durationTo(Io.Clock.awake.now(io)).nanoseconds < 5 * std.time.ns_per_s);
+    const waited = started.durationTo(Io.Clock.awake.now(io)).nanoseconds;
+    // Longer than either try, so both were waited for, and far from the end of what was run.
+    try std.testing.expect(waited > 400 * std.time.ns_per_ms);
+    try std.testing.expect(waited < 30 * std.time.ns_per_s);
+    // It was Zig's fetch that was stopped: the build it was given names the pin. How far its
+    // shell had got by then is the machine's affair.
+    const given = try tmp.dir.readFileAlloc(io, ".zig-cache/bay/fetch/build.zig.zon", a, .limited(4096));
+    try std.testing.expect(std.mem.find(u8, given, remote.url) != null);
     // The line its start prints names the pin.
-    try std.testing.expectEqualStrings("fetching https://example.invalid/pkg.tar.gz, pinned as pkg-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", try a.print("{f}", .{Fetching{ .remote = remote }}));
+    try std.testing.expectEqualStrings("fetching file:///nowhere/pkg.tar.gz, pinned as pkg-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", try a.print("{f}", .{Fetching{ .remote = remote }}));
 }
