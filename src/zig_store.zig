@@ -21,6 +21,7 @@ const Tree = @import("zon.zig").Tree;
 /// with no manifest, and the bytes of the files it holds.
 pub const Named = struct { hash: []const u8, size: u64 };
 
+/// What hashing a package's tree as Zig does can fail with.
 pub const Error = error{
     OutOfMemory,
     /// The tree holds something other than a file, a directory or a link.

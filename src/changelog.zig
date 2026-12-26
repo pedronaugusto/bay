@@ -94,6 +94,8 @@ pub const Entries = struct {
     entries: []const []const u8,
 };
 
+/// A release's entries by group, read from `[Unreleased]`, and what they ask of
+/// the version.
 pub const Section = struct {
     /// Every group with an entry, merged by heading, known ones in release
     /// order, then the others in the order they came.
@@ -120,12 +122,15 @@ pub const Section = struct {
     }
 };
 
+/// Where a CHANGELOG does not read, and what is wrong there.
 pub const Problem = struct {
     /// The line, from 1, of the CHANGELOG.
     line: usize,
     what: []const u8,
 };
 
+/// What reading a CHANGELOG can fail with. `NoUnreleased`: it has no
+/// `[Unreleased]` section. `Malformed`: `Problem` says where and why.
 pub const ParseError = error{ OutOfMemory, NoUnreleased, Malformed };
 
 const unreleased_heading = "## [Unreleased]";
