@@ -4,7 +4,7 @@
 //! head of its default branch, whose green runs, of whatever tiers, ran every job of its release
 //! tier between them (`proving`). Its version commit is that head cut (`notCut`): every file the
 //! same but the manifest's `.version`, the CHANGELOG's `[Unreleased]` section become the
-//! version's, and, in a train, each pin of a workspace member moved from a commit onto that
+//! version's, the version the README's install lines name, and, in a train, each pin of a workspace member moved from a commit onto that
 //! commit cut. So no run is made for a release: what its runs ran is what it tags, as Go and
 //! Rust release a commit their CI ran green. The tiers, their jobs and the artifact a tier's green
 //! run leaves are the plan's (`ci/plan.json`, `plan.zig`) as it is at the base, and a run counts
@@ -42,6 +42,7 @@ const say = @import("say.zig");
 const changelog = @import("changelog.zig");
 const manifest = @import("manifest.zig");
 const git_source = @import("git.zig");
+const readme_install = @import("readme_install.zig");
 const plan_file = @import("plan.zig");
 const runners = @import("runners.zig");
 
@@ -684,18 +685,33 @@ pub const Changed = struct {
     pub const File = struct { mode: []const u8, bytes: [:0]const u8 };
 };
 
+/// The page a package's install lines are on, beside its manifest.
+pub const readme = "README.md";
+
+/// What a version commit is held to be its base cut to.
+pub const Cut = struct {
+    version: std.SemanticVersion,
+    /// The package's directory from the top of the repository, `""` or ending in `/`.
+    prefix: []const u8 = "",
+    /// The package's own repository, which its README's install lines name; null where its clone
+    /// does not say, and then no line of it moves.
+    repository: ?[]const u8 = null,
+};
+
 /// Null where the version commit, whose changes from its base are `changed`, is that base cut
-/// to `version`: the package's manifest (at `prefix`, the package's directory from the top of
-/// the repository, `""` or ending in `/`) changes its `.version`, its CHANGELOG.md changes only
-/// its `[Unreleased]` section and `version`'s (`changelog.outsideCut`), and any pin that moves,
+/// as `cut` says: the package's manifest changes its `.version`, its CHANGELOG.md changes only
+/// its `[Unreleased]` section and the version's (`changelog.outsideCut`), its README, where it
+/// changes, only the version its install lines name (`readme_install.at`), and any pin that moves,
 /// moves from a commit onto that commit cut (`pins.moved(name, from, onto)`, null where it is,
 /// else why not), every file that names the pin's URL, hash or commit naming the new ones in
 /// their place (a nested manifest, the ci.yml that names the preflight it pins). Such a pin is
 /// the one tree as far as the base's runs go. No tool's pin moves, onto a commit cut either: a
 /// release is developed with the tool its base was. Else what is not, said.
-pub fn notCut(a: std.mem.Allocator, changed: []const Changed, prefix: []const u8, version: std.SemanticVersion, pins: anytype) !?[]const u8 {
-    const manifest_path = try a.print("{s}build.zig.zon", .{prefix});
-    const log_path = try a.print("{s}CHANGELOG.md", .{prefix});
+pub fn notCut(a: std.mem.Allocator, changed: []const Changed, cut: Cut, pins: anytype) !?[]const u8 {
+    const version = cut.version;
+    const manifest_path = try a.print("{s}build.zig.zon", .{cut.prefix});
+    const log_path = try a.print("{s}CHANGELOG.md", .{cut.prefix});
+    const page_path = try a.print("{s}{s}", .{ cut.prefix, readme });
     var moves: std.ArrayList([2][]const u8) = .empty;
     for (changed) |one| if (std.mem.eql(u8, one.path, manifest_path)) {
         const base = one.base orelse return try a.print("{s} is not in the base", .{manifest_path});
@@ -722,9 +738,12 @@ pub fn notCut(a: std.mem.Allocator, changed: []const Changed, prefix: []const u8
                 return try a.print("{s} changes more than its [Unreleased] section and [{f}]'s", .{ log_path, version });
             continue;
         }
-        var expected: []const u8 = if (std.mem.eql(u8, one.path, manifest_path)) try manifest.setVersion(a, base.bytes, version) else base.bytes;
+        const repository = if (std.mem.eql(u8, one.path, page_path)) cut.repository else null;
+        var expected: []const u8 = if (std.mem.eql(u8, one.path, manifest_path))
+            try manifest.setVersion(a, base.bytes, version)
+        else if (repository) |own| try readme_install.at(a, base.bytes, own, version) else base.bytes;
         for (moves.items) |move| expected = try std.mem.replaceOwned(u8, a, expected, move[0], move[1]);
-        if (!std.mem.eql(u8, expected, head.bytes)) return try a.print("{s} changes more than {s}", .{ one.path, if (std.mem.eql(u8, one.path, manifest_path)) "its .version and the pins it moves" else if (moves.items.len != 0) "the pins it names" else "nothing" });
+        if (!std.mem.eql(u8, expected, head.bytes)) return try a.print("{s} changes more than {s}", .{ one.path, if (std.mem.eql(u8, one.path, manifest_path)) "its .version and the pins it moves" else if (repository != null) "the version its install lines name" else if (moves.items.len != 0) "the pins it names" else "nothing" });
     }
     return null;
 }
@@ -811,20 +830,47 @@ test "a version commit is its base cut where it changes only the .version and th
         .{ .path = "CHANGELOG.md", .base = file(log), .head = file(try a.dupeSentinel(u8, cut_log, 0)) },
         .{ .path = "build.zig.zon", .base = file(zon), .head = file(cut_zon) },
     };
-    try std.testing.expect(try notCut(a, cut, "", version, no_pins) == null);
+    try std.testing.expect(try notCut(a, cut, .{ .version = version }, no_pins) == null);
     // A source file changed beside the cut, one added, one deleted, a mode changed: not cut.
     const edited: []const Changed = &.{ cut[0], cut[1], .{ .path = "src/root.zig", .base = file("const a = 1;\n"), .head = file("const a = 2;\n") } };
-    try std.testing.expectEqualStrings("src/root.zig changes more than nothing", (try notCut(a, edited, "", version, no_pins)).?);
-    try std.testing.expectEqualStrings("it adds src/new.zig", (try notCut(a, &.{.{ .path = "src/new.zig", .base = null, .head = file("x") }}, "", version, no_pins)).?);
-    try std.testing.expectEqualStrings("it deletes src/old.zig", (try notCut(a, &.{.{ .path = "src/old.zig", .base = file("x"), .head = null }}, "", version, no_pins)).?);
-    try std.testing.expectEqualStrings("it changes tool.sh's mode from 100644 to 100755", (try notCut(a, &.{.{ .path = "tool.sh", .base = file("x"), .head = .{ .mode = "100755", .bytes = "x" } }}, "", version, no_pins)).?);
+    try std.testing.expectEqualStrings("src/root.zig changes more than nothing", (try notCut(a, edited, .{ .version = version }, no_pins)).?);
+    try std.testing.expectEqualStrings("it adds src/new.zig", (try notCut(a, &.{.{ .path = "src/new.zig", .base = null, .head = file("x") }}, .{ .version = version }, no_pins)).?);
+    try std.testing.expectEqualStrings("it deletes src/old.zig", (try notCut(a, &.{.{ .path = "src/old.zig", .base = file("x"), .head = null }}, .{ .version = version }, no_pins)).?);
+    try std.testing.expectEqualStrings("it changes tool.sh's mode from 100644 to 100755", (try notCut(a, &.{.{ .path = "tool.sh", .base = file("x"), .head = .{ .mode = "100755", .bytes = "x" } }}, .{ .version = version }, no_pins)).?);
     // The manifest changing more than its version, an older release's entry edited.
     const fingerprint = try a.dupeSentinel(u8, try std.mem.replaceOwned(u8, a, cut_zon, "0x1", "0x2"), 0);
-    try std.testing.expectEqualStrings("build.zig.zon changes more than its .version and the pins it moves", (try notCut(a, &.{.{ .path = "build.zig.zon", .base = file(zon), .head = file(fingerprint) }}, "", version, no_pins)).?);
+    try std.testing.expectEqualStrings("build.zig.zon changes more than its .version and the pins it moves", (try notCut(a, &.{.{ .path = "build.zig.zon", .base = file(zon), .head = file(fingerprint) }}, .{ .version = version }, no_pins)).?);
     const history = try a.dupeSentinel(u8, try std.mem.replaceOwned(u8, a, cut_log, "- First.", "- The first."), 0);
-    try std.testing.expectEqualStrings("CHANGELOG.md changes more than its [Unreleased] section and [1.1.0]'s", (try notCut(a, &.{.{ .path = "CHANGELOG.md", .base = file(log), .head = file(history) }}, "", version, no_pins)).?);
+    try std.testing.expectEqualStrings("CHANGELOG.md changes more than its [Unreleased] section and [1.1.0]'s", (try notCut(a, &.{.{ .path = "CHANGELOG.md", .base = file(log), .head = file(history) }}, .{ .version = version }, no_pins)).?);
     // A package below the top of its repository: its own manifest and CHANGELOG are the cut's.
-    try std.testing.expect(try notCut(a, &.{ .{ .path = "pkg/CHANGELOG.md", .base = file(log), .head = file(try a.dupeSentinel(u8, cut_log, 0)) }, .{ .path = "pkg/build.zig.zon", .base = file(zon), .head = file(cut_zon) } }, "pkg/", version, no_pins) == null);
+    try std.testing.expect(try notCut(a, &.{ .{ .path = "pkg/CHANGELOG.md", .base = file(log), .head = file(try a.dupeSentinel(u8, cut_log, 0)) }, .{ .path = "pkg/build.zig.zon", .base = file(zon), .head = file(cut_zon) } }, .{ .version = version, .prefix = "pkg/" }, no_pins) == null);
+}
+
+test "a version commit is its base cut where its README changes only the version its own install lines name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const to: Cut = .{ .version = .{ .major = 1, .minor = 1, .patch = 0 }, .repository = "git@github.com:o/h.git" };
+    const base = "`bay install git+https://github.com/o/h?ref=v1.0.0`, beside git+https://github.com/o/k?ref=v1.0.0\n";
+    const moved = "`bay install git+https://github.com/o/h?ref=v1.1.0`, beside git+https://github.com/o/k?ref=v1.0.0\n";
+    const page = struct {
+        fn of(path: []const u8, head: [:0]const u8) [1]Changed {
+            return .{.{ .path = path, .base = .{ .mode = "100644", .bytes = base }, .head = .{ .mode = "100644", .bytes = head } }};
+        }
+    }.of;
+    try std.testing.expect(try notCut(a, &page("README.md", moved), to, no_pins) == null);
+    var below = to;
+    below.prefix = "pkg/";
+    try std.testing.expect(try notCut(a, &page("pkg/README.md", moved), below, no_pins) == null);
+    // Any other byte, another version, another repository's line: not the base cut.
+    for ([_][:0]const u8{
+        moved ++ "\n",
+        "`bay install git+https://github.com/o/h?ref=v1.2.0`, beside git+https://github.com/o/k?ref=v1.0.0\n",
+        "`bay install git+https://github.com/o/h?ref=v1.1.0`, beside git+https://github.com/o/k?ref=v1.1.0\n",
+    }) |head| try std.testing.expectEqualStrings("README.md changes more than the version its install lines name", (try notCut(a, &page("README.md", head), to, no_pins)).?);
+    // A page that is not the package's own, and one whose repository its clone does not name.
+    try std.testing.expectEqualStrings("docs/README.md changes more than nothing", (try notCut(a, &page("docs/README.md", moved), to, no_pins)).?);
+    try std.testing.expectEqualStrings("README.md changes more than nothing", (try notCut(a, &page("README.md", moved), .{ .version = to.version }, no_pins)).?);
 }
 
 test "a train's version commit is its base cut where each pin it moves moves from a commit onto that commit cut, in every file that names it" {
@@ -854,17 +900,17 @@ test "a train's version commit is its base cut where each pin it moves moves fro
         .{ .path = ".github/workflows/ci.yml", .base = file(ci_before), .head = file(ci_after) },
     };
     const cut_of: Pins = .{ .base = base_a, .cut = cut_a };
-    try std.testing.expect(try notCut(a, changed, "", version, cut_of) == null);
+    try std.testing.expect(try notCut(a, changed, .{ .version = version }, cut_of) == null);
     // The manifest as bay writes it, from one that is not laid out as `zig fmt` would: the pin moved, then the version.
     const moved = try manifest.put(a, before, .normal, .{ .name = "a", .source = .{ .remote = .{ .url = "git+https://github.com/o/a?ref=v0.5.0#" ++ cut_a, .hash = "a-0.5.0-BBBB" } } });
     const written = try manifest.setVersion(a, moved, version);
-    try std.testing.expect(try notCut(a, &.{ .{ .path = "build.zig.zon", .base = file(before), .head = file(written) }, changed[1] }, "", version, cut_of) == null);
+    try std.testing.expect(try notCut(a, &.{ .{ .path = "build.zig.zon", .base = file(before), .head = file(written) }, changed[1] }, .{ .version = version }, cut_of) == null);
     // The commit it moves onto is not the one it moved from cut: the base ran with other code of it.
     const elsewhere: Pins = .{ .base = other, .cut = cut_a };
-    try std.testing.expectEqualStrings("it moves a's pin from 111111111111 onto 222222222222, which is not that commit cut: src/root.zig changes more than nothing", (try notCut(a, changed, "", version, elsewhere)).?);
+    try std.testing.expectEqualStrings("it moves a's pin from 111111111111 onto 222222222222, which is not that commit cut: src/root.zig changes more than nothing", (try notCut(a, changed, .{ .version = version }, elsewhere)).?);
     // A file naming the pin that changes more than the pin.
     const ci_more: []const Changed = &.{ changed[0], .{ .path = ".github/workflows/ci.yml", .base = file(ci_before), .head = file(ci_after ++ "more: 1\n") } };
-    try std.testing.expectEqualStrings(".github/workflows/ci.yml changes more than the pins it names", (try notCut(a, ci_more, "", version, cut_of)).?);
+    try std.testing.expectEqualStrings(".github/workflows/ci.yml changes more than the pins it names", (try notCut(a, ci_more, .{ .version = version }, cut_of)).?);
 }
 
 test "a version commit that moves, adds or drops a tool is not its base cut, though the tool's pin moves onto its commit cut" {
@@ -883,12 +929,12 @@ test "a version commit that moves, adds or drops a tool is not its base cut, tho
     const at_cut = " .a = .{ .url = \"git+https://github.com/o/a?ref=v0.5.0#" ++ cut_a ++ "\", .hash = \"a-0.5.0-BBBB\" } ";
     const base = try zon(a, "0.1.0", at_base);
     const cut_of: Pins = .{ .base = base_a, .cut = cut_a };
-    try std.testing.expect(try notCut(a, &.{.{ .path = "build.zig.zon", .base = base, .head = try zon(a, "0.2.0", at_base) }}, "", version, cut_of) == null);
+    try std.testing.expect(try notCut(a, &.{.{ .path = "build.zig.zon", .base = base, .head = try zon(a, "0.2.0", at_base) }}, .{ .version = version }, cut_of) == null);
     for ([_][2][]const u8{
         .{ at_cut, "it moves a's pin, and a release moves no tool's" },
         .{ " .a = .{ .path = \"../a\" } ", "it moves a's pin, and a release moves no tool's" },
         .{ "", "it changes which tools the manifest names" },
-    }) |case| try std.testing.expectEqualStrings(case[1], (try notCut(a, &.{.{ .path = "build.zig.zon", .base = base, .head = try zon(a, "0.2.0", case[0]) }}, "", version, cut_of)).?);
+    }) |case| try std.testing.expectEqualStrings(case[1], (try notCut(a, &.{.{ .path = "build.zig.zon", .base = base, .head = try zon(a, "0.2.0", case[0]) }}, .{ .version = version }, cut_of)).?);
 }
 
 /// A head whose run a batch dispatches: the member it is of (for what is said), its

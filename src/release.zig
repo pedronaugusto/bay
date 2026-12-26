@@ -9,8 +9,8 @@
 //! (`proof.proving`): its ci run and nightly run where they hold them between them,
 //! else its release run. They are read through GitHub's API with the person's own
 //! login (`gh auth token`, or GITHUB_TOKEN) before anything is made. Its version commit must be that head cut (`proof.notCut`): the
-//! same tree but the `.version`, the CHANGELOG's cut and, in a train, the batch's
-//! pins moved onto their version commits. It is configured and built here (`bay
+//! same tree but the `.version`, the CHANGELOG's cut, the version its README's install
+//! lines name and, in a train, the batch's pins moved onto their version commits. It is configured and built here (`bay
 //! fetch`, `bay check`), then lands on the default branch with its annotated tag,
 //! whose `Proved-by:` lines name those runs. No run is made for a release, and
 //! nothing is tagged that its runs did not run. A package with no such tiers on
@@ -29,6 +29,7 @@ const aegis = @import("aegis");
 const almanac = @import("almanac");
 const airlock = @import("airlock");
 const own = @import("own");
+const readme_install = @import("readme_install.zig");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const changelog = @import("changelog.zig");
@@ -184,25 +185,47 @@ test "a line's branch is its minor below 1.0 and its major from 1.0" {
 fn upstream(c: Context) !Upstream {
     const branch = (try git(c, &.{ "symbolic-ref", "--short", "-q", "HEAD" })).out;
     if (branch.len == 0) try say.fail(c.io, "HEAD is detached: check out the branch to release", .{});
-    var remote = (try git(c, &.{ "config", "--get", try c.a.print("branch.{s}.remote", .{branch}) })).out;
-    var merge = (try git(c, &.{ "config", "--get", try c.a.print("branch.{s}.merge", .{branch}) })).out;
-    // A branch with no upstream goes where `git push -u` would send it: its own name on the
-    // remote git pushes to by default, or on the one remote there is.
-    const set = remote.len == 0 or merge.len == 0 or std.mem.eql(u8, remote, ".");
-    if (set) {
-        remote = (try git(c, &.{ "config", "--get", "remote.pushDefault" })).out;
-        if (remote.len == 0) {
-            const remotes = try must(c, &.{"remote"});
-            if (remotes.len == 0 or std.mem.findScalar(u8, remotes, '\n') != null)
-                try say.fail(c.io, "{s} has no upstream, and {s}: push it once with git push -u <remote> {s}", .{ branch, if (remotes.len == 0) "there is no remote" else "more than one remote could take it", branch });
-            remote = remotes;
-        }
-        merge = try c.a.print("refs/heads/{s}", .{branch});
-    }
+    const to = try destination(c, branch);
+    const remote = switch (to.remote) {
+        .one => |name| name,
+        .none, .several => try say.fail(c.io, "{s} has no upstream, and {s}: push it once with git push -u <remote> {s}", .{ branch, if (to.remote == .none) "there is no remote" else "more than one remote could take it", branch }),
+    };
+    const set = to.merge == null;
+    const merge = to.merge orelse try c.a.print("refs/heads/{s}", .{branch});
     const url = try must(c, &.{ "remote", "get-url", "--push", remote });
     if (!isSsh(url)) try say.fail(c.io, "{s} pushes to {s}, which is not SSH: a release goes over SSH (git remote set-url --push {s} <user>@<host>:<path>)", .{ remote, url, remote });
     const name = if (std.mem.startsWith(u8, merge, "refs/heads/")) merge["refs/heads/".len..] else merge;
     return .{ .branch = branch, .remote = remote, .url = url, .merge = merge, .tracking = try c.a.print("refs/remotes/{s}/{s}", .{ remote, name }), .onto = try c.a.print("{s}/{s}", .{ remote, name }), .set = set };
+}
+
+/// Where a push of a branch goes: the remote, and the branch there where it has an upstream.
+const Destination = struct {
+    remote: union(enum) { one: []const u8, none, several },
+    merge: ?[]const u8 = null,
+};
+
+/// Where `branch` is pushed: its upstream; one with none goes where `git push -u` would send it,
+/// its own name on the remote git pushes to by default, or on the one remote there is.
+fn destination(c: Context, branch: []const u8) !Destination {
+    const remote = (try git(c, &.{ "config", "--get", try c.a.print("branch.{s}.remote", .{branch}) })).out;
+    const merge = (try git(c, &.{ "config", "--get", try c.a.print("branch.{s}.merge", .{branch}) })).out;
+    if (remote.len != 0 and merge.len != 0 and !std.mem.eql(u8, remote, ".")) return .{ .remote = .{ .one = remote }, .merge = merge };
+    const default = (try git(c, &.{ "config", "--get", "remote.pushDefault" })).out;
+    if (default.len != 0) return .{ .remote = .{ .one = default } };
+    const remotes = try must(c, &.{"remote"});
+    if (remotes.len == 0) return .{ .remote = .none };
+    return .{ .remote = if (std.mem.findScalar(u8, remotes, '\n') == null) .{ .one = remotes } else .several };
+}
+
+/// The URL the package's releases are pushed to, which its install lines name in a form of their
+/// own; null where its clone does not say. A workspace member's clone may have no branch checked
+/// out, and its commits are read all the same.
+fn repositoryOf(c: Context) !?[]const u8 {
+    const branch = (try git(c, &.{ "symbolic-ref", "--short", "-q", "HEAD" })).out;
+    return switch ((try destination(c, branch)).remote) {
+        .one => |remote| try must(c, &.{ "remote", "get-url", "--push", remote }),
+        .none, .several => null,
+    };
 }
 
 /// The commit a tag names here, or null.
@@ -638,7 +661,8 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
 }
 
 /// The version commit made: the section `at` holds cut from CHANGELOG.md, the manifest at
-/// `version` and what the build makes from it made again, committed as `Release <tag>`. Where any
+/// `version`, the README's install lines naming it and what the build makes from the manifest made
+/// again, committed as `Release <tag>`. Where any
 /// of it fails, the tree is put back (`putBack`), so the next release starts from a clean one.
 fn commitCut(c: Context, version: std.SemanticVersion, tag: []const u8, at: std.meta.Child(@FieldType(Plan, "cut")), name: []const u8) !void {
     var problem: changelog.Problem = undefined;
@@ -647,9 +671,10 @@ fn commitCut(c: Context, version: std.SemanticVersion, tag: []const u8, at: std.
         else => try say.fail(c.io, "CHANGELOG.md:{d}: {s}", .{ problem.line, problem.what }),
     };
     const released = try manifest.setVersion(c.a, at.manifest, version);
+    const page = try readmeAt(c, version);
     // GitHub and the remote were read since the tree was found clean.
     try unchanged(c);
-    commitFiles(c, tag, cut_log, released) catch |err| {
+    commitFiles(c, tag, cut_log, released, page) catch |err| {
         try putBack(c);
         return err;
     };
@@ -657,10 +682,12 @@ fn commitCut(c: Context, version: std.SemanticVersion, tag: []const u8, at: std.
 }
 
 /// The version commit's files, written and committed: the CHANGELOG `cut_log`, the manifest
-/// `released` and what the build makes from it.
-fn commitFiles(c: Context, tag: []const u8, cut_log: []const u8, released: []const u8) !void {
+/// `released`, the README `page` where its install lines move, and what the build makes from the
+/// manifest.
+fn commitFiles(c: Context, tag: []const u8, cut_log: []const u8, released: []const u8, page: ?[]const u8) !void {
     try write(c, "CHANGELOG.md", cut_log);
     try write(c, "build.zig.zon", released);
+    if (page) |text| try write(c, proof.readme, text);
     // What the build makes from the manifest, made again for the version it names now, in the
     // version commit. A release moves no pin: a tidy that would is refused.
     try bayIn(c, &.{"tidy"});
@@ -668,6 +695,22 @@ fn commitFiles(c: Context, tag: []const u8, cut_log: []const u8, released: []con
         try say.fail(c.io, "build.zig.zon is not tidy: bay tidy moves its pins, which a release does not; tidy and commit it first", .{});
     _ = try must(c, &.{ "add", "--all" });
     _ = try must(c, &.{ "commit", "--quiet", "-m", try c.a.print("Release {s}", .{tag}) });
+}
+
+/// The README beside the manifest with its install lines naming `version` (`readme_install.at`);
+/// null where none of them moves, or there is no README, or it is a link: the file it leads to
+/// is not the package's page alone.
+fn readmeAt(c: Context, version: std.SemanticVersion) !?[]const u8 {
+    var dir = try Io.Dir.cwd().openDir(c.io, c.package, .{});
+    defer dir.close(c.io);
+    const stat = dir.statFile(c.io, proof.readme, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+    if (stat.kind != .file) return null;
+    const text = try read(c, proof.readme) orelse return null;
+    const page = try readme_install.at(c.a, text, try repositoryOf(c) orelse return null, version);
+    return if (std.mem.eql(u8, page, text)) null else page;
 }
 
 /// Null where `commit` is `base` cut (`proof.notCut`), read in the package's clone; else what is
@@ -699,7 +742,7 @@ fn cutFrom(c: Context, base: []const u8, commit: []const u8, members: []const ea
         else => return try c.a.print("{s}'s build.zig.zon is not a manifest bay reads", .{commit[0..12]}),
     }).version;
     const version = changelog.parseVersion(version_text) orelse return try c.a.print("{s}'s build.zig.zon's .version \"{s}\" is not major.minor.patch", .{ commit[0..12], version_text });
-    return proof.notCut(c.a, changed.items, prefix, version, MemberPins{ .c = c, .members = members });
+    return proof.notCut(c.a, changed.items, .{ .version = version, .prefix = prefix, .repository = try repositoryOf(c) }, MemberPins{ .c = c, .members = members });
 }
 
 /// Whether a commit of a workspace member is another cut, read in the member's own clone: what
@@ -2610,8 +2653,8 @@ fn filesOf(c: Context) ![]const []const u8 {
 }
 
 /// The release commit a release would make, made in a copy of the package and built as its
-/// landing builds it: the CHANGELOG cut at `version`, the manifest `manifest_text` naming it,
-/// what the build makes from the manifest made again (`bay tidy`), and the package's build and
+/// landing builds it: the CHANGELOG cut at `version`, the manifest `manifest_text` naming it and
+/// the README's install lines too, what the build makes from the manifest made again (`bay tidy`), and the package's build and
 /// its development build configured and built (`checkBuild`: `bay fetch`, then its check). A
 /// package that does not build at the version it would release (a build that checks the
 /// manifest's version against a file of its own, a member that does not compile against the
@@ -2634,6 +2677,7 @@ fn releaseCopy(c: Context, manifest_text: [:0]const u8, log: []const u8, version
     defer dir.close(c.io);
     try dir.writeFile(c.io, .{ .sub_path = "CHANGELOG.md", .data = cut_log });
     try dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try manifest.setVersion(c.a, manifest_text, version) });
+    if (at == .cut) if (try readmeAt(c, version)) |page| try dir.writeFile(c.io, .{ .sub_path = proof.readme, .data = page });
     const there = try inCopy(c, copy.package);
     try bayIn(there, &.{"tidy"});
     if (proven) |p| {

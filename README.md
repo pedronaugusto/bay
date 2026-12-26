@@ -400,7 +400,11 @@ below 1.0 and the major from it, `### Added` and `### Deprecated` the minor from
 anything else the last number. An empty section releases nothing. The section becomes
 `## [X.Y.Z] - date` (its groups in order, a group written twice made one), the manifest's
 `.version` takes the version, and both are committed as `Release vX.Y.Z`, the version
-commit. A release goes to the remote's default branch, or to the maintenance branch of the
+commit. With them go the install lines of the README beside the manifest: each URL of the
+package's own repository at a release (`git+https://github.com/you/pkg?ref=v1.2.0`, over https or
+SSH, with `.git` or without) names the new one. Another repository's stays, and
+so does a branch, a commit, a prerelease, or a release with its commit after it
+(`#<commit>`). A release goes to the remote's default branch, or to the maintenance branch of the
 line its version is on: `line/0.8` for 0.8.x (below 1.0 a new minor is a new line), `line/2`
 for 2.x.y. A line's branch is made from its last tag once the default branch has moved past
 it, takes only that line's patches (a change that makes another release is refused there),
@@ -424,8 +428,8 @@ token`; bay keeps no token), before it makes anything, and an artifact counts on
 the run that made it is of the repository's own code; a job no green run holds is named,
 with the tiers that run it and the `gh workflow run` that dispatches them, and nothing is
 made. The version commit must be that head cut: every file the same but the manifest's
-`.version`, the CHANGELOG's `[Unreleased]` section become the version's and, in a train, a
-pin moved from a commit onto that commit cut, read in that member's own clone. No tool's
+`.version`, the CHANGELOG's `[Unreleased]` section become the version's, the version its
+README's install lines name and, in a train, a pin moved from a commit onto that commit cut, read in that member's own clone. No tool's
 pin moves. A change not landed is refused there (land it, its runs green, then release),
 the branch put back. The version commit is then configured and built here (`bay fetch`,
 then its `check` step), lands on the default branch, and gets an annotated tag whose
@@ -446,7 +450,7 @@ plan at that commit, its GitHub Release naming them; the tags from before the fi
 release are named once, as history, and so are those cut from a head with no
 `ci/plan.json`, or with a run GitHub no longer holds, whose jobs are not read. `bay release --dry-run` prints the version, the
 section and the plan, and makes the version commit in a copy of the package (the section
-cut, the manifest at the new version, `bay tidy`) and builds it (`bay fetch`, `bay
+cut, the manifest and the README's install lines at the new version, `bay tidy`) and builds it (`bay fetch`, `bay
 check`), so a package that does not build at the version it would release is refused
 before any commit; `bay release --no-push` commits and checks (or gates), and holds the
 commit for a later `bay release`, someone else's it may be, to land without checking it

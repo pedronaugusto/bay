@@ -92,6 +92,12 @@ pub const World = struct {
         return w.f.a.print("scratch:{s}", .{absolute});
     }
 
+    /// The same remote as a README's install line names it.
+    pub fn installUrl(w: *World, dir: []const u8) ![]const u8 {
+        const absolute = try std.mem.replaceOwned(u8, w.f.a, try w.path(try w.f.a.print("remotes/{s}", .{dir})), "\\", "/");
+        return w.f.a.print("git+ssh://git@scratch{s}{s}", .{ if (absolute[0] == '/') "" else "/", absolute });
+    }
+
     /// The same remote as a pin names it.
     pub fn pinUrl(w: *World, dir: []const u8) ![]const u8 {
         const absolute = try std.mem.replaceOwned(u8, w.f.a, try w.path(try w.f.a.print("remotes/{s}.git", .{dir})), "\\", "/");

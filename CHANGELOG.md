@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- `bay release` keeps the README's install lines: every `<repository>?ref=v<version>` of the package's own repository in
+  the README.md beside its manifest names the version it releases, in the version commit, a dry run's copy and a train's
+  plan. The commit is still its base cut on GitHub with that change and no other in the README.
+
 ### Changed
 
 - Every name a module exports has a doc comment.

@@ -187,7 +187,8 @@ else reads them, and `bay audit releases` checks that it was so.
   them, and the release refused. No run is made for a release, as Go's and Rust's releases tag a commit their CI ran green; nothing
   on the Mac runs a full suite.
 - **The version commit is its base cut** (`proof.notCut`): every file the same but the manifest's `.version`, the
-  CHANGELOG's `[Unreleased]` section and the version's (the text outside them byte for byte the base's), and any pin
+  CHANGELOG's `[Unreleased]` section and the version's (the text outside them byte for byte the base's), the version
+  the README's install lines name (`readme_install.at`, which wrote them and reads them here), and any pin
   that moves, moved from a commit onto that commit cut, read the same way in that workspace member's own clone, every
   file naming the pin's URL, hash or commit naming the new ones (a nested manifest; the CI caller that names the
   preflight it pins). A file added, deleted or with its mode changed is refused. So a change not landed is refused
