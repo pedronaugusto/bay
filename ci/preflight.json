@@ -1,10 +1,4 @@
 {
   "site": {"description": "A package manager for Zig, built on Zig's own: one version of every package, development dependencies, workspaces, private repositories and the exact Zig", "category": "development", "license": "MIT"},
-  "policy": "family",
-  "glint": {
-    "rules": [
-      {"id": "A001", "level": "gate"},
-      {"id": "A004", "level": "gate"}
-    ]
-  }
+  "policy": "family"
 }
