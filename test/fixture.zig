@@ -142,7 +142,10 @@ pub const Fixture = struct {
         defer root.close(f.io);
         var entries = root.iterate();
         while (try entries.next(f.io)) |entry| if (std.mem.startsWith(u8, entry.name, race_report ++ ".")) {
-            std.debug.panic("a race in bay:\n{s}", .{try root.readFileAlloc(f.io, entry.name, f.a, .unlimited)});
+            const text = try root.readFileAlloc(f.io, entry.name, f.a, .unlimited);
+            // Each report names ThreadSanitizer. A bay run with no PATH leaves a line that says it
+            // found no program to name addresses with, race or none.
+            if (std.mem.find(u8, text, "ThreadSanitizer") != null) std.debug.panic("a race in bay:\n{s}", .{text});
         };
     }
 
