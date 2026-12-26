@@ -404,13 +404,12 @@ test "bay add keeps every file a package's paths name with a trailing slash, und
 const GitServer = struct {
     f: *Fixture,
     listener: Io.net.Server,
-    /// How many of the first connections are held open with no whole answer, and whether each is
-    /// sent the start of one.
+    /// How many of the first connections are held open with no whole answer: the first is sent
+    /// nothing, the second the start of one, and so in turn.
     silent: usize = 0,
     /// How many of the first connections are taken before any is answered: requests that must be
     /// under way at once.
     gathers: usize = 0,
-    begins: bool = false,
     /// How many packs git asked for, and how many anyone else did: Zig's fetch, as bay itself asks
     /// for the listing alone.
     git: std.atomic.Value(usize) = .init(0),
@@ -440,7 +439,7 @@ const GitServer = struct {
             const stream = try s.listener.accept(io);
             if (held.items.len < s.silent) {
                 try held.append(std.heap.page_allocator, stream);
-                if (!s.begins) continue;
+                if (held.items.len % 2 == 1) continue;
                 var out: [256]u8 = undefined;
                 var writer = stream.writer(io, &out);
                 writer.interface.writeAll("HTTP/1.1 200 OK\r\ncontent-type: application/x-git-upload-pack-advertisement\r\ncontent-length: 1000\r\n\r\n000eversion 2\n") catch continue;
@@ -529,6 +528,16 @@ fn forget(f: *Fixture, dir: []const u8) !void {
     for ([_][]const u8{ "zig-pkg", ".zig-cache" }) |name| try f.tmp.dir.deleteTree(f.io, try std.fs.path.join(f.a, &.{ dir, name }));
 }
 
+/// A PATH with no git on it. On a Mac it leads to the two programs Zig asks for the system's SDK:
+/// where it finds none, Zig compiles for another target, its own Maker first.
+fn gitless(f: *Fixture) ![]const u8 {
+    try f.tmp.dir.createDirPath(f.io, "gitless");
+    if (@import("builtin").os.tag == .macos) for ([_][]const u8{ "xcode-select", "xcrun" }) |name| {
+        try f.tmp.dir.symLink(f.io, try std.fs.path.join(f.a, &.{ "/usr/bin", name }), try std.fs.path.join(f.a, &.{ "gitless", name }), .{});
+    };
+    return std.fs.path.join(f.a, &.{ f.root, "gitless" });
+}
+
 /// The fixture reaching its loopback server from Zig too, whose fetch goes around no proxy.
 fn unproxied(f: *Fixture) void {
     for ([_][]const u8{ "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" }) |name| _ = f.env.swapRemove(name);
@@ -590,7 +599,7 @@ test "a pin at a commit over http is fetched with git, its files as git stores t
 
     // With no git here Zig fetches it, as it always could. The server's git is the machine's.
     var bare = try f.env.clone(f.a);
-    try bare.put("PATH", try std.fs.path.join(f.a, &.{ f.root, "home" }));
+    try bare.put("PATH", try gitless(&f));
     server.others.store(0, .monotonic);
     server.git.store(0, .monotonic);
     try forget(&f, "app");
@@ -618,18 +627,18 @@ test "a git server that goes silent before its answer or inside it is given up a
     // A second of silence, where bay gives a minute.
     try f.env.put("GIT_HTTP_LOW_SPEED_LIMIT", "1");
     try f.env.put("GIT_HTTP_LOW_SPEED_TIME", "1");
-    for ([_]usize{ 1, std.math.maxInt(usize) }) |silent| for ([_]bool{ false, true }) |begins| {
+    // One silent once in each way, and one silent for good, each way in turn.
+    for ([_]usize{ 2, std.math.maxInt(usize) }) |silent| {
         var server: GitServer = try .init(&f);
         defer server.listener.deinit(f.io);
         server.silent = silent;
-        server.begins = begins;
         var serving = try f.io.concurrent(GitServer.serve, .{&server});
         defer serving.cancel(f.io) catch {};
         const url = try f.a.print("{s}#{s}", .{ try server.url("lib"), commit });
         try f.application("app", "", &.{"lib"}, lib_main);
         try forget(&f, "app");
         const added = try f.bay("app", &.{ "add", url });
-        if (silent == 1) {
+        if (silent == 2) {
             try std.testing.expect(succeeded(added));
             continue;
         }
@@ -637,7 +646,7 @@ test "a git server that goes silent before its answer or inside it is given up a
         try std.testing.expect(std.mem.find(u8, added.stderr, try f.a.print("could not fetch {s}", .{url})) != null);
         try std.testing.expect(std.mem.find(u8, added.stderr, "127.0.0.1") != null);
         try std.testing.expect(std.mem.find(u8, added.stderr, "in each of 4 tries") != null);
-    };
+    }
 }
 
 test "the packages of a graph are fetched at once, and each is what its pin says" {
