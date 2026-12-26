@@ -1,9 +1,10 @@
 //! What the thread check (`test-threads`, under ThreadSanitizer in the nightly) leaves out has no
 //! thread: build.zig's `quiet_roots` are out but for their tests that hold one of `thread_words`,
 //! read in the test itself. So those roots hold such a word in a test alone, never in a helper a
-//! test calls, and take their helpers from files that hold none.
+//! test calls, and take their helpers from files that hold none. And bay starts its threads in the
+//! places of `starts` alone, whose commands those words name.
 const std = @import("std");
-/// `quiet_roots` and `thread_words`, as build.zig has them.
+/// `quiet_roots` and `thread_words`, as build.zig has them, and where bay's sources are.
 const options = @import("options");
 
 const helpers = [_][]const u8{ "fixture.zig", "resolution_world.zig" };
@@ -58,4 +59,63 @@ test "a thread in a helper, and a helper's file no one reads, are each named" {
     try std.testing.expectEqualStrings("    f.bay(\"--workspace\");", unseen("test \"a\" {\n}\nfn all() void {\n    f.bay(\"--workspace\");\n}\n").?);
     try std.testing.expectEqual(null, otherHelper("const std = @import(\"std\");\nconst fixture = @import(\"fixture.zig\");\n"));
     try std.testing.expectEqualStrings("release_world.zig", otherHelper("const w = @import(\"release_world.zig\");\n").?);
+}
+
+/// Each file of bay's that starts a thread outside its tests, with how many lines do, and what a
+/// test of a quiet root holds when its bay comes there (`thread_words`).
+const starts = [_]struct { file: []const u8, lines: usize }{
+    // A download, given until its deadline: a test's own server, or a `FakeGitHub`, answers it.
+    .{ .file = "download.zig", .lines = 2 },
+    // A workspace's members, and the builds of a train's plan: `--workspace`.
+    .{ .file = "each.zig", .lines = 2 },
+    // No thread of bay's: the servers its unit tests ask.
+    .{ .file = "github.zig", .lines = 2 },
+    // A gate's streams: `release`.
+    .{ .file = "machines.zig", .lines = 2 },
+    // A release's gates: `release`.
+    .{ .file = "release.zig", .lines = 2 },
+};
+
+/// How many lines of `text` start a thread outside a test.
+fn starting(text: []const u8) usize {
+    var count: usize = 0;
+    var in_test = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "test \"")) in_test = true;
+        if (std.mem.startsWith(u8, line, "}")) in_test = false;
+        if (in_test or std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "//")) continue;
+        count += for ([_][]const u8{ ".concurrent(", ".async(", "Thread.spawn(" }) |start| {
+            if (std.mem.find(u8, line, start) != null) break 1;
+        } else 0;
+    }
+    return count;
+}
+
+test "bay starts threads where the thread check knows of them, and nowhere else" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sources = try std.Io.Dir.cwd().openDir(io, options.sources, .{ .iterate = true });
+    defer sources.close(io);
+    var walker = try sources.walk(a);
+    defer walker.deinit();
+    var known: usize = 0;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
+        const found = starting(try sources.readFileAlloc(io, entry.path, a, .limited(1 << 24)));
+        const listed = for (starts) |start| {
+            if (std.mem.eql(u8, start.file, entry.path)) break start.lines;
+        } else 0;
+        known += @intFromBool(listed != 0);
+        if (found == listed) continue;
+        std.log.err("src/{s}: {d} lines start a thread outside a test, where `starts` (test/threads.zig) has {d}: a test of a command that comes there is in the thread check only by a word of build.zig's thread_words, so name the command there, then the lines in `starts`", .{ entry.path, found, listed });
+        return error.UncheckedThread;
+    }
+    try std.testing.expectEqual(starts.len, known);
+}
+
+test "a line that starts a thread counts outside a test alone" {
+    try std.testing.expectEqual(2, starting("fn a() void {\n    group.async(io, b, .{});\n    // group.async(io, b, .{});\n    group.concurrent(io, b, .{});\n}\ntest \"c\" {\n    _ = std.Thread.spawn(.{}, b, .{});\n}\n"));
 }

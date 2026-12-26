@@ -335,7 +335,13 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     const threads_options = b.addOptions();
     threads_options.addOption([]const []const u8, "quiet_roots", &quiet_roots);
     threads_options.addOption([]const []const u8, "thread_words", &thread_words);
+    threads_options.addOptionPathUntracked("sources", package.path("src"));
     const threads_test = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("test/threads.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "options", .module = threads_options.createModule() }} }), .filters = filters });
     check.dependOn(&threads_test.step);
-    step.dependOn(&b.addRunArtifact(threads_test).step);
+    // It reads bay's sources, no input Zig tracks, on the machine that has them.
+    if (target.result.cpu.arch == host.cpu.arch and target.result.os.tag == host.os.tag) {
+        const run_threads = b.addRunArtifact(threads_test);
+        run_threads.has_side_effects = true;
+        step.dependOn(&run_threads.step);
+    }
 }
