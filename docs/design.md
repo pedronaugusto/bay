@@ -111,6 +111,17 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
 - `.zig_version` (default `.minimum_zig_version`) names the exact Zig, since pre-1.0 releases break. bay runs that
   Zig, downloaded from ziglang.org with its minisign signature checked, kept under bay's data directory; `ZIG` names one
   by hand. CI installs nothing but bay.
+- A connection that goes silent is given up after 60 s and the request made again, four in all: `zig build --fetch`
+  waits on one for good, past the ten minutes a hosted job has. bay watches its own downloads byte by byte; git has its
+  low-speed limit over https and ssh its keep-alives, and bay ends a git that was sent nothing at all, as the system
+  waits minutes for a connection that never opens. A body that still arrives has 15 minutes, as an archive over a slow
+  link needs them. A push is not run again once the remote was reached: it may have arrived.
+- So `git+https://` pins at a commit are fetched with git as well, as anyone may read them (no credentials), and an
+  archive by bay, rather than by watching Zig: what Zig keeps while it fetches is its own, and says nothing while it
+  waits. The hash decides: a tree that is not the pin's is never kept for it, and Zig, which fetches wherever git is
+  missing or cannot, judges the pin.
+- Zig still fetches two kinds itself, and waits on a silent connection as Zig does: a lazy package only a build's own
+  configuration asks for, and with `bay vendor --all-hosts` a package that has no manifest.
 - `git+ssh://` and `git+file://` are fetched with the system's git (the person's keys and agent): the commit's tree is
   written out, hashed as Zig hashes it and put in Zig's cache by bay itself (`src/zig_store.zig`), under the hash Zig
   gives the same commit over https, so Zig builds the pin and never fetches it. Tags, `update` and `outdated` read such remotes with

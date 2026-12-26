@@ -149,7 +149,12 @@ pub fn select(a: Allocator, loader: anytype, roots: []const Pin, mains: []const 
     // Every way a hash is pinned: one content may be pinned at a release's tag, at another commit
     // of the same files and at an archive of them, and each says how its package is ordered.
     var pinned: std.array_hash_map.String(void) = .empty;
-    while (frontier.pop()) |place| {
+    // How many of the frontier `ahead` was given.
+    var told: usize = 0;
+    while (true) {
+        if (told < frontier.items.len) try ahead(loader, frontier.items[told..]);
+        const place = frontier.pop() orelse break;
+        told = frontier.items.len;
         const known = graph.read.get(place.key());
         const again = switch (place) {
             .directory => known != null,
@@ -213,6 +218,12 @@ pub fn select(a: Allocator, loader: anytype, roots: []const Pin, mains: []const 
     }
     graph.problem = try compatible(a, graph, roots) orelse try acyclic(a, graph);
     return graph;
+}
+
+/// Tells `loader`, where it has an `ahead`, the places it is to load next, so it can fetch them
+/// at once.
+fn ahead(loader: anytype, places: []const Place) !void {
+    if (@hasDecl(@typeInfo(@TypeOf(loader)).pointer.child, "ahead")) try loader.ahead(places);
 }
 
 /// What one package's revisions select: a revision, or why none.
@@ -412,6 +423,17 @@ pub fn Batched(comptime Loader: type) type {
         pub fn load(self: *Self, place: Place) !Revision {
             for (self.unmade) |one| if (std.mem.eql(u8, one.revision.place.key(), place.key())) return one.revision;
             return self.inner.load(place);
+        }
+
+        /// `Loader`'s, but for the places of `unmade`, which are there to be read nowhere.
+        pub fn ahead(self: *Self, places: []const Place) !void {
+            var made: std.ArrayList(Place) = .empty;
+            for (places) |place| {
+                for (self.unmade) |one| {
+                    if (std.mem.eql(u8, one.revision.place.key(), place.key())) break;
+                } else try made.append(self.a, place);
+            }
+            if (@hasDecl(@typeInfo(Loader).pointer.child, "ahead")) try self.inner.ahead(made.items);
         }
 
         pub fn heads(self: *Self, identity: Identity, commits: []const Commit) ![]const []const u8 {

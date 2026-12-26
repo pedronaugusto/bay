@@ -629,8 +629,25 @@ test "an artifact is the repository's own only where its run says its code is, a
 /// address is its own authorization, so the token goes only to the API, never there. Its
 /// download failing is said where it fails (`download.get`), as `error.Reported`.
 pub fn artifactZip(api: Api, repository: []const u8, id: u64, limit: u64, problem: *Problem) ![]const u8 {
-    const location = try artifactLocation(api, repository, id, problem);
-    return download.getAlloc(api.client, api.a, location, .{ .limit = limit });
+    // Asked of the API for each try: the address GitHub gives is good for a minute.
+    const Storage = struct {
+        api: Api,
+        repository: []const u8,
+        id: u64,
+        problem: *Problem,
+
+        pub fn next(storage: *const @This()) Error![]const u8 {
+            return artifactLocation(storage.api, storage.repository, storage.id, storage.problem);
+        }
+    };
+    const storage: Storage = .{ .api = api, .repository = repository, .id = id, .problem = problem };
+    var zip: Io.Writer.Allocating = .init(api.a);
+    _ = download.getFrom(api.client, &storage, .{ .memory = &zip }, .{ .limit = limit }) catch |err| switch (err) {
+        // The only way an allocating writer fails.
+        error.WriteFailed => return error.OutOfMemory,
+        else => |e| return e,
+    };
+    return zip.toOwnedSlice();
 }
 
 fn artifactLocation(api: Api, repository: []const u8, id: u64, problem: *Problem) Error![]const u8 {

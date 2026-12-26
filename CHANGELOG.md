@@ -4,6 +4,11 @@
 
 ### Changed
 
+- A package pinned at a commit (`git+https://…#<commit>`) is fetched with git where there is one, and an archive by bay
+  itself, each held to its pin's hash. Zig fetches it where there is no git, or where the server gives git no commit by
+  its id; one that hashes to something else is left to Zig, which refuses it, and bay says what it hashed to.
+  The packages of a graph are fetched up to eight at once.
+- `bay add` and `bay install` of a `git+https://` URL read it with git too, and record the same URL and hash as before.
 - The nightly's thread check runs the tests that start threads, or a bay that does: the units, the releases, the
   trains, the prebuilts, and of the other end-to-end tests those that run a workspace's members at once or answer bay
   from a server. `bay test-threads` runs them. The tests it leaves out have one thread in every process.
@@ -15,6 +20,12 @@
 
 ### Fixed
 
+- A fetch whose connection goes silent is given up after 60 seconds and tried again, four times in all, and the error
+  names the package, the host and what was waited for. It waited up to 15 minutes, longer than a hosted job may run.
+  What still arrives, however slowly, keeps its 15 minutes. This holds for what bay downloads (archives, prebuilts,
+  Zig, a run's artifacts) and for what it reads with git over https, or over ssh where you name no ssh of your own;
+  `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME` set another limit for git. A push is never repeated for it.
+  A lazy package only the build's configuration asks for is still Zig's to fetch, and waits as Zig does.
 - `bay release` and a train leave a `site.json` of another version off the release, and say at the end that they did,
   naming both versions; `bay release --dry-run` says it before anything is made. It was attached, so a site read the
   release as the version before.

@@ -1,7 +1,7 @@
 //! Where pinned packages are, for reading their manifests and copying their
 //! files: a project's `zig-pkg`, where Zig 0.17 unpacks a project's packages;
 //! bay's own unpacked copy of an archive in Zig's global cache (`p/<hash>.tar.gz`);
-//! else fetched by Zig itself, whose hash must be the pin's.
+//! else fetched, by git or by bay itself, and by Zig where neither can, its hash the pin's.
 const std = @import("std");
 const intake = @import("intake.zig");
 const Io = std.Io;
@@ -11,6 +11,7 @@ const nuget_signature = @import("nuget_signature.zig");
 const toolchain = @import("toolchain.zig");
 const say = @import("say.zig");
 const git = @import("git.zig");
+const fetch_source = @import("fetch.zig");
 const prebuilt = @import("prebuilt.zig");
 const tree = @import("tree.zig");
 const archive_ = @import("archive.zig");
@@ -95,7 +96,7 @@ pub const Store = struct {
     }
 
     /// The directory of a pinned package: unpacked already, unpacked from Zig's
-    /// archive, or fetched by Zig first.
+    /// archive, or fetched first (`fetch`).
     pub fn directoryOf(store: *Store, remote: select.Place.Remote) ![]const u8 {
         if (store.found.get(remote.hash)) |directory| return directory;
         // One bay writes a package's store at a time: another in the package (preflight runs a
@@ -118,15 +119,121 @@ pub const Store = struct {
         return directory;
     }
 
+    /// Has each of `remotes` where Zig finds it (`withZig`), fetched where it is not: those bay
+    /// fetches itself (`own`) several at once, then the rest one by one.
+    pub fn bringToZig(store: *Store, remotes: []const select.Place.Remote) !void {
+        if ((try store.lacking(remotes)).len == 0) return;
+        const held = try store.lock();
+        defer held.close(store.io);
+        // Another bay may have brought some meanwhile.
+        const missing = try store.lacking(remotes);
+        var together: std.ArrayList(select.Place.Remote) = .empty;
+        for (missing) |remote| if (own(remote)) try together.append(store.a, remote) else try store.fetch(remote);
+        if (together.items.len == 0) return;
+        const outcomes = try store.a.alloc(anyerror!bool, together.items.len);
+        // One another's failure left unasked is not said again.
+        @memset(outcomes, true);
+        var fan: Fan = .{ .store = store, .remotes = together.items, .outcomes = outcomes };
+        var group: Io.Group = .init;
+        // glint-ignore: Z026 -- what no task of its own takes is this one's to do, below
+        for (1..@min(together.items.len, at_once)) |worker| group.concurrent(store.io, Fan.work, .{ &fan, worker }) catch break;
+        fan.work(0);
+        try group.await(store.io);
+        for (outcomes) |outcome| _ = try outcome;
+        for (outcomes, together.items) |outcome, remote| if (!try outcome) try store.fetchWithZig(remote);
+    }
+
+    /// The packages at `places` brought before selection reads each, where more than one is
+    /// missing: a graph's fetches wait on the network side by side, not each on the last.
+    pub fn ahead(store: *Store, places: []const select.Place) !void {
+        var wanted: std.ArrayList(select.Place.Remote) = .empty;
+        for (places) |place| switch (place) {
+            .directory => {},
+            .remote => |remote| if (own(remote) and !unnamed(remote.hash) and try store.search(remote.hash) == null) try wanted.append(store.a, remote),
+        };
+        if (wanted.items.len > 1) try store.bringToZig(wanted.items);
+    }
+
+    /// Those of `remotes` Zig has not, each once.
+    fn lacking(store: *Store, remotes: []const select.Place.Remote) ![]const select.Place.Remote {
+        var missing: std.array_hash_map.String(select.Place.Remote) = .empty;
+        for (remotes) |remote| if (!missing.contains(remote.hash) and !try store.withZig(remote.hash)) try missing.put(store.a, remote.hash, remote);
+        return missing.values();
+    }
+
+    /// Whether bay fetches `remote` itself, and Zig only where it cannot (`bring`).
+    fn own(remote: select.Place.Remote) bool {
+        if (remote.prebuilt != null) return false;
+        const url = if (std.mem.startsWith(u8, remote.url, "git+")) remote.url["git+".len..] else remote.url;
+        return std.mem.startsWith(u8, url, "https://") or std.mem.startsWith(u8, url, "http://");
+    }
+
+    /// How many packages are fetched at once: enough to hide the wait of each, and few to one server.
+    const at_once = 8;
+
+    /// The packages `bringToZig` fetches at once, each taken by the next task free.
+    const Fan = struct {
+        store: *Store,
+        remotes: []const select.Place.Remote,
+        /// Whether each was brought, or is Zig's to fetch: written by the task that took it, read
+        /// once all have ended.
+        outcomes: []anyerror!bool,
+        next: aegis.Atomic(Turn) = .init(.fromRaw(0)),
+
+        const Turn = aegis.units.Count(enum { package }, u32);
+
+        fn work(fan: *Fan, worker: usize) void {
+            while (true) {
+                const all: Turn = .fromRaw(@intCast(fan.remotes.len));
+                const turn = fan.next.fetchAddWrapping(.fromRaw(1), .monotonic);
+                if (turn.compare(all) != .lt) return;
+                const outcome = fan.store.bring(fan.remotes[turn.raw()], worker);
+                fan.outcomes[turn.raw()] = outcome;
+                // One that failed ends the command: no other is begun.
+                if (std.meta.isError(outcome)) fan.next.store(all, .monotonic);
+            }
+        }
+    };
+
     fn fetch(store: *Store, remote: select.Place.Remote) !void {
+        if (own(remote)) return if (!try store.bring(remote, 0)) store.fetchWithZig(remote);
+        try say.note(store.io, "{f}", .{Fetching{ .remote = remote }});
+        if (!git.handles(remote.url)) return store.fetchWithZig(remote);
+        const fetched = try git.fetch(store.io, store.a, store.environ, store.zig, try std.Io.Dir.path.join(store.a, &.{ store.unpacked, "git" }), remote.url);
+        if (!std.mem.eql(u8, fetched.hash, remote.hash)) try say.fail(store.io, "{s} is {s} now, but it is pinned as {s}: the pin names other content", .{ remote.url, fetched.hash, remote.hash });
+    }
+
+    /// Brings `remote` (`own`) into Zig's cache through a directory of `worker`'s own: a pin at a
+    /// commit by git, an archive by bay itself, as each gives up a connection gone silent, which
+    /// Zig's fetch waits on for good. False where neither brings it as it is pinned: it is Zig's
+    /// to fetch, and to refuse.
+    fn bring(store: *Store, remote: select.Place.Remote, worker: usize) !bool {
         // Named as it starts: a fetch is the one wait of a build's resolution that the network
         // sets, and one that takes minutes would leave no line saying what it is.
         try say.note(store.io, "{f}", .{Fetching{ .remote = remote }});
-        if (git.handles(remote.url)) {
-            const fetched = try git.fetch(store.io, store.a, store.environ, store.zig, try std.Io.Dir.path.join(store.a, &.{ store.unpacked, "git" }), remote.url);
-            if (!std.mem.eql(u8, fetched.hash, remote.hash)) try say.fail(store.io, "{s} is {s} now, but it is pinned as {s}: the pin names other content", .{ remote.url, fetched.hash, remote.hash });
-            return;
+        const beside = std.Io.Dir.path.dirname(store.unpacked).?; // safe: joined under the package
+        const scratch = try std.Io.Dir.path.join(store.a, &.{ beside, "fetched", try store.a.print("{d}", .{worker}) });
+        const files = if (!std.mem.startsWith(u8, remote.url, "git+"))
+            try fetch_source.archived(store.io, store.a, store.environ, store.global, scratch, remote.url, remote.hash) orelse return false
+        else switch (try git.bring(store.io, store.a, store.environ, store.global, scratch, remote.url, remote.hash)) {
+            .placed => |kept| kept.tree,
+            .not_here => return false,
+            .declined => |why| {
+                try say.note(store.io, "{s}: {s}; Zig fetches it", .{ remote.url, why });
+                return false;
+            },
+        };
+        // There to be read already: not unpacked again from the archive just written. What has no
+        // manifest bay does not read.
+        if (!unnamed(remote.hash) and try store.search(remote.hash) == null) {
+            try Io.Dir.cwd().createDirPath(store.io, store.unpacked);
+            try Io.Dir.cwd().rename(files, Io.Dir.cwd(), try std.Io.Dir.path.join(store.a, &.{ store.unpacked, remote.hash }), store.io);
         }
+        try Io.Dir.cwd().deleteTree(store.io, scratch);
+        return true;
+    }
+
+    fn fetchWithZig(store: *Store, remote: select.Place.Remote) !void {
         // Zig 0.17's `zig fetch <url>` prints an archive's hash with its one top
         // directory taken away, but keeps that directory in the copy it stores in its
         // cache, so every later build unpacks other content and refuses the pin. A

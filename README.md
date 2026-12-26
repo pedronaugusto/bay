@@ -300,7 +300,7 @@ It applies only where the package that declares it is the one being built.
 
 ## Private repositories
 
-Zig fetches over https, anonymously. A repository it cannot reach that way is pinned
+A public repository is fetched over https, anonymously. One that cannot be reached that way is pinned
 by an ssh URL, which bay fetches with the system's git, using the keys and agent
 already set up for it:
 
@@ -673,7 +673,8 @@ proved and dispatches one run after a train. It keeps no token and no key of its
 Linux, macOS and Windows, x86-64 and AArch64. The hosted tests run on x86-64 Linux and
 Windows and AArch64 macOS at each landing, and nightly on AArch64 Linux and Windows, on
 riscv64 Linux under QEMU and on x86-64 FreeBSD too. The program for an Intel Mac is
-built and not tested. Pins over ssh, commit pins and releases use the git on the `PATH`.
+built and not tested. Pins over ssh and releases use the git on the `PATH`; a pin
+at a commit over https is fetched with it too, and by Zig where there is none.
 Windows lets few accounts make a symbolic link; there bay refuses by name a prebuilt whose
 tree needs one.
 

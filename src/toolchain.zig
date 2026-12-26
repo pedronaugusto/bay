@@ -278,7 +278,7 @@ fn fetch(io: Io, client: *download.Client, build: Build, archive: []const u8) !v
     defer file.close(io);
     var buffer: [64 * 1024]u8 = undefined;
     var writer = file.writer(io, &buffer);
-    const length = download.get(client, build.url, &writer.interface, .{ .limit = build.size }) catch |err| switch (err) {
+    const length = download.get(client, build.url, .{ .file = &writer }, .{ .limit = build.size }) catch |err| switch (err) {
         error.WriteFailed => return writer.err orelse err,
         else => |e| return e,
     };

@@ -51,6 +51,63 @@ pub fn runWithin(gpa: std.mem.Allocator, io: Io, options: std.process.RunOptions
     return run(gpa, io, bounded);
 }
 
+/// What a program run against a remote writes as the remote first answers it: a file that is not
+/// there, or is empty, until then.
+pub const Heard = struct { file: []const u8, within: Wait };
+
+/// `runWithin` for a program that is stopped too where the remote it runs against has sent it
+/// nothing at all by `heard.within`: `error.Unheard`, whatever it waited in (a connection never
+/// opened, one opened and never answered).
+pub fn runHeard(gpa: std.mem.Allocator, io: Io, options: std.process.RunOptions, deadline: Wait, heard: Heard) (std.process.RunError || error{Unheard})!Ran {
+    var child = try std.process.spawn(io, .{ .argv = options.argv, .cwd = options.cwd, .environ_map = options.environ_map, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe });
+    defer child.kill(io);
+    var buffer: Io.File.MultiReader.Buffer(2) = undefined;
+    var printed: Io.File.MultiReader = undefined;
+    printed.init(gpa, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? }); // safe: both are piped
+    defer printed.deinit();
+    const whole = (Io.Timeout{ .duration = .{ .raw = deadline.toIoDuration(), .clock = .awake } }).toDeadline(io);
+    var until = (Io.Timeout{ .duration = .{ .raw = heard.within.toIoDuration(), .clock = .awake } }).toDeadline(io);
+    var answered = false;
+    while (true) {
+        printed.fill(4096, until) catch |err| switch (err) {
+            error.EndOfStream => break,
+            error.Timeout => {
+                if (answered) return error.Timeout;
+                const written = Io.Dir.cwd().statFile(io, heard.file, .{}) catch return error.Unheard;
+                if (written.size == 0) return error.Unheard;
+                answered = true;
+                until = whole;
+            },
+            else => |e| return e,
+        };
+        for ([_]Io.Limit{ options.stdout_limit, options.stderr_limit }, 0..) |limit, i| if (limit.toInt()) |most| if (printed.reader(i).buffered().len > most) return error.StreamTooLong;
+    }
+    try printed.checkAnyError();
+    const term = try child.wait(io);
+    return .{ .term = term, .stdout = .init(try printed.toOwnedSlice(0)), .stderr = .init(try printed.toOwnedSlice(1)) };
+}
+
+test "a program its remote has sent nothing is stopped at the silence allowed, and one it has sent something runs on" {
+    // Programs of the system's own shell.
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try std.Io.Dir.path.join(a, &.{ try tmp.dir.realPathFileAlloc(io, ".", a), "heard" });
+    const heard: Heard = .{ .file = file, .within = .literal("1s") };
+    const whole: Wait = .literal("1m");
+    try std.testing.expectError(error.Unheard, runHeard(a, io, .{ .argv = &.{ "sleep", "10" } }, whole, heard));
+    const answered = try runHeard(a, io, .{ .argv = &.{ "sh", "-c", "echo x > heard; sleep 2; echo done; echo said >&2; exit 3" }, .cwd = .{ .dir = tmp.dir } }, whole, heard);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 3 }, answered.term);
+    try std.testing.expectEqualStrings("done\n", answered.stdout.readForParse());
+    try std.testing.expectEqualStrings("said\n", answered.stderr.readForParse());
+    // Answered, it has its deadline and no longer.
+    try std.testing.expectError(error.Timeout, runHeard(a, io, .{ .argv = &.{ "sleep", "10" } }, .literal("2s"), heard));
+}
+
 /// How long each try of a fetch Zig makes may take in all. Zig's fetch has no read timeout, and a
 /// connection that went silent mostly answers when asked anew: it is given up early and tried
 /// again. The last try has the whole deadline, for a line that is slow and not silent.

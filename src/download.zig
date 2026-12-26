@@ -10,12 +10,16 @@ pub const Wait = intake.Wait;
 
 /// What a request asks: at most `limit` bytes of body, with `headers` sent
 /// beside bay's own (an API's media type, a token), asked again as `retry` says
-/// where the network fails it before an answer, and given `answer` to answer.
+/// where the network fails it before an answer or goes silent inside one, given
+/// `answer` to answer and `silence` between two bytes of its body.
 pub const Get = struct {
     limit: u64,
     headers: []const std.http.Header = &.{},
     retry: Retry = .{},
     answer: Wait = answer_deadline,
+    silence: Wait = silence_deadline,
+    /// The hash of the package the body holds, which a failure names beside the URL.
+    package: ?[]const u8 = null,
 };
 
 /// How long any request bay makes waits for its answer (reached, asked, and its head; all of
@@ -23,8 +27,13 @@ pub const Get = struct {
 /// no error of its own, and a train once waited on one for an hour, its run long green.
 pub const answer_deadline: Wait = .literal("60s");
 
-/// How long a body may take to arrive once its head has: an archive of hundreds of megabytes
-/// over a slow link, and no longer.
+/// How long a body may bring nothing before its connection is taken for a dead one and the
+/// request asked again: a connection gone silent mostly answers when asked anew, and a job of a
+/// hosted run has ten minutes in all.
+pub const silence_deadline: Wait = .literal("60s");
+
+/// How long a body may take to arrive once its head has, while it does arrive: an archive of
+/// hundreds of megabytes over a slow link, and no longer.
 pub const body_deadline: Wait = .literal("15m");
 
 fn Within(comptime function: anytype) type {
@@ -115,15 +124,10 @@ pub fn transient(err: anyerror) bool {
     return false;
 }
 
-/// `ask.once()` until it succeeds: asked again on `io` where it fails with a
-/// transient error (`transient`), as `retry` says, and then failing with that
-/// error; any other error is returned at once.
-pub fn retried(io: Io, retry: Retry, ask: anytype) !void {
-    return retriedOn(io, retry, ask, transient);
-}
-
-/// As `retried`, asked again where `again` takes the error: a program bay runs against a
-/// remote (git) is asked again only where it says it never reached it.
+/// `ask.once()` until it succeeds: asked again on `io` where it fails with an error `again`
+/// takes, as `retry` says, and then failing with that error; any other error is returned at
+/// once. A program bay runs against a remote (git) is asked again so, only where it says it
+/// never reached it.
 pub fn retriedOn(io: Io, retry: Retry, ask: anytype, comptime again: fn (anyerror) bool) !void {
     var wait = retry.wait;
     var tries: u8 = 1;
@@ -185,35 +189,123 @@ pub fn declared(head: *const std.http.Client.Response.Head) ?u64 {
     return if (head.transfer_encoding == .none) head.content_length else null;
 }
 
+/// Where a body goes. A request asked again starts it over, so it can be emptied.
+pub const Sink = union(enum) {
+    memory: *Io.Writer.Allocating,
+    /// A file bay made for the body, at its start.
+    file: *Io.File.Writer,
+
+    fn writer(sink: Sink) *Io.Writer {
+        return switch (sink) {
+            .memory => |memory| &memory.writer,
+            .file => |file| &file.interface,
+        };
+    }
+
+    /// Holds nothing again: what an answer that ended early left in it is gone.
+    fn empty(sink: Sink, io: Io) !void {
+        switch (sink) {
+            .memory => |memory| memory.clearRetainingCapacity(),
+            .file => |file| {
+                file.interface.end = 0;
+                try file.seekToUnbuffered(0);
+                try file.file.setLength(io, 0);
+            },
+        }
+    }
+};
+
 /// Streams the body `url` answers into `sink` and returns its length. Any
 /// status but 200, a body longer than `options.limit`, and one shorter than its
 /// answer declares (its connection ended early) are refused by name.
 /// `error.WriteFailed` is the sink's: its own error says why. A redirect is
 /// followed up to `redirects_followed` times, each hop routed on its own
-/// (`Client.route`).
-pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u64 {
+/// (`Client.route`). A request that no answer comes to, or whose body brings
+/// nothing for `options.silence`, is asked again from its start, `options.retry`'s
+/// tries in all.
+pub fn get(client: *Client, url: []const u8, sink: Sink, options: Get) !u64 {
+    const Fixed = struct {
+        url: []const u8,
+
+        pub fn next(fixed: *const @This()) error{}![]const u8 {
+            return fixed.url;
+        }
+    };
+    const fixed: Fixed = .{ .url = url };
+    return getFrom(client, &fixed, sink, options);
+}
+
+/// `get` of the URL `source.next()` gives for each try: one that holds for a while only (the
+/// storage GitHub sends a download to) is asked for anew each time.
+pub fn getFrom(client: *Client, source: anytype, sink: Sink, options: Get) !u64 {
+    const io = client.proxied.io;
+    var wait = options.retry.wait;
+    var tries: u8 = 1;
+    while (true) : (tries += 1) {
+        const url = try source.next();
+        var stopped: Stopped = .{ .reach = error.Timeout };
+        if (once(client, url, sink, options, &stopped)) |length| return length else |err| if (err != error.Stopped) return err;
+        const said: Stopped.Said = .{ .url = url, .stopped = stopped, .options = options };
+        if (!stopped.passes()) try say.fail(io, "{f}", .{said});
+        if (tries >= options.retry.tries) try say.fail(io, "{f}, the last of {d} tries", .{ said, tries });
+        try say.note(io, "{f}: asking again", .{said});
+        try io.sleep(wait.toIoDuration(), .awake);
+        wait = wait.saturatingMul(2);
+        try sink.empty(io);
+    }
+}
+
+/// How far a try that the network stopped came, and what stopped it.
+const Stopped = union(enum) {
+    reach: anyerror,
+    ask: anyerror,
+    answer: anyerror,
+    /// Its body brought nothing more after this many bytes.
+    silent: u64,
+
+    /// Whether asking again may be answered.
+    fn passes(stopped: Stopped) bool {
+        return switch (stopped) {
+            .reach, .ask, .answer => |err| transient(err),
+            .silent => true,
+        };
+    }
+
+    const Said = struct {
+        url: []const u8,
+        stopped: Stopped,
+        options: Get,
+
+        pub fn format(said: Said, w: *Io.Writer) Io.Writer.Error!void {
+            switch (said.stopped) {
+                .reach => |err| if (err == error.Timeout) try w.print("could not reach {s} within {f}", .{ said.url, said.options.answer }) else try w.print("could not reach {s}: {t}", .{ said.url, err }),
+                .ask => |err| if (err == error.Timeout) try w.print("could not ask {s} within {f}", .{ said.url, said.options.answer }) else try w.print("could not ask {s}: {t}", .{ said.url, err }),
+                .answer => |err| if (err == error.Timeout) try w.print("{s} did not answer within {f}", .{ said.url, said.options.answer }) else try w.print("{s} did not answer: {t}", .{ said.url, err }),
+                .silent => |bytes| try w.print("{s} sent nothing for {f}, after {d} bytes of its body", .{ said.url, said.options.silence, bytes }),
+            }
+            if (said.options.package) |hash| try w.print(" (pinned as {s})", .{hash});
+        }
+    };
+};
+
+/// One try of `get`. `error.Stopped` is the network's, `stopped` saying where; any other failure
+/// is said already, or the sink's.
+fn once(client: *Client, url: []const u8, sink: Sink, options: Get, stopped: *Stopped) !u64 {
     const io = client.proxied.io;
     const limit = options.limit;
-    const headers = options.headers;
     var uri = std.Uri.parse(url) catch try say.fail(io, "{s} is not a URL", .{url});
-    // Reached, asked and answered as one try, given `deadline`, asked again while the network fails it.
+    // Reached, asked and answered, given `options.answer`.
     const Ask = struct {
         client: *std.http.Client,
         uri: std.Uri,
         headers: []const std.http.Header,
-        deadline: Wait,
         request: std.http.Client.Request = undefined,
         response: std.http.Client.Response = undefined,
         redirect_buffer: [8 * 1024]u8 = undefined,
-        /// How far the last try came, for what a failure says.
+        /// How far it came, for what a failure says.
         step: enum { reach, ask, answer } = .reach,
 
-        fn once(ask: *@This()) !void {
-            return within(ask.client.io, ask.deadline, unbounded, .{ask});
-        }
-
-        fn unbounded(ask: *@This()) anyerror!void {
-            ask.step = .reach;
+        fn head(ask: *@This()) anyerror!void {
             // The body is wanted as the server stores it: a signature or a digest covers those bytes.
             ask.request = try ask.client.request(.GET, ask.uri, .{
                 .headers = .{ .accept_encoding = .{ .override = "identity" } },
@@ -233,11 +325,15 @@ pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u6
     var ask: Ask = undefined;
     var hops: usize = 0;
     while (true) : (hops += 1) {
-        ask = .{ .client = client.route(uri), .uri = uri, .headers = headers, .deadline = options.answer };
-        retried(io, options.retry, &ask) catch |err| switch (ask.step) {
-            .reach => try say.fail(io, "could not reach {s}: {t}", .{ url, err }),
-            .ask => try say.fail(io, "could not ask {s}: {t}", .{ url, err }),
-            .answer => try say.fail(io, "{s} did not answer: {t}", .{ url, err }),
+        ask = .{ .client = client.route(uri), .uri = uri, .headers = options.headers };
+        within(io, options.answer, Ask.head, .{&ask}) catch |err| {
+            if (err == error.Canceled) return error.Canceled;
+            stopped.* = switch (ask.step) {
+                .reach => .{ .reach = err },
+                .ask => .{ .ask = err },
+                .answer => .{ .answer = err },
+            };
+            return error.Stopped;
         };
         if (ask.response.head.status.class() != .redirect) break;
         const location = ask.response.head.location orelse break;
@@ -260,22 +356,12 @@ pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u6
     if (status != .ok) try say.fail(io, "{s} answered {d} {s}", .{ url, @backingInt(status), status.phrase() orelse "" });
     if (response.head.content_encoding != .identity) try say.fail(io, "{s} answered {t}-encoded, not as stored", .{ url, response.head.content_encoding });
     const whole = declared(&response.head);
-    // The body, given `body_deadline`: a stream gone silent ends as one that failed.
-    const Body = struct {
-        fn take(from: *std.http.Client.Response, into: *Io.Writer, most: u64) anyerror!u64 {
-            var transfer_buffer: [64]u8 = undefined;
-            const body = from.reader(&transfer_buffer);
-            var length: u64 = 0;
-            while (true) {
-                length += body.stream(into, .limited64((most +| 1) - length)) catch |err| switch (err) {
-                    error.EndOfStream => return length,
-                    else => |e| return e,
-                };
-                if (length > most) return error.StreamTooLong;
-            }
-        }
-    };
-    const received = within(io, body_deadline, Body.take, .{ response, sink, limit }) catch |err| switch (err) {
+    var body: Body = .{ .from = response, .into = sink.writer(), .most = limit };
+    const received = body.taken(io, options.silence) catch |err| switch (err) {
+        error.Silent => {
+            stopped.* = .{ .silent = body.arrived.load(.monotonic).raw() };
+            return error.Stopped;
+        },
         error.ReadFailed => try say.fail(io, "reading {s} failed: {t}", .{ url, response.bodyErr() orelse error.ReadFailed }),
         error.WriteFailed => return error.WriteFailed,
         error.StreamTooLong => try say.fail(io, "{s} is longer than {d} bytes", .{ url, limit }),
@@ -286,11 +372,69 @@ pub fn get(client: *Client, url: []const u8, sink: *Io.Writer, options: Get) !u6
     return received;
 }
 
+/// A body on its way into a sink, watched as it comes.
+const Body = struct {
+    from: *std.http.Client.Response,
+    into: *Io.Writer,
+    most: u64,
+    /// The bytes that have come: written by `take`, read by `watch` beside it.
+    arrived: aegis.Atomic(Received) = .init(.fromRaw(0)),
+
+    const Received = aegis.units.Bytes(u64);
+
+    /// The whole body's length. `error.Silent` where nothing came for `silence`,
+    /// `error.Timeout` where it is not all there within `body_deadline`.
+    fn taken(body: *Body, io: Io, silence: Wait) !u64 {
+        const Ends = union(enum) { done: anyerror!u64, given_up: error{ Canceled, Silent, Timeout }!noreturn };
+        var buffer: [2]Ends = undefined;
+        var select: Io.Select(Ends) = .init(io, &buffer);
+        defer select.cancelDiscard();
+        try select.concurrent(.done, take, .{body});
+        try select.concurrent(.given_up, watch, .{ body, io, silence });
+        return switch (try select.await()) {
+            .done => |length| length,
+            .given_up => |why| try why,
+        };
+    }
+
+    fn take(body: *Body) anyerror!u64 {
+        var transfer_buffer: [64]u8 = undefined;
+        const from = body.from.reader(&transfer_buffer);
+        var length: u64 = 0;
+        while (true) {
+            length += from.stream(body.into, .limited64((body.most +| 1) - length)) catch |err| switch (err) {
+                error.EndOfStream => return length,
+                else => |e| return e,
+            };
+            if (length > body.most) return error.StreamTooLong;
+            body.arrived.store(.fromRaw(length), .monotonic);
+        }
+    }
+
+    /// Returns once the body is to be given up: looks at what has come, a few times in each
+    /// `silence`.
+    fn watch(body: *Body, io: Io, silence: Wait) error{ Canceled, Silent, Timeout }!noreturn {
+        const step = silence.divTrunc(6) catch aegis.assert.never("six is not zero, and an unsigned span has no other quotient that fails");
+        var quiet: Wait = .fromRaw(0);
+        var waited: Wait = .fromRaw(0);
+        var seen: Received = .fromRaw(0);
+        while (true) {
+            try io.sleep(step.toIoDuration(), .awake);
+            waited = waited.saturatingAdd(step);
+            const arrived = body.arrived.load(.monotonic);
+            quiet = if (arrived.eql(seen)) quiet.saturatingAdd(step) else .fromRaw(0);
+            seen = arrived;
+            if (quiet.compare(silence) != .lt) return error.Silent;
+            if (waited.compare(body_deadline) != .lt) return error.Timeout;
+        }
+    }
+};
+
 /// The body `url` answers, at most `options.limit` bytes, in memory.
 pub fn getAlloc(client: *Client, a: std.mem.Allocator, url: []const u8, options: Get) ![]u8 {
     var body: Io.Writer.Allocating = .init(a);
     defer body.deinit();
-    _ = get(client, url, &body.writer, options) catch |err| switch (err) {
+    _ = get(client, url, .{ .memory = &body }, options) catch |err| switch (err) {
         // The only way an allocating writer fails.
         error.WriteFailed => return error.OutOfMemory,
         else => |e| return e,
@@ -460,7 +604,7 @@ test "a request goes straight to the loopback around the environment's proxy, an
     try std.testing.expect(std.mem.find(u8, proxy_served.line(), "far.test") != null);
 }
 
-test "a fetch the network fails twice is asked again and answers, and one the server refuses is asked once" {
+test "what the network fails twice is asked again and answers, and what the server refuses is asked once" {
     const io = std.testing.io;
     const quick: Retry = .{ .wait = .literal("1ms") };
     // A fetch whose first tries fail as `fails` says, and whose next one answers.
@@ -474,15 +618,15 @@ test "a fetch the network fails twice is asked again and answers, and one the se
         }
     };
     var blips: Stub = .{ .fails = &.{ error.TemporaryNameServerFailure, error.ConnectionResetByPeer } };
-    try retried(io, quick, &blips);
+    try retriedOn(io, quick, &blips, transient);
     try std.testing.expectEqual(3, blips.tries);
     // A refusal (a status said, a hash that is not the one pinned) is the answer: never asked again.
     var refused: Stub = .{ .fails = &.{error.Reported} };
-    try std.testing.expectError(error.Reported, retried(io, quick, &refused));
+    try std.testing.expectError(error.Reported, retriedOn(io, quick, &refused, transient));
     try std.testing.expectEqual(1, refused.tries);
     // A network that stays away fails with its own error once the tries are spent.
     var down: Stub = .{ .fails = &.{ error.NetworkUnreachable, error.NetworkUnreachable, error.NetworkUnreachable, error.NetworkUnreachable, error.NetworkUnreachable } };
-    try std.testing.expectError(error.NetworkUnreachable, retried(io, quick, &down));
+    try std.testing.expectError(error.NetworkUnreachable, retriedOn(io, quick, &down, transient));
     try std.testing.expectEqual(4, down.tries);
 }
 
@@ -545,4 +689,104 @@ test "a request whose connection goes silent is unanswered at its deadline, aske
     try std.testing.expectError(error.Reported, asked);
     // Two tries, each given up at its deadline: well inside a few seconds, and never for good.
     try std.testing.expect(waited.nanoseconds < 5 * std.time.ns_per_s);
+}
+
+test "a server that stalls before its head, inside its body or before its last byte is given up at the silence allowed, asked again, and its next answer taken whole" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const whole = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n0123456789";
+    // Answers its first connection with the first `sent` bytes of an answer, holds it open, and
+    // answers the next one whole where `mends` says.
+    const Stalls = struct {
+        server: Loopback,
+        sent: usize,
+        mends: bool,
+        asked: std.atomic.Value(usize) = .init(0),
+
+        fn run(s: *@This()) anyerror!void {
+            var held: [8]Io.net.Stream = undefined;
+            var open: usize = 0;
+            defer for (held[0..open]) |stream| stream.close(std.testing.io);
+            while (open < held.len) {
+                const stream = try s.server.server.borrowMut().accept(std.testing.io);
+                held[open] = stream;
+                open += 1;
+                var in: [4096]u8 = undefined;
+                var reader = intake.readerOfStream(stream, std.testing.io, &in);
+                while ((try reader.interface.takeDelimiterInclusive('\n')).len > 2) {}
+                var out: [256]u8 = undefined;
+                var writer = stream.writer(std.testing.io, &out);
+                const again = s.asked.fetchAdd(1, .monotonic) != 0;
+                try writer.interface.writeAll(if (again and s.mends) whole else whole[0..s.sent]);
+                try writer.interface.flush();
+            }
+        }
+    };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var environ: std.process.Environ.Map = .init(a);
+    const quick: Get = .{ .limit = 16, .answer = .literal("300ms"), .silence = .literal("300ms"), .retry = .{ .tries = 2, .wait = .literal("1ms") } };
+    for ([_]usize{ 0, 20, whole.len - 10, whole.len - 5, whole.len - 1 }) |sent| for ([_]bool{ true, false }) |mends| {
+        var stalls: Stalls = .{ .server = try .init(io), .sent = sent, .mends = mends };
+        defer stalls.server.deinit(io);
+        var serving = try io.concurrent(Stalls.run, .{&stalls});
+        defer serving.cancel(io) catch {};
+        const url = try stalls.server.url(a);
+        var client: Client = try .init(a, io, &environ);
+        const started = Io.Clock.awake.now(io);
+        const got = getAlloc(&client, a, url, quick);
+        if (mends) try std.testing.expectEqualStrings("0123456789", try got) else try std.testing.expectError(error.Reported, got);
+        try std.testing.expectEqual(2, stalls.asked.load(.monotonic));
+        try std.testing.expect(started.durationTo(Io.Clock.awake.now(io)).nanoseconds < 30 * std.time.ns_per_s);
+        if (!mends) continue;
+        // Into a file, which holds the whole answer and nothing of the one given up.
+        stalls.asked.store(0, .monotonic);
+        var file = try tmp.dir.createFile(io, "body", .{ .read = true });
+        defer file.close(io);
+        var buffer: [4]u8 = undefined;
+        var writer = file.writer(io, &buffer);
+        try std.testing.expectEqual(10, try get(&client, url, .{ .file = &writer }, quick));
+        try writer.interface.flush();
+        try std.testing.expectEqualStrings("0123456789", try tmp.dir.readFileAlloc(io, "body", a, .limited(64)));
+    };
+}
+
+test "a body that keeps coming is waited for, however long it takes beside the silence allowed" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Slow = struct {
+        fn run(server: *Loopback) anyerror!void {
+            const stream = try server.server.borrowMut().accept(std.testing.io);
+            defer stream.close(std.testing.io);
+            var in: [4096]u8 = undefined;
+            var reader = intake.readerOfStream(stream, std.testing.io, &in);
+            while ((try reader.interface.takeDelimiterInclusive('\n')).len > 2) {}
+            var out: [256]u8 = undefined;
+            var writer = stream.writer(std.testing.io, &out);
+            try writer.interface.writeAll("HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n");
+            for ("0123456789") |byte| {
+                try writer.interface.writeByte(byte);
+                try writer.interface.flush();
+                try std.testing.io.sleep(.fromMilliseconds(200), .awake);
+            }
+        }
+    };
+    var server: Loopback = try .init(io);
+    defer server.deinit(io);
+    var serving = try io.concurrent(Slow.run, .{&server});
+    defer serving.cancel(io) catch {};
+    var environ: std.process.Environ.Map = .init(a);
+    var client: Client = try .init(a, io, &environ);
+    // Two seconds in all, and one of silence allowed.
+    try std.testing.expectEqualStrings("0123456789", try getAlloc(&client, a, try server.url(a), .{ .limit = 16, .silence = .literal("1s"), .retry = .{ .tries = 1 } }));
+}
+
+test "a try given up says what stopped it, the package it was for and the host it asked" {
+    const options: Get = .{ .limit = 16, .package = "aegis-0.1.0-x" };
+    try std.testing.expectFmt("https://example.org/a.tar.gz sent nothing for 1m, after 3 bytes of its body (pinned as aegis-0.1.0-x)", "{f}", .{Stopped.Said{ .url = "https://example.org/a.tar.gz", .stopped = .{ .silent = 3 }, .options = options }});
+    try std.testing.expectFmt("https://example.org/a.tar.gz did not answer within 1m (pinned as aegis-0.1.0-x)", "{f}", .{Stopped.Said{ .url = "https://example.org/a.tar.gz", .stopped = .{ .answer = error.Timeout }, .options = options }});
 }

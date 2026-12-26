@@ -661,17 +661,25 @@ fn bringPrebuilts(env: Env, builds: *Builds, where: Where) !Lazy {
 
 /// `bringPrebuilts` of one graph; what it finds lazy goes in `lazy`.
 fn bringGraph(env: Env, resolution: resolve.Resolution, where: Where, lazy: *Lazy) !void {
+    var unread: std.ArrayList(select.Place.Remote) = .empty;
     for ([_][]const select.Revision{ resolution.graph.mains.values(), resolution.graph.selected.values() }) |revisions| for (revisions) |revision| for (revision.pins) |pin| {
         const remote = switch (pin.place) {
             .remote => |remote| remote,
             .directory => continue,
         };
         // The package's build takes none of what only its development pins.
-        if (remote.prebuilt == null or (where == .package and pin.dev)) continue;
+        if (where == .package and pin.dev) continue;
+        if (remote.prebuilt == null) {
+            // One with no manifest is read by no selection, so nothing brought it yet: brought
+            // here, a connection gone silent is given up, where Zig's own fetch waits for good.
+            if (!pin.lazy and store.unnamed(remote.hash)) try unread.append(env.a, remote);
+            continue;
+        }
         if (!pin.lazy) {
             _ = try resolution.store.directoryOf(remote);
         } else if (!try resolution.store.withZig(remote.hash)) try lazy.put(env.a, remote.hash, .{ .remote = remote, .packages = resolution.store });
     };
+    try resolution.store.bringToZig(unread.items);
 }
 
 /// Brings the prebuilts of `lazy` that a build's `stderr` says it asked for, and takes them out

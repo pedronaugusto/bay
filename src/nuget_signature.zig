@@ -15,6 +15,7 @@ const download = @import("download.zig");
 const dirs = @import("dirs.zig");
 const say = @import("say.zig");
 const toolchain = @import("toolchain.zig");
+const git = @import("git.zig");
 
 pub const Context = struct {
     io: Io,
@@ -119,6 +120,20 @@ fn holds(bytes: []const u8, sha256: [32]u8) bool {
     return std.mem.eql(u8, &actual, &sha256);
 }
 
+/// Zig's fetch of the cloak at `url`, where git could not bring it: held to `hash`.
+fn fetchedByZig(io: Io, a: std.mem.Allocator, zig: []const u8, url: []const u8, hash: []const u8) !void {
+    // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
+    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, intake.fetch_tries) catch |err| switch (err) {
+        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, intake.remote_deadline, intake.fetch_tries.len }),
+        else => try say.fail(io, "could not run {s} fetch: {t}", .{ zig, err }),
+    };
+    if (fetched.term != .exited or fetched.term.exited != 0) {
+        try say.relay(io, fetched.stderr.readForParse());
+        try say.fail(io, "{s} fetch refused {s}", .{ zig, url });
+    }
+    if (!std.mem.eql(u8, std.mem.trim(u8, fetched.stdout.readForParse(), " \n"), hash)) try say.fail(io, "{s} is not the cloak pinned as {s}: it hashes to {s}", .{ url, hash, fetched.stdout.readForParse() });
+}
+
 /// The tool: from the project's own cloak when it lists one, else from bay's; a fetched one
 /// built the first time it is wanted and kept by its hash, a checkout's built each time, from
 /// what it holds now, and kept by its path (`checkoutTool`).
@@ -142,16 +157,8 @@ fn toolPath(c: Context) ![]const u8 {
     defer lock.close(io);
     if (try exists(io, tool)) return tool;
     try say.note(io, "building {s} from cloak {s}, once", .{ tool_name, remote.hash });
-    // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
-    const fetched = intake.runTries(a, io, .{ .argv = &.{ remote.zig, "fetch", remote.url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, intake.fetch_tries) catch |err| switch (err) {
-        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ remote.zig, remote.url, intake.remote_deadline, intake.fetch_tries.len }),
-        else => try say.fail(io, "could not run {s} fetch: {t}", .{ remote.zig, err }),
-    };
-    if (fetched.term != .exited or fetched.term.exited != 0) {
-        try say.relay(io, fetched.stderr.readForParse());
-        try say.fail(io, "{s} fetch refused {s}", .{ remote.zig, remote.url });
-    }
-    if (!std.mem.eql(u8, std.mem.trim(u8, fetched.stdout.readForParse(), " \n"), remote.hash)) try say.fail(io, "{s} is not the cloak pinned as {s}: it hashes to {s}", .{ remote.url, remote.hash, fetched.stdout.readForParse() });
+    const scratch = try std.Io.Dir.path.join(a, &.{ tools, "fetch" });
+    if (try git.bring(io, a, c.environ, try toolchain.globalCache(io, a, remote.zig), scratch, remote.url, remote.hash) != .placed) try fetchedByZig(io, a, remote.zig, remote.url, remote.hash);
     // The package as Zig keeps it, unpacked as bay unpacks an archive (its one top directory
     // the tree), and built there.
     const tarball = try std.Io.Dir.path.join(a, &.{ try toolchain.globalCache(io, a, remote.zig), "p", try a.print("{s}.tar.gz", .{remote.hash}) });

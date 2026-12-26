@@ -1,7 +1,8 @@
 //! bay end to end over where packages come from: a vendored project built with no cache
 //! and no network, every host's packages vendored, an archive under one top directory, lazy
 //! pins with no manifest never fetched to resolve, an upstream with no manifest known by its
-//! tags, overrides by directory and by revision, and packages named as the real Zig names them.
+//! tags, overrides by directory and by revision, packages named as the real Zig names them, and
+//! pins at a commit fetched with git from a server on this machine's loopback address.
 //! Each test works in a directory of its
 //! own, as resolution.zig's do.
 const std = @import("std");
@@ -11,6 +12,7 @@ const zig_store = @import("zig_store");
 const fixture = @import("fixture.zig");
 const Fixture = fixture.Fixture;
 const succeeded = fixture.succeeded;
+const refused = fixture.refused;
 const resolution_world = @import("resolution_world.zig");
 const shared = resolution_world.shared;
 const main_ab = resolution_world.main_ab;
@@ -395,4 +397,278 @@ test "bay add keeps every file a package's paths name with a trailing slash, und
     errdefer std.debug.print("{s}", .{built.stderr});
     try std.testing.expect(succeeded(built));
     try std.testing.expect(std.mem.find(u8, built.stderr, "t 1.0.0") != null);
+}
+
+/// The fixture's repositories, each served as a forge serves one over http, by git's own `upload-pack`, from this
+/// machine's loopback address.
+const GitServer = struct {
+    f: *Fixture,
+    listener: Io.net.Server,
+    /// How many of the first connections are held open with no whole answer, and whether each is
+    /// sent the start of one.
+    silent: usize = 0,
+    /// How many of the first connections are taken before any is answered: requests that must be
+    /// under way at once.
+    gathers: usize = 0,
+    begins: bool = false,
+    /// How many packs git asked for, and how many anyone else did: Zig's fetch, as bay itself asks
+    /// for the listing alone.
+    git: std.atomic.Value(usize) = .init(0),
+    others: std.atomic.Value(usize) = .init(0),
+
+    fn init(f: *Fixture) !GitServer {
+        return .{ .f = f, .listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(f.io, .{}) };
+    }
+
+    /// The repository in the fixture's directory `name`.
+    fn url(s: *GitServer, name: []const u8) ![]const u8 {
+        return s.f.a.print("git+http://127.0.0.1:{d}/{s}", .{ s.listener.socket.address.getPort(), name });
+    }
+
+    /// Answers until canceled.
+    fn serve(s: *GitServer) anyerror!void {
+        const io = s.f.io;
+        var held: std.ArrayList(Io.net.Stream) = .empty;
+        defer for (held.items) |stream| stream.close(io);
+        var gathered: [8]Io.net.Stream = undefined;
+        for (gathered[0..s.gathers]) |*stream| stream.* = try s.listener.accept(io);
+        for (gathered[0..s.gathers]) |stream| {
+            defer stream.close(io);
+            try s.answer(stream);
+        }
+        while (true) {
+            const stream = try s.listener.accept(io);
+            if (held.items.len < s.silent) {
+                try held.append(std.heap.page_allocator, stream);
+                if (!s.begins) continue;
+                var out: [256]u8 = undefined;
+                var writer = stream.writer(io, &out);
+                writer.interface.writeAll("HTTP/1.1 200 OK\r\ncontent-type: application/x-git-upload-pack-advertisement\r\ncontent-length: 1000\r\n\r\n000eversion 2\n") catch continue;
+                writer.interface.flush() catch continue;
+                continue;
+            }
+            defer stream.close(io);
+            // One that hangs up is asked again by whoever it was, or fails there.
+            s.answer(stream) catch |err| if (err == error.Canceled) return err;
+        }
+    }
+
+    fn answer(s: *GitServer, stream: Io.net.Stream) !void {
+        const io = s.f.io;
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var in: [16 * 1024]u8 = undefined;
+        var out: [16 * 1024]u8 = undefined;
+        var reader = stream.reader(io, &in);
+        var writer = stream.writer(io, &out);
+        var http: std.http.Server = .init(&reader.interface, &writer.interface);
+        var request = try http.receiveHead();
+        var headers = request.iterateHeaders();
+        var git = false;
+        var protocol: ?[]const u8 = null;
+        while (headers.next()) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, "user-agent")) git = std.mem.startsWith(u8, header.value, "git/");
+            if (std.ascii.eqlIgnoreCase(header.name, "git-protocol")) protocol = try a.dupe(u8, header.value);
+        }
+        const listing = request.head.method == .GET;
+        const target = request.head.target[1..];
+        const repository = try std.fs.path.join(a, &.{ s.f.root, target[0 .. std.mem.findScalar(u8, target, '/') orelse target.len] });
+        if (!listing) _ = (if (git) &s.git else &s.others).fetchAdd(1, .monotonic);
+        var environ = try s.f.env.clone(a);
+        _ = environ.swapRemove("GIT_PROTOCOL");
+        if (protocol) |asked| try environ.put("GIT_PROTOCOL", asked);
+        var child = try std.process.spawn(io, .{
+            .argv = if (listing) &.{ "git", "upload-pack", "--stateless-rpc", "--http-backend-info-refs", repository } else &.{ "git", "upload-pack", "--stateless-rpc", repository },
+            .environ_map = &environ,
+            .stdin = .pipe,
+            .stdout = .pipe,
+        });
+        defer child.kill(io);
+        if (!listing) {
+            var buffer: [4096]u8 = undefined;
+            const body = try (try request.readerExpectContinue(&buffer)).allocRemaining(a, .limited(1 << 20));
+            try child.stdin.?.writeStreamingAll(io, body); // safe: stdin is piped
+        }
+        child.stdin.?.close(io); // safe: stdin is piped
+        child.stdin = null;
+        var buffer: [4096]u8 = undefined;
+        var said = child.stdout.?.readerStreaming(io, &buffer); // safe: stdout is piped
+        const answered = try said.interface.allocRemaining(a, .limited(1 << 24));
+        const kind = if (listing) "application/x-git-upload-pack-advertisement" else "application/x-git-upload-pack-result";
+        // As git's own http-backend answers one that asks for no version of the protocol.
+        const preface = if (listing and protocol == null) "001e# service=git-upload-pack\n0000" else "";
+        try request.respond(try std.mem.concat(a, u8, &.{ preface, answered }), .{ .keep_alive = false, .extra_headers = &.{.{ .name = "content-type", .value = kind }} });
+    }
+};
+
+/// Package `lib` in a repository with a release, `v1.0.0`, whose attributes ask git for other line
+/// endings than it stores, and a commit after it: the release's commit.
+fn released(f: *Fixture) ![]const u8 {
+    try f.package("lib", "lib", "1.0.0", "", &.{}, "pub const version = \"1.0.0\";\n");
+    try f.write("lib", ".gitattributes", "* text eol=crlf\n");
+    try f.write("lib", "run.sh", "#!/bin/sh\n");
+    for ([_][]const []const u8{
+        &.{ "git", "init", "--quiet", "--initial-branch=main" },
+        &.{ "git", "add", "." },
+        &.{ "git", "update-index", "--chmod=+x", "run.sh" },
+        &.{ "git", "commit", "--quiet", "-m", "1.0.0" },
+        &.{ "git", "tag", "-a", "v1.0.0", "-m", "1.0.0" },
+        &.{ "git", "commit", "--quiet", "--allow-empty", "-m", "after" },
+    }) |argv| try std.testing.expect(succeeded(try f.run("lib", argv)));
+    const commit = try f.run("lib", &.{ "git", "rev-parse", "v1.0.0^{commit}" });
+    try std.testing.expect(succeeded(commit));
+    return std.mem.trim(u8, commit.stdout, "\r\n");
+}
+
+const lib_main = "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"lib {s}\\n\", .{@import(\"lib\").version}); }";
+
+/// Zig's cache with no package in it, and `dir` with none unpacked.
+fn forget(f: *Fixture, dir: []const u8) !void {
+    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" }));
+    for ([_][]const u8{ "zig-pkg", ".zig-cache" }) |name| try f.tmp.dir.deleteTree(f.io, try std.fs.path.join(f.a, &.{ dir, name }));
+}
+
+/// The fixture reaching its loopback server from Zig too, whose fetch goes around no proxy.
+fn unproxied(f: *Fixture) void {
+    for ([_][]const u8{ "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy" }) |name| _ = f.env.swapRemove(name);
+}
+
+test "a pin at a commit over http is fetched with git, its files as git stores them, under the hash Zig gives it, and by Zig where there is no git" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    unproxied(&f);
+    const commit = try released(&f);
+    var server: GitServer = try .init(&f);
+    defer server.listener.deinit(f.io);
+    var serving = try f.io.concurrent(GitServer.serve, .{&server});
+    defer serving.cancel(f.io) catch {};
+    const at = try server.url("lib");
+    const pinned = try f.a.print("{s}?ref=v1.0.0#{s}", .{ at, commit });
+    // What Zig itself makes of the commit.
+    const by_zig = try f.run(".", &.{ options.zig, "fetch", pinned });
+    try std.testing.expect(succeeded(by_zig));
+    const hash = std.mem.trim(u8, by_zig.stdout, "\r\n");
+    try std.testing.expect(server.others.load(.monotonic) != 0);
+
+    // Added by its tag, by its commit, by a branch and by none, which is its newest release:
+    // recorded as Zig records each, with the hash Zig gives it.
+    const head = std.mem.trim(u8, (try f.run("lib", &.{ "git", "rev-parse", "HEAD" })).stdout, "\r\n");
+    server.others.store(0, .monotonic);
+    for ([_][2][]const u8{
+        .{ try f.a.print("{s}#v1.0.0", .{at}), pinned },
+        .{ try f.a.print("{s}#{s}", .{ at, commit }), try f.a.print("{s}#{s}", .{ at, commit }) },
+        .{ try f.a.print("{s}#main", .{at}), try f.a.print("{s}?ref=main#{s}", .{ at, head }) },
+        .{ at, pinned },
+    }) |case| {
+        try f.application("app", "", &.{"lib"}, lib_main);
+        try forget(&f, "app");
+        try std.testing.expect(succeeded(try f.bay("app", &.{ "add", case[0] })));
+        const manifest = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 20));
+        try std.testing.expect(std.mem.find(u8, manifest, try f.a.print("\"{s}\"", .{case[1]})) != null);
+        try std.testing.expect(std.mem.find(u8, manifest, try f.a.print("\"{s}\"", .{hash})) != null);
+    }
+    // Pinned and in no cache, it is built from what git brings.
+    try f.application("app", try f.a.print(".lib = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ pinned, hash }), &.{"lib"}, lib_main);
+    try forget(&f, "app");
+    const built = try f.bay("app", &.{ "build", "run" });
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "lib 1.0.0") != null);
+    try std.testing.expectEqual(0, server.others.load(.monotonic));
+
+    // A pin of other content is Zig's to refuse, and bay says why it is asked.
+    const other = try f.a.dupe(u8, hash);
+    other[other.len - 1] = if (other[other.len - 1] == 'A') 'B' else 'A';
+    try f.application("other", try f.a.print(".lib = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ pinned, other }), &.{"lib"}, lib_main);
+    try forget(&f, "other");
+    const mismatched = try f.bay("other", &.{"build"});
+    try std.testing.expect(refused(mismatched));
+    try std.testing.expect(std.mem.find(u8, mismatched.stderr, try f.a.print("git's copy of it hashes to {s}; Zig fetches it", .{hash})) != null);
+    try std.testing.expect(server.others.load(.monotonic) != 0);
+
+    // With no git here Zig fetches it, as it always could. The server's git is the machine's.
+    var bare = try f.env.clone(f.a);
+    try bare.put("PATH", try std.fs.path.join(f.a, &.{ f.root, "home" }));
+    server.others.store(0, .monotonic);
+    server.git.store(0, .monotonic);
+    try forget(&f, "app");
+    const without = try std.process.run(f.a, f.io, .{ .argv = &.{ f.bay_path, "build", "run" }, .cwd = .{ .path = try std.fs.path.join(f.a, &.{ f.root, "app" }) }, .environ_map = &bare });
+    try std.testing.expect(succeeded(without));
+    try std.testing.expect(std.mem.find(u8, without.stderr, "lib 1.0.0") != null);
+    try std.testing.expect(server.others.load(.monotonic) != 0);
+    try std.testing.expectEqual(0, server.git.load(.monotonic));
+
+    // With no release, one named by neither is pinned at the head.
+    try std.testing.expect(succeeded(try f.run("lib", &.{ "git", "tag", "-d", "v1.0.0" })));
+    try f.application("app", "", &.{"lib"}, lib_main);
+    try forget(&f, "app");
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", at })));
+    const manifest = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 20));
+    try std.testing.expect(std.mem.find(u8, manifest, try f.a.print("\"{s}#{s}\"", .{ at, head })) != null);
+}
+
+test "a git server that goes silent before its answer or inside it is given up and asked again, and one that stays silent is named with the package" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const commit = try released(&f);
+    // A second of silence, where bay gives a minute.
+    try f.env.put("GIT_HTTP_LOW_SPEED_LIMIT", "1");
+    try f.env.put("GIT_HTTP_LOW_SPEED_TIME", "1");
+    for ([_]usize{ 1, std.math.maxInt(usize) }) |silent| for ([_]bool{ false, true }) |begins| {
+        var server: GitServer = try .init(&f);
+        defer server.listener.deinit(f.io);
+        server.silent = silent;
+        server.begins = begins;
+        var serving = try f.io.concurrent(GitServer.serve, .{&server});
+        defer serving.cancel(f.io) catch {};
+        const url = try f.a.print("{s}#{s}", .{ try server.url("lib"), commit });
+        try f.application("app", "", &.{"lib"}, lib_main);
+        try forget(&f, "app");
+        const added = try f.bay("app", &.{ "add", url });
+        if (silent == 1) {
+            try std.testing.expect(succeeded(added));
+            continue;
+        }
+        try std.testing.expect(refused(added));
+        try std.testing.expect(std.mem.find(u8, added.stderr, try f.a.print("could not fetch {s}", .{url})) != null);
+        try std.testing.expect(std.mem.find(u8, added.stderr, "127.0.0.1") != null);
+        try std.testing.expect(std.mem.find(u8, added.stderr, "in each of 4 tries") != null);
+    };
+}
+
+test "the packages of a graph are fetched at once, and each is what its pin says" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    // Given up soon where one waits for another: the server answers none until all have asked.
+    try f.env.put("GIT_HTTP_LOW_SPEED_LIMIT", "1");
+    try f.env.put("GIT_HTTP_LOW_SPEED_TIME", "20");
+    var server: GitServer = try .init(&f);
+    defer server.listener.deinit(f.io);
+    const names = [_][]const u8{ "one", "two", "three" };
+    server.gathers = names.len;
+    var pins: std.ArrayList(u8) = .empty;
+    for (names) |name| {
+        try f.package(name, name, "1.0.0", "", &.{}, try f.a.print("pub const n = \"{s}\";\n", .{name}));
+        const hash = try f.pin(name, name);
+        for ([_][]const []const u8{ &.{ "git", "init", "--quiet", "--initial-branch=main" }, &.{ "git", "add", "." }, &.{ "git", "commit", "--quiet", "-m", "1.0.0" }, &.{ "git", "tag", "v1.0.0" } }) |argv|
+            try std.testing.expect(succeeded(try f.run(name, argv)));
+        const commit = std.mem.trim(u8, (try f.run(name, &.{ "git", "rev-parse", "HEAD" })).stdout, "\r\n");
+        const at = std.mem.find(u8, hash, ".hash = ").?; // safe: a pin has its hash
+        try pins.appendSlice(f.a, try f.a.print(".{s} = .{{ .url = \"{s}?ref=v1.0.0#{s}\", {s}", .{ name, try server.url(name), commit, hash[at..] }));
+    }
+    try f.application("app", pins.items, &names, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"{s} {s} {s}\\n\", .{ @import(\"one\").n, @import(\"two\").n, @import(\"three\").n }); }");
+    try forget(&f, "app");
+    var serving = try f.io.concurrent(GitServer.serve, .{&server});
+    defer serving.cancel(f.io) catch {};
+    const built = try f.bay("app", &.{ "build", "run" });
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "one two three") != null);
+    try std.testing.expectEqual(names.len, server.git.load(.monotonic));
+    try std.testing.expectEqual(0, server.others.load(.monotonic));
 }

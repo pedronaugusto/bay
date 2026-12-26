@@ -212,7 +212,7 @@ fn fetchArchive(c: Context, https: []const u8, kept: []const u8, expected: ?arch
         var buffer: [64 * 1024]u8 = undefined;
         var writer = file.writer(io, &buffer);
         try say.note(io, "downloading {s}", .{https});
-        _ = download.get(&client, https, &writer.interface, .{ .limit = if (expected) |pinned| pinned.size else largest }) catch |err| switch (err) {
+        _ = download.get(&client, https, .{ .file = &writer }, .{ .limit = if (expected) |pinned| pinned.size else largest }) catch |err| switch (err) {
             error.WriteFailed => return writer.err orelse err,
             else => |e| return e,
         };

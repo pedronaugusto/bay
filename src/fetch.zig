@@ -1,7 +1,7 @@
 //! One package fetched as Zig records it: an archive brought, unpacked, hashed and kept in
 //! Zig's store by bay itself (zig_store.zig), never through `zig fetch`, whose entry for an
 //! archive under one top directory is named by a hash its content does not have; or by git
-//! where Zig cannot reach (`git.zig`).
+//! (`git.zig`), and by Zig where git cannot.
 const std = @import("std");
 const Io = std.Io;
 const manifest = @import("manifest.zig");
@@ -26,9 +26,23 @@ pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.M
         const given = name orelse (manifest.named(fetched.hash) orelse try say.fail(io, "{s} has no name in its hash {s}; name it with --name", .{ url, fetched.hash })).name;
         return .{ .name = given, .source = .{ .remote = .{ .url = fetched.url, .hash = fetched.hash } } };
     }
-    // A git URL Zig reaches is fetched by Zig: a git fetch's tree has no top directory to take
-    // away, so Zig keeps what it hashes.
-    if (std.mem.startsWith(u8, url, "git+")) return savedByZig(io, a, zig, scratch, url, name);
+    // A git URL Zig reaches is fetched by git too, which gives up a connection gone silent, and by
+    // Zig where git cannot: a git fetch's tree has no top directory to take away, so Zig keeps
+    // what it hashes.
+    if (std.mem.startsWith(u8, url, "git+")) {
+        const named = try git.bringNamed(io, a, environ, try toolchain.globalCache(io, a, zig), scratch, url);
+        switch (named.brought) {
+            .placed => |placed| {
+                const hash = placed.hash;
+                try Io.Dir.cwd().deleteTree(io, scratch);
+                const given = name orelse (manifest.named(hash) orelse try say.fail(io, "{s} has no name in its hash {s}; name it with --name", .{ url, hash })).name;
+                return .{ .name = given, .source = .{ .remote = .{ .url = named.url, .hash = hash } } };
+            },
+            .not_here => {},
+            .declined => |why| try say.note(io, "{s}: {s}; Zig fetches it", .{ url, why }),
+        }
+        return savedByZig(io, a, zig, scratch, url, name);
+    }
     const hash = try stored(io, a, environ, zig, scratch, url);
     const given = name orelse (manifest.named(hash) orelse try say.fail(io, "{s} has no name in its hash {s}; name it with --name", .{ url, hash })).name;
     return .{ .name = given, .source = .{ .remote = .{ .url = url, .hash = hash } } };
@@ -112,24 +126,54 @@ fn savedByZig(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8
     return parsed.normal[0];
 }
 
+/// The archive at `url` (`https:` or `http:`), pinned as `hash`, brought and kept in Zig's store
+/// (`stored`): the package's directory, in `scratch`; null where bay cannot read it or it holds
+/// something else, said, which Zig's own fetch judges.
+pub fn archived(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, global: []const u8, scratch: []const u8, url: []const u8, hash: []const u8) !?[]const u8 {
+    const path = try brought(io, a, environ, scratch, url, hash);
+    const kept = keep(io, a, global, scratch, url, path) catch |err| switch (err) {
+        error.Reported => return null,
+        else => |e| return e,
+    };
+    if (std.mem.eql(u8, kept.hash, hash)) return kept.tree;
+    try say.note(io, "{s} hashes to {s}, and it is pinned as {s}; Zig fetches it", .{ url, kept.hash, hash });
+    return null;
+}
+
 /// The hash of the package archived at `url` (`https:`, `http:`, `file:` or a path), kept in
 /// Zig's store as Zig's build keeps it: brought into `scratch`, unpacked, its one top
 /// directory taken away where it has one, hashed and placed by zig_store.zig.
 fn stored(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8) ![]const u8 {
+    const path = try brought(io, a, environ, scratch, url, null);
+    const kept = try keep(io, a, try toolchain.globalCache(io, a, zig), scratch, url, path);
+    try Io.Dir.cwd().deleteTree(io, scratch);
+    return kept.hash;
+}
+
+/// The path of the archive at `url`, pinned as `hash` where it is pinned: where it is, or brought
+/// into `scratch`, emptied first.
+fn brought(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, scratch: []const u8, url: []const u8, hash: ?[]const u8) ![]const u8 {
     try Io.Dir.cwd().deleteTree(io, scratch);
     try Io.Dir.cwd().createDirPath(io, scratch);
-    const path = if (localPath(url)) |local| local else brought: {
-        const into = try std.Io.Dir.path.join(a, &.{ scratch, "archive" });
-        var file = try Io.Dir.cwd().createFile(io, into, .{});
-        defer file.close(io);
-        var buffer: [64 * 1024]u8 = undefined;
-        var writer = file.writer(io, &buffer);
-        var client: download.Client = try .init(a, io, environ);
-        defer client.deinit();
-        _ = try download.get(&client, url, &writer.interface, .{ .limit = 1 << 34 });
-        try writer.interface.flush();
-        break :brought into;
+    if (localPath(url)) |local| return local;
+    const into = try std.Io.Dir.path.join(a, &.{ scratch, "archive" });
+    var file = try Io.Dir.cwd().createFile(io, into, .{});
+    defer file.close(io);
+    var buffer: [64 * 1024]u8 = undefined;
+    var writer = file.writer(io, &buffer);
+    var client: download.Client = try .init(a, io, environ);
+    defer client.deinit();
+    _ = download.get(&client, url, .{ .file = &writer }, .{ .limit = 1 << 34, .package = hash }) catch |err| switch (err) {
+        error.WriteFailed => return writer.err orelse err,
+        else => |e| return e,
     };
+    try writer.interface.flush();
+    return into;
+}
+
+/// The archive at `path`, brought from `url`, unpacked in `scratch`, hashed and kept in Zig's
+/// store: its hash, and its directory there.
+fn keep(io: Io, a: std.mem.Allocator, global: []const u8, scratch: []const u8, url: []const u8, path: []const u8) !struct { hash: []const u8, tree: []const u8 } {
     const tree = try std.Io.Dir.path.join(a, &.{ scratch, "tree" });
     {
         var out = try Io.Dir.cwd().createDirPathOpen(io, tree, .{});
@@ -138,9 +182,8 @@ fn stored(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map,
     }
     const package = if (try zig_store.onlyDirectory(io, a, tree)) |top| try std.Io.Dir.path.join(a, &.{ tree, top }) else tree;
     const named = zig_store.hashTree(io, a, package) catch |err| try say.fail(io, "{s} is not a package Zig can hash: {t}", .{ url, err });
-    try zig_store.place(io, a, try toolchain.globalCache(io, a, zig), package, named.hash);
-    try Io.Dir.cwd().deleteTree(io, scratch);
-    return named.hash;
+    try zig_store.place(io, a, global, package, named.hash);
+    return .{ .hash = named.hash, .tree = package };
 }
 
 /// The file a `file:` URL or a bare path names, or null for a URL bay brings.

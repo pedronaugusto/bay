@@ -1,12 +1,13 @@
-//! Repositories Zig's own fetch cannot reach, fetched with the system's git:
-//! `git+ssh://`, which git reaches with the keys and agent the person has set
-//! up, as Go fetches private modules, and `git+file://`, a repository on disk.
+//! Packages fetched with the system's git: every pin at a commit, over https
+//! (`bring`) as over `git+ssh://`, which Zig's own fetch cannot reach and git
+//! does with the keys and agent the person has set up, as Go fetches private
+//! modules, and `git+file://`, a repository on disk. git gives up a connection
+//! gone silent (`fetching`), which Zig's fetch waits on for good.
 //!
 //! The commit's tree is written blob for blob as git stores it, with no
-//! line-ending or filter conversion, and `zig fetch` of that directory gives
-//! the hash Zig gives the same commit fetched over https and keeps the package
-//! in Zig's cache, where every build then finds it. A manifest may pin such a
-//! URL like any other: Zig builds it from the cache and never fetches it.
+//! line-ending or filter conversion, hashed as Zig hashes it, the hash Zig
+//! gives the same commit fetched over https, and kept in Zig's cache
+//! (zig_store.zig), where every build then finds it and never fetches it.
 const std = @import("std");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
@@ -15,6 +16,7 @@ const proxy = @import("proxy.zig");
 const Io = std.Io;
 const say = @import("say.zig");
 const toolchain = @import("toolchain.zig");
+const dirs = @import("dirs.zig");
 const zig_store = @import("zig_store.zig");
 const tree = @import("tree.zig");
 
@@ -34,6 +36,25 @@ const unreached_messages = [_][]const u8{
     "Connection closed by remote host",
     "kex_exchange_identification",
 };
+
+/// What git, and the curl or ssh it reads a remote through, say of a connection that went silent
+/// and was given up as `fetching` has them: read under `LC_ALL=C` too.
+const silent_messages = [_][]const u8{
+    // curl's, under git's low-speed limit.
+    "Operation too slow",
+    // ssh's, its keep-alives unanswered: "Timeout, server github.com not responding."
+    "Timeout, server ",
+    // bay's own (`Ask.once`), where git had been sent nothing.
+    unheard_message,
+};
+
+const unheard_message = "nothing came from the remote";
+
+/// Whether git's `stderr` says the remote it had reached went silent (`silent_messages`).
+fn silenced(stderr: []const u8) bool {
+    for (silent_messages) |message| if (std.mem.find(u8, stderr, message) != null) return true;
+    return false;
+}
 
 /// Whether git's `stderr` says it never reached the remote (`unreached_messages`).
 pub fn unreached(stderr: []const u8) bool {
@@ -85,13 +106,18 @@ pub fn environment(a: std.mem.Allocator, environ: *const std.process.Environ.Map
 /// machine's bundle) is given beside `environment`'s: an ssh that asks nothing either, as Go's
 /// `cmd/go` fetches a module. Where the person names no ssh of their own (`GIT_SSH`,
 /// `GIT_SSH_COMMAND`, or git's `core.sshCommand` outside a repository's own configuration), git's
-/// is `ssh -o ControlMaster=no -o BatchMode=yes`: a key that wants its passphrase, or a host not
-/// yet known, fails at once with ssh's error rather than asking, and no shared connection is left
-/// behind. A release's fetch and push of the person's own remote keep ssh as the person has it,
+/// is `ssh -o ControlMaster=no -o BatchMode=yes` and the deadlines below: a key that wants its
+/// passphrase, or a host not yet known, fails at once with ssh's error rather than asking, and no
+/// shared connection is left behind. A release's fetch and push of the person's own remote keep ssh as the person has it,
 /// which may ask for their passphrase.
+///
+/// A connection that brings nothing for `download.silence_deadline` is given up, and the fetch run
+/// again (`run`): over https by git's low-speed limit, where the person's environment sets none,
+/// over the ssh bay names by its keep-alives, and over either by bay where nothing came at all
+/// (`listens`). A server that answers ssh's keep-alives and sends nothing else once it has begun is
+/// stopped at `intake.remote_deadline`.
 pub fn fetching(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !*const std.process.Environ.Map {
-    const reads = try a.create(std.process.Environ.Map);
-    reads.* = try environ.clone(a);
+    const reads = try unsilent(a, environ);
     if (environ.get("GIT_SSH") != null or environ.get("GIT_SSH_COMMAND") != null) return reads;
     // Each value of `core.sshCommand` with where it is set: one in the system's, the person's or
     // a `-c` given to git applies to every git bay runs; a repository's own is that repository's.
@@ -102,39 +128,116 @@ pub fn fetching(io: Io, a: std.mem.Allocator, environ: *const std.process.Enviro
             if (std.mem.startsWith(u8, line, scope)) return reads;
         };
     }
-    try reads.put("GIT_SSH_COMMAND", "ssh -o ControlMaster=no -o BatchMode=yes");
+    try reads.put("GIT_SSH_COMMAND", ssh_command);
     return reads;
 }
 
+/// `environ` with git's low-speed limit, over https and http, where the person sets none.
+fn unsilent(a: std.mem.Allocator, environ: *const std.process.Environ.Map) !*std.process.Environ.Map {
+    const reads = try a.create(std.process.Environ.Map);
+    reads.* = try environ.clone(a);
+    if (environ.get("GIT_HTTP_LOW_SPEED_LIMIT") == null and environ.get("GIT_HTTP_LOW_SPEED_TIME") == null) {
+        try reads.put("GIT_HTTP_LOW_SPEED_LIMIT", "1");
+        try reads.put("GIT_HTTP_LOW_SPEED_TIME", std.fmt.comptimePrint("{d}", .{silence_seconds}));
+    }
+    return reads;
+}
+
+const ssh_command = std.fmt.comptimePrint("ssh -o ControlMaster=no -o BatchMode=yes -o ConnectTimeout={d} -o ServerAliveInterval={d} -o ServerAliveCountMax=4", .{ silence_seconds, silence_seconds / 4 });
+
+/// How long the git `argv`, run with `environ` (`fetching`), may be sent nothing at all: git's own
+/// limit counts from a connection opened, and the system waits minutes for one that never opens.
+/// Null for a git that reads no remote, for an ssh of the person's own, which may ask them for a
+/// passphrase meanwhile, and where git's limit is set to none or its packets are traced already.
+fn listens(environ: *const std.process.Environ.Map, argv: []const []const u8) ?intake.Wait {
+    const reads = for (argv) |arg| {
+        if (std.mem.eql(u8, arg, "fetch") or std.mem.eql(u8, arg, "ls-remote")) break true;
+    } else false;
+    if (!reads or environ.get("GIT_TRACE_PACKET") != null) return null;
+    const over = for (argv) |arg| {
+        if (std.mem.startsWith(u8, arg, "https://") or std.mem.startsWith(u8, arg, "http://")) break true;
+        if (std.mem.startsWith(u8, arg, "ssh://")) break std.mem.eql(u8, environ.get("GIT_SSH_COMMAND") orelse "", ssh_command);
+    } else false;
+    if (!over) return null;
+    const seconds = std.fmt.parseUnsigned(u32, environ.get("GIT_HTTP_LOW_SPEED_TIME") orelse return null, 10) catch return null;
+    if (seconds == 0) return null;
+    return aegis.units.Duration(.second, u32).fromRaw(seconds).convertClamped(.millisecond, u32, .exact);
+}
+
+test "a git is held to being sent something where it reads a remote bay reaches for it, and to git's own limit" {
+    var environ: std.process.Environ.Map = .init(std.testing.allocator);
+    defer environ.deinit();
+    const url = "https://example.org/r";
+    try std.testing.expectEqual(null, listens(&environ, &.{ "git", "fetch", url }));
+    try environ.put("GIT_HTTP_LOW_SPEED_TIME", "60");
+    try std.testing.expectEqual(intake.Wait.literal("60s"), listens(&environ, &.{ "git", "-C", "d", "fetch", url, "main" }).?);
+    try std.testing.expectEqual(intake.Wait.literal("60s"), listens(&environ, &.{ "git", "ls-remote", url }).?);
+    for ([_][]const []const u8{ &.{ "git", "push", url }, &.{ "git", "init", "d" }, &.{ "git", "fetch", "file:///r" }, &.{ "git", "ls-remote", "ssh://git@example.org/r" } }) |argv| try std.testing.expectEqual(null, listens(&environ, argv));
+    try environ.put("GIT_SSH_COMMAND", ssh_command);
+    try std.testing.expectEqual(intake.Wait.literal("60s"), listens(&environ, &.{ "git", "ls-remote", "ssh://git@example.org/r" }).?);
+    try environ.put("GIT_HTTP_LOW_SPEED_TIME", "0");
+    try std.testing.expectEqual(null, listens(&environ, &.{ "git", "fetch", url }));
+}
+
+/// `download.silence_deadline` as git and ssh take it.
+const silence_seconds = download.silence_deadline.convertClamped(.second, u32, .down).raw();
+
 /// `argv`, a git, run with `environ` as every git bay runs (`environment`); in `cwd` when given;
 /// stopped at the remote deadline as a request is. Run again, as a request is asked again
-/// (`download.retried`), while it says it never reached the remote: a push that never reached
-/// it changed nothing there, and run again pushes the same commit. Any other failure, a refusal
-/// among them, is the outcome at once. The last run's outcome; `error.Timeout` where it did not
-/// end within the deadline, never run again.
+/// (`download.retriedOn`), while it says it never reached the remote: a push that never reached
+/// it changed nothing there, and run again pushes the same commit. One that reached it and was cut
+/// off by its silence is run again too, but for a push, which may have arrived. Any other failure, a
+/// refusal among them, is the outcome at once. The last run's outcome; `error.Timeout` where it did
+/// not end within the deadline, never run again.
 pub fn run(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, cwd: ?[]const u8, argv: []const []const u8) !intake.Ran {
     const plain = try environment(a, environ);
     const Ask = struct {
         a: std.mem.Allocator,
         io: Io,
         options: std.process.RunOptions,
+        /// Whether it changes the remote.
+        pushes: bool,
+        /// Where git writes what comes of the remote, and how long it may be nothing (`listens`).
+        heard: ?intake.Heard,
         ran: intake.Ran = undefined,
 
         pub fn once(ask: *@This()) !void {
-            ask.ran = intake.runWithin(ask.a, ask.io, ask.options, intake.remote_deadline) catch |err| switch (err) {
+            ask.ran = (if (ask.heard) |heard| heard: {
+                Io.Dir.cwd().deleteFile(ask.io, heard.file) catch |err| if (err != error.FileNotFound) return err;
+                break :heard intake.runHeard(ask.a, ask.io, ask.options, intake.remote_deadline, heard);
+            } else intake.runWithin(ask.a, ask.io, ask.options, intake.remote_deadline)) catch |err| switch (err) {
+                error.Unheard => {
+                    ask.ran = .{ .term = .{ .exited = 128 }, .stdout = .init(""), .stderr = .init(try ask.a.print("fatal: {s} within {f}", .{ unheard_message, ask.heard.?.within })) }; // safe: only a git listened to is unheard
+                    return error.Unreached;
+                },
                 // The deadline is the request's whole wait: it is not waited again.
                 error.Timeout => return error.RemoteTimeout,
                 else => |e| return e,
             };
             const ended = ask.ran.term == .exited and ask.ran.term.exited == 0;
-            if (!ended and unreached(ask.ran.stderr.readForParse())) return error.Unreached;
+            const said = ask.ran.stderr.readForParse();
+            if (!ended and (unreached(said) or (!ask.pushes and silenced(said)))) return error.Unreached;
         }
 
         pub fn again(err: anyerror) bool {
             return err == error.Unreached;
         }
     };
-    var ask: Ask = .{ .a = a, .io = io, .options = .{
+    const pushes = for (argv) |arg| {
+        if (std.mem.eql(u8, arg, "push")) break true;
+    } else false;
+    const heard: ?intake.Heard = if (listens(plain, argv)) |within| heard: {
+        const data = try dirs.data(io, a, environ);
+        try Io.Dir.cwd().createDirPath(io, data);
+        var name: [8]u8 = undefined;
+        io.random(&name);
+        const file = try std.Io.Dir.path.join(a, &.{ data, try a.print("heard-{x}", .{name}) });
+        try plain.put("GIT_TRACE_PACKET", file);
+        break :heard .{ .file = file, .within = within };
+    } else null;
+    // glint-ignore: Z026 -- a file left behind holds the remote's listing, wanted by no one, and git's outcome is what counts
+    defer if (heard) |it| Io.Dir.cwd().deleteFile(io, it.file) catch {};
+    var ask: Ask = .{ .a = a, .io = io, .pushes = pushes, .heard = heard, .options = .{
         .argv = argv,
         .cwd = if (cwd) |path| .{ .path = path } else .inherit,
         .environ_map = plain,
@@ -149,7 +252,7 @@ pub fn run(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map
     return ask.ran;
 }
 
-/// Whether `url` is one bay fetches with git rather than Zig.
+/// Whether `url` is one git alone reaches, and Zig's own fetch does not.
 pub fn handles(url: []const u8) bool {
     return std.mem.startsWith(u8, url, "git+ssh://") or std.mem.startsWith(u8, url, "git+file://");
 }
@@ -250,6 +353,117 @@ pub fn fetch(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map
         .url = if (ref) |name| try a.print("git+{s}?ref={s}#{s}", .{ p.repository, name, commit }) else try a.print("git+{s}#{s}", .{ p.repository, commit }),
         .hash = hashed.hash,
     };
+}
+
+/// What became of a pin git was to bring (`bring`).
+pub const Brought = union(enum) {
+    /// In Zig's cache, at the hash it hashes to; `tree` is the package, in the scratch directory.
+    placed: struct { hash: []const u8, tree: []const u8 },
+    /// Not git's to bring: no git is here, or the URL names no commit.
+    not_here,
+    /// Zig's to fetch after all, and why.
+    declined: []const u8,
+};
+
+/// The package a `git+https://` (or `git+http://`) `url` pins at a commit, fetched with git, as
+/// `anyone` may read it, and kept in Zig's cache at `global` where it hashes to `hash`, or to anything where
+/// that is null. Whatever keeps git from it that is not the network (no git, a server that gives no
+/// commit by its id, a tree this disk cannot hold, another hash) leaves it to Zig, whose fetch
+/// judges the pin. A remote never reached or gone silent, asked `download.Retry`'s tries, is the end
+/// of it: Zig would wait on the same one.
+pub fn bring(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, global: []const u8, scratch: []const u8, url: []const u8, hash: ?[]const u8) !Brought {
+    const p = parts(url);
+    const commit = p.fragment orelse return .not_here;
+    if (!isCommit(commit)) return .not_here;
+    if (!try present(io, a, given)) return .not_here;
+    const environ = try anyone(a, given);
+    const repository = try std.Io.Dir.path.join(a, &.{ scratch, "repository" });
+    const files = try std.Io.Dir.path.join(a, &.{ scratch, "tree" });
+    try Io.Dir.cwd().deleteTree(io, scratch);
+    try Io.Dir.cwd().createDirPath(io, files);
+    try Io.Dir.cwd().createDirPath(io, repository);
+    const made = try status(io, a, environ, repository, &.{ "init", "--quiet", "--bare" });
+    if (made.code != 0) return .{ .declined = try a.print("git could not make a repository for it ({s})", .{lastLine(made.stderr)}) };
+    const fetched = try status(io, a, environ, repository, &.{ "fetch", "--quiet", "--no-tags", "--depth", "1", p.repository, commit });
+    if (fetched.code != 0) {
+        if (!unreached(fetched.stderr) and !silenced(fetched.stderr)) return .{ .declined = try a.print("git could not fetch it ({s})", .{lastLine(fetched.stderr)}) };
+        try say.relay(io, fetched.stderr);
+        try say.fail(io, "could not fetch {s}{s}: {s} was not reached or went silent, in each of {d} tries", .{ url, if (hash) |pinned| try a.print(", pinned as {s}", .{pinned}) else "", hostOf(p.repository), (download.Retry{}).tries });
+    }
+    checkout(io, a, environ, repository, commit, files) catch |err| switch (err) {
+        error.OutOfMemory, error.Canceled => |e| return e,
+        // Said already.
+        error.Reported => return .{ .declined = "its tree could not be written here" },
+        else => return .{ .declined = try a.print("its tree could not be written here ({t})", .{err}) },
+    };
+    const hashed = zig_store.hashTree(io, a, files) catch |err| switch (err) {
+        error.OutOfMemory, error.Canceled => |e| return e,
+        else => return .{ .declined = try a.print("its tree could not be hashed ({t})", .{err}) },
+    };
+    if (hash) |pinned| if (!std.mem.eql(u8, hashed.hash, pinned)) return .{ .declined = try a.print("git's copy of it hashes to {s}", .{hashed.hash}) };
+    try zig_store.place(io, a, global, files, hashed.hash);
+    return .{ .placed = .{ .hash = hashed.hash, .tree = files } };
+}
+
+/// `bring` of a `url` that may name a tag or a branch in place of a commit, or neither, which is
+/// the repository's head: with the URL Zig records for it. `not_here` for one with a `?ref=` and no
+/// commit, whose reading is Zig's.
+pub fn bringNamed(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, global: []const u8, scratch: []const u8, url: []const u8) !struct { url: []const u8, brought: Brought } {
+    const p = parts(url);
+    if (p.fragment != null and isCommit(p.fragment.?)) return .{ .url = url, .brought = try bring(io, a, given, global, scratch, url, null) };
+    if (p.fragment == null and p.ref != null) return .{ .url = url, .brought = .not_here };
+    if (!try present(io, a, given)) return .{ .url = url, .brought = .not_here };
+    const commit = try resolve(io, a, try anyone(a, given), p.repository, p.fragment orelse "HEAD");
+    const recorded = if (p.fragment) |ref| try a.print("git+{s}?ref={s}#{s}", .{ p.repository, ref, commit }) else try a.print("git+{s}#{s}", .{ p.repository, commit });
+    return .{ .url = recorded, .brought = try bring(io, a, given, global, scratch, recorded, null) };
+}
+
+/// Whether a git is here to run.
+fn present(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !bool {
+    const ran = intake.run(a, io, .{ .argv = &.{ "git", "--version" }, .environ_map = environ, .stdout_limit = .limited(4096), .stderr_limit = .limited(4096) }) catch |err| switch (err) {
+        error.OutOfMemory, error.Canceled => |e| return e,
+        else => return false,
+    };
+    return ran.term == .exited and ran.term.exited == 0;
+}
+
+/// `environ` for a git that reads a public pin over https as anyone may, as Zig's fetch does: no
+/// program is asked for a password, whatever the person's configuration names (`GIT_ASKPASS`, set
+/// and empty, stands before `core.askPass`) and none of its credential helpers (an empty
+/// `credential.helper` ends the list, set after whatever the environment sets already). It gives
+/// up a silent connection, and tidies no repository, as the one it fetches into is gone at once.
+fn anyone(a: std.mem.Allocator, environ: *const std.process.Environ.Map) !*const std.process.Environ.Map {
+    const reads = try unsilent(a, environ);
+    try reads.put("GIT_ASKPASS", "");
+    var set: u32 = std.fmt.parseInt(u16, environ.get("GIT_CONFIG_COUNT") orelse "", 10) catch 0;
+    for ([_][2][]const u8{ .{ "credential.helper", "" }, .{ "maintenance.auto", "false" } }) |one| {
+        try reads.put(try a.print("GIT_CONFIG_KEY_{d}", .{set}), one[0]);
+        try reads.put(try a.print("GIT_CONFIG_VALUE_{d}", .{set}), one[1]);
+        set += 1;
+    }
+    try reads.put("GIT_CONFIG_COUNT", try a.print("{d}", .{set}));
+    return reads;
+}
+
+/// The host of a repository's URL, for what bay says of it.
+fn hostOf(repository: []const u8) []const u8 {
+    const start = if (std.mem.find(u8, repository, "://")) |at| at + "://".len else 0;
+    const authority = repository[start .. std.mem.findScalarPos(u8, repository, start, '/') orelse repository.len];
+    return authority[if (std.mem.findScalarLast(u8, authority, '@')) |at| at + 1 else 0..];
+}
+
+/// The last line `text` holds that says something.
+fn lastLine(text: []const u8) []const u8 {
+    var last: []const u8 = "it said nothing";
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n");
+    while (lines.next()) |line| last = line;
+    return last;
+}
+
+test "a repository's host is what stands between its scheme and its path, without who asks" {
+    try std.testing.expectEqualStrings("github.com", hostOf("https://github.com/o/r"));
+    try std.testing.expectEqualStrings("127.0.0.1:8080", hostOf("http://me@127.0.0.1:8080/o/r"));
+    try std.testing.expectEqualStrings("example.org", hostOf("https://example.org"));
 }
 
 /// The repository's branches and tags, as `git ls-remote --heads --tags` prints them.
@@ -360,14 +574,16 @@ fn write(io: Io, a: std.mem.Allocator, listing: []const u8, out: Io.Dir, reader:
             error.OutsideTree => try say.fail(io, "the commit names a file outside its own tree, which no package may: {s}", .{line[(std.mem.findScalar(u8, line, '\t') orelse 0)..]}),
         };
         if (entry.kind == .submodule) continue;
-        const data = try reader.blob(entry.object);
         const path = entry.path.text;
         try written.append(a, path);
+        const data = try reader.blob(entry.object);
         if (entry.kind == .link) {
             const target = try aegis.input.Untrusted([]const u8).init(data).parse(tree.LinkTarget.Where{ .a = a, .link = path }, tree.LinkTarget.parse);
             try links.append(a, .{ .path = path, .target = target });
             continue;
         }
+        // Gone once written: a package may hold more than bay should.
+        defer reader.a.free(data);
         if (std.Io.Dir.path.dirname(path)) |parent| out.createDirPath(io, parent) catch |err| switch (err) {
             error.NotDir => try tree.oneName(io, path),
             else => |e| return e,
@@ -871,8 +1087,8 @@ test "a git fetching what bay reads runs an ssh that asks nothing where the pers
         }
     }.of;
 
-    // The history's fetch, where the person names no ssh: one that asks nothing.
-    try std.testing.expectEqualStrings("ssh -o ControlMaster=no -o BatchMode=yes", try sshOf(a, (try History.open(io, a, &environ, history_dir)).environ));
+    // The history's fetch, where the person names no ssh: one that asks nothing and gives a silent connection up.
+    try std.testing.expectEqualStrings("ssh -o ControlMaster=no -o BatchMode=yes -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4", try sshOf(a, (try History.open(io, a, &environ, history_dir)).environ));
     // A release's git: ssh as the person has it.
     try std.testing.expectEqualStrings("", try sshOf(a, &environ));
     // An ssh the person names is theirs, never replaced.
