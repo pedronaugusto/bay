@@ -72,7 +72,8 @@ pub const Options = struct {
     /// pins), gate them and push the branch with no tag.
     push_unreleased: bool = false,
     /// Commit and check (or gate), and push nothing: the commit waits, recorded, for a later
-    /// `bay release` (another person's, it may be) to land it without checking it again.
+    /// `bay release` (another person's, it may be) to land it without checking it again. A
+    /// train's: every version commit of the batch, each pinned at those before it (`Hold`).
     no_push: bool = false,
     /// With `push_unreleased`, push the commits with no tag whatever the section holds: a
     /// re-pin by `bay pin` alone, its entry left for the next release.
@@ -313,19 +314,197 @@ fn gatedPath(a: std.mem.Allocator, data: []const u8, git_dir: []const u8, tag: [
     return std.Io.Dir.path.join(a, &.{ data, "gated", &std.fmt.bytesToHex(digest, .lower), tag });
 }
 
-/// The commit a record at `path` holds, gated or checked green here; null where there is none.
-fn recorded(io: Io, a: std.mem.Allocator, path: []const u8) !?[]const u8 {
+/// What a record holds: a commit gated or checked green here and, where a train holds it
+/// (`Hold`), the hash Zig gives its package.
+const Recorded = struct { commit: []const u8, hash: ?[]const u8 };
+
+/// What the record at `path` holds; null where there is none.
+fn recorded(io: Io, a: std.mem.Allocator, path: []const u8) !?Recorded {
     const text = if (intake.readFile(io, Io.Dir.cwd(), path, a, .fromRaw(4096))) |taken| taken.readForParse() else |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
     var lines = std.mem.tokenizeAny(u8, text, "\r\n");
-    return lines.next();
+    return .{ .commit = lines.next() orelse return null, .hash = lines.next() };
 }
 
-fn record(io: Io, path: []const u8, commit: []const u8) !void {
+/// A version commit a train holds here (`bay --workspace release --no-push`) until a later one
+/// lands it: the record its check left (`gatedRecord`), with the hash Zig gives its package, by
+/// which the members after it pin it while no remote has it.
+const Hold = struct {
+    path: []const u8,
+    tag: []const u8,
+    version: std.SemanticVersion,
+    commit: []const u8,
+    hash: []const u8,
+
+    /// Whether `url` and `hash` pin what is held: its version's tag, its commit and its package.
+    fn is(hold: Hold, url: []const u8, hash: []const u8) bool {
+        const pin = git_source.releasePin(url) orelse return false;
+        return pin.version.order(hold.version) == .eq and std.mem.eql(u8, pin.commit, hold.commit) and std.mem.eql(u8, hash, hold.hash);
+    }
+};
+
+test "a pin is of what is held by its version, its commit and its hash, each of them" {
+    const at = "5d2a92141f0298d76dc5fd602526d55a62b4e11a";
+    const hold: Hold = .{ .path = "", .tag = "v0.2.0", .version = .{ .major = 0, .minor = 2, .patch = 0 }, .commit = at, .hash = "lib-0.2.0-x" };
+    try std.testing.expect(hold.is("git+https://example.org/lib?ref=v0.2.0#" ++ at, "lib-0.2.0-x"));
+    try std.testing.expect(!hold.is("git+https://example.org/lib?ref=v0.2.0#" ++ at, "lib-0.2.0-y"));
+    try std.testing.expect(!hold.is("git+https://example.org/lib?ref=v0.2.1#" ++ at, "lib-0.2.0-x"));
+    try std.testing.expect(!hold.is("git+https://example.org/lib?ref=v0.2.0#cfcf9dceb3ab6d5e5a198a0ac0784e2108251b9f", "lib-0.2.0-x"));
+    try std.testing.expect(!hold.is("git+https://example.org/lib#" ++ at, "lib-0.2.0-x"));
+}
+
+/// The version commits a train holds of the package in `c`, by its records; none where it holds
+/// none. A record of a check alone, which a landing that failed leaves, is none.
+fn holdsOf(c: Context) ![]const Hold {
+    const directory = std.Io.Dir.path.dirname(try gatedRecord(c, "v")).?; // safe: joined under bay's data directory
+    var dir = Io.Dir.cwd().openDir(c.io, directory, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    defer dir.close(c.io);
+    var holds: std.ArrayList(Hold) = .empty;
+    var entries = dir.iterate();
+    while (try entries.next(c.io)) |entry| {
+        const tag = try c.a.dupe(u8, entry.name);
+        const version = advertised.versionOf(.{ .name = tag, .commit = "" }) orelse continue;
+        const path = try std.Io.Dir.path.join(c.a, &.{ directory, tag });
+        const found = try recorded(c.io, c.a, path) orelse continue;
+        try holds.append(c.a, .{ .path = path, .tag = tag, .version = version, .commit = found.commit, .hash = found.hash orelse continue });
+    }
+    return holds.items;
+}
+
+/// Whether `version` of the package is tagged: here, as bay leaves the tag of each release it
+/// makes, or on its remote.
+fn isTagged(c: Context, version: std.SemanticVersion) !bool {
+    if (try taggedAs(c, version, .empty) != null) return true;
+    const up = try upstream(c);
+    return try taggedAs(c, version, try remoteTags(c, up.remote)) != null;
+}
+
+/// The global caches the members' Zigs read packages from, each once.
+fn cachesOf(c: Context, cars: []const each.Car) ![]const []const u8 {
+    var zigs: std.array_hash_map.String(void) = .empty;
+    for (cars) |car| try zigs.put(c.a, try toolchain.forPackage(c.io, c.a, c.environ, car.directory), {});
+    var caches: std.array_hash_map.String(void) = .empty;
+    for (zigs.keys()) |zig| try caches.put(c.a, try toolchain.globalCache(c.io, c.a, zig), {});
+    return caches.keys();
+}
+
+/// The package at `commit` of `member`'s own clone in each of `caches` that has it not as `hash`,
+/// or in all of them where that is null: the hash it has.
+fn keepIn(member: Context, caches: []const []const u8, commit: []const u8, hash: ?[]const u8) ![]const u8 {
+    const scratch = try std.Io.Dir.path.join(member.a, &.{ member.package, ".zig-cache", "bay", "held" });
+    const repository = try must(member, &.{ "rev-parse", "--absolute-git-dir" });
+    var kept = hash;
+    for (caches) |cache| {
+        if (hash) |wanted| {
+            if (Io.Dir.cwd().access(member.io, try std.Io.Dir.path.join(member.a, &.{ cache, "p", try member.a.print("{s}.tar.gz", .{wanted}) }), .{})) |_| continue else |err| switch (err) {
+                error.FileNotFound => {},
+                else => |e| return e,
+            }
+        }
+        const made = try git_source.placeFrom(member.io, member.a, member.environ, cache, scratch, repository, commit);
+        if (kept) |wanted| if (!std.mem.eql(u8, made, wanted))
+            try say.fail(member.io, "{s} at {s} is held as {s}, and hashes to {s} now: hold the batch again (bay --workspace release --no-push)", .{ member.package, commit[0..12], wanted, made });
+        kept = made;
+    }
+    return kept.?; // safe: a workspace's members have a Zig, and it a cache
+}
+
+/// What the workspace holds as a train begins, a list for each member, looked at together before
+/// anything is out, and each package held there for Zig to find (`keepIn`), as a cache is only a
+/// copy. A version tagged since is held no longer. Refused, every fault named, where the batch is
+/// not the one that was held: a commit its branch no longer has, or a pin on a version of a member
+/// that no tag names and that is not what is held of it. A train that holds (`no_push`) makes
+/// each record anew instead, so it drops the first and re-pins the second.
+fn heldBatch(c: Context, cars: []const each.Car, options: Options) ![]const []const Hold {
+    const holds = try c.a.alloc([]const Hold, cars.len);
+    var wrong: std.ArrayList([]const u8) = .empty;
+    var any = false;
+    for (cars, holds) |car, *held| {
+        const member = inMember(c, car);
+        var standing: std.ArrayList(Hold) = .empty;
+        for (try holdsOf(member)) |hold| {
+            const tagged = try isTagged(member, hold.version);
+            if (!tagged and (try git(member, &.{ "merge-base", "--is-ancestor", hold.commit, "HEAD" })).ok) {
+                try standing.append(c.a, hold);
+            } else if (tagged or options.no_push) {
+                if (!options.dry_run) try forget(c.io, hold.path);
+            } else try wrong.append(c.a, try c.a.print("{s}'s {s} was held at {s}, which its branch no longer has", .{ car.name, hold.tag, hold.commit[0..12] }));
+        }
+        held.* = standing.items;
+        if (standing.items.len != 0) any = true;
+    }
+    if (!options.no_push) for (cars) |car| {
+        const parsed = try manifest.parse(c.a, try read(inMember(c, car), "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{car.directory}));
+        for (parsed.lists(&manifest.Kind.graph)) |list| for (list) |dependency| {
+            const at = switch (dependency.source) {
+                .remote => |remote| remote,
+                .path => continue,
+            };
+            const pin = git_source.releasePin(at.url) orelse continue;
+            for (cars, holds) |other, held| {
+                if (!std.mem.eql(u8, other.name, dependency.name)) continue;
+                const is_held = for (held) |hold| {
+                    if (hold.is(at.url, at.hash)) break true;
+                } else false;
+                if (!is_held and !try isTagged(inMember(c, other), pin.version))
+                    try wrong.append(c.a, try c.a.print("{s} pins {s} {f} at {s}, which no tag names and which is not what is held of it here", .{ car.name, other.name, pin.version, pin.commit[0..@min(12, pin.commit.len)] }));
+            }
+        };
+    };
+    if (wrong.items.len != 0) try say.fail(c.io, "{s}: nothing moved; hold the batch again (bay --workspace release --no-push), which makes its version commits and their records agree, then release it", .{try listed(c.a, wrong.items)});
+    if (!any) return holds;
+    const caches = try cachesOf(c, cars);
+    for (cars, holds) |car, held| for (held) |hold| {
+        _ = try keepIn(inMember(c, car), caches, hold.commit, hold.hash);
+    };
+    if (!options.no_push) try datedBefore(c, cars, holds);
+    return holds;
+}
+
+/// Names the held members whose version is dated another day than today, before any is out: a
+/// version's date is the day its commit was made, and only whoever releases can say it matters.
+fn datedBefore(c: Context, cars: []const each.Car, holds: []const []const Hold) !void {
+    const day = try today(c.a, c.io);
+    var dated: std.ArrayList([]const u8) = .empty;
+    for (cars, holds) |car, held| {
+        if (held.len == 0) continue;
+        const log = try read(inMember(c, car), "CHANGELOG.md") orelse continue;
+        for (held) |hold| {
+            const on = changelog.releasedOn(log, hold.version) orelse continue;
+            if (!std.mem.eql(u8, on, day)) try dated.append(c.a, try c.a.print("{s} {f} is dated {s}", .{ car.name, hold.version, on }));
+        }
+    }
+    if (dated.items.len != 0) try say.note(c.io, "{s}, the day it was held, and today is {s}: it goes out so; to date one today, take its version commit back and hold the batch again", .{ try listed(c.a, dated.items), day });
+}
+
+/// The version commit `made` of `member` held: its package in `caches`, its hash recorded beside
+/// the commit, and no other version of it held. What the members after it pin.
+fn holdPackage(member: Context, caches: []const []const u8, made: Made) !Made {
+    const path = try gatedRecord(member, made.tag);
+    const known: ?[]const u8 = if (try recorded(member.io, member.a, path)) |found| (if (std.mem.eql(u8, found.commit, made.commit)) found.hash else null) else null;
+    var held = made;
+    held.hash = try keepIn(member, caches, made.commit, known);
+    for (try holdsOf(member)) |hold| if (!std.mem.eql(u8, hold.tag, made.tag)) try forget(member.io, hold.path);
+    try record(member.io, path, try member.a.print("{s}\n{s}\n", .{ made.commit, held.hash.? })); // safe: set above
+    return held;
+}
+
+/// `c` in a member's directory.
+fn inMember(c: Context, car: each.Car) Context {
+    var member = c;
+    member.package = car.directory;
+    return member;
+}
+
+/// Records `text` at `path`: the commit, and below it, for one a train holds, its package's hash.
+fn record(io: Io, path: []const u8, text: []const u8) !void {
     try Io.Dir.cwd().createDirPath(io, std.Io.Dir.path.dirname(path).?);
-    _ = try airlock.writeFile(io, Io.Dir.cwd(), path, commit, .{});
+    _ = try airlock.writeFile(io, Io.Dir.cwd(), path, text, .{});
 }
 
 fn forget(io: Io, path: []const u8) !void {
@@ -517,7 +696,7 @@ fn releaseOne(c: Context, options: Options) !Outcome {
     const landed = switch (try land(c, options, &.{}, &.{})) {
         .nothing => return .nothing,
         .pushed => return .pushed,
-        .held => |version| return .{ .held = version },
+        .held => |made| return .{ .held = made.version },
         .landed => |landed| landed,
     };
     _ = try tagLanded(landed);
@@ -541,7 +720,17 @@ const Landed = struct {
 
 /// What landing a package did: nothing; its commits pushed with no release (development pins
 /// alone); its version commit made and checked and held here (`no_push`); or landed.
-const Landing = union(enum) { nothing, pushed, held: std.SemanticVersion, landed: Landed };
+const Landing = union(enum) { nothing, pushed, held: Made, landed: Landed };
+
+/// A version commit as the members after it in a train pin it.
+const Made = struct {
+    version: std.SemanticVersion,
+    tag: []const u8,
+    commit: []const u8,
+    /// Its package's hash, for one held here, which no remote gives yet; null for one landed,
+    /// which is pinned as it is fetched.
+    hash: ?[]const u8 = null,
+};
 
 /// The package's version commit made (its section cut, unless a release under way already
 /// made it), proved (where GitHub's runs prove it, by its base's runs and as its base cut;
@@ -629,9 +818,9 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
         try say.fail(c.io, "{s} at {s} is not {s}'s head cut: {s}. Its runs there ran none of it: land it on {s} first, its runs green there, then release; nothing was landed or tagged, and {s} is back at {s}", .{ plan.tag, commit[0..12], up.onto, why, up.onto, up.branch, plan.start[0..12] });
     };
     const gated = try gatedRecord(c, plan.tag);
-    const held = try recorded(c.io, c.a, gated);
-    if (held != null and std.mem.eql(u8, held.?, commit)) {
-        try say.note(c.io, "{s} at {s} was {s} green here; landing it", .{ plan.tag, commit[0..12], if (hosted != null) "checked" else "gated" });
+    const checked: ?Recorded = if (try recorded(c.io, c.a, gated)) |found| (if (std.mem.eql(u8, found.commit, commit)) found else null) else null;
+    if (checked != null) {
+        try say.note(c.io, "{s} at {s} was {s} green here{s}", .{ plan.tag, commit[0..12], if (hosted != null) "checked" else "gated", if (options.no_push) "" else "; landing it" });
     } else {
         // Configured and built, as every landing is: what it pins fetched, both builds
         // configured, and its check step built; a train's where its plan built it.
@@ -649,13 +838,14 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
     }
     if (options.no_push) {
         try say.note(c.io, "{s} at {s} is {s} green and held here: bay release lands it, with no check again", .{ plan.tag, commit[0..12], if (hosted != null) "checked" else "gated" });
-        return .{ .held = plan.version };
+        return .{ .held = .{ .version = plan.version, .tag = plan.tag, .commit = commit } };
     }
     if (!remote_has_branch or !std.mem.eql(u8, commit, try must(c, &.{ "rev-parse", up.tracking }))) {
         try push(c, up, commit, null);
         try say.note(c.io, "{s}'s version commit {s} landed on {s}", .{ plan.tag, commit[0..12], up.onto });
     }
-    try forget(c.io, gated);
+    // One a train held is what the pins of it name until its tag is out (`tagLanded`).
+    if (checked == null or checked.?.hash == null) try forget(c.io, gated);
     const proved: Proof = if (runs) |pages| .{ .runs = pages } else .gated;
     return .{ .landed = .{ .member = c, .up = up, .version = plan.version, .tag = plan.tag, .commit = commit, .proof = proved } };
 }
@@ -950,6 +1140,7 @@ fn tagLanded(landed: Landed) !?LeftSite {
         .gated => null,
     } });
     try say.note(c.io, "released {s} {s} at {s}: the tag {s} on {s}", .{ parsed.name, landed.tag, landed.commit[0..12], landed.tag, landed.up.remote });
+    for (try holdsOf(c)) |hold| try forget(c.io, hold.path);
     // The tag is out, and never moves: a GitHub Release that cannot be finished now (its dist
     // build, GitHub's answer) is said and left for `bay release` at the tag, and the release
     // stands, so a train goes on to the members that pin it.
@@ -2228,6 +2419,13 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
 ///    after it, checked and pushed with no tag.
 /// A member that fails stops the members that depend on it; every other member goes on, as its
 /// release stands alone.
+///
+/// With `no_push` nothing leaves the machine: each version commit is made and checked as above and
+/// held (`Hold`), the next member pinned at it by the hash its own clone gives, and a member whose
+/// development pins alone moved keeps that commit for the run that lands it. The next train
+/// without it lands and tags them in that order, checking none again (`heldBatch`), and makes the
+/// closing pass, whose pins name tags. A member changed meanwhile, on top of its version commit or
+/// cut again, is checked again, and the members after it re-pinned onto it, on top of theirs.
 pub fn train(c: Context, options: Options) !u8 {
     const directories = try workspace.all(c.io, c.a, c.package) orelse try say.fail(c.io, "no {s} here or in any directory above", .{workspace.file_name});
     const cars = try each.train(c.io, c.a, directories);
@@ -2237,42 +2435,64 @@ pub fn train(c: Context, options: Options) !u8 {
     // run makes its release commits in the copies a running train builds its own in.
     var held = try lock.hold(c.io, c.a, c.environ, .train, (try workspace.fileOf(c.io, c.a, c.package)).?); // safe: `all` found it above
     defer held.release(c.io);
-    if (options.dry_run) return trainPlan(c, cars, options);
+    if (options.dry_run) return trainPlan(c, cars, try heldBatch(c, cars, options), options);
     for (cars) |car| {
-        var member = c;
-        member.package = car.directory;
-        _ = releasable(member) catch |err| switch (err) {
+        _ = releasable(inMember(c, car)) catch |err| switch (err) {
             error.Reported => try say.fail(c.io, "{s}: the train would stop at it, so nothing moved", .{car.name}),
             else => return err,
         };
     }
+    const holds = try heldBatch(c, cars, options);
     // The batch, built once in the workspace at the commits it releases: the plan, each
     // member's release commit made in a copy with the pins the train writes, and built. A member
     // built in its own tree would still pin the members before it where it stands, and a pin
     // below one's tree is two copies of it in one build.
-    _ = trainPlan(c, cars, options) catch |err| switch (err) {
+    _ = trainPlan(c, cars, holds, options) catch |err| switch (err) {
         error.Reported => try say.fail(c.io, "the plan stops above: nothing moved", .{}),
         else => return err,
     };
     const done = try c.a.alloc(Done, cars.len);
     const landed = try c.a.alloc(?Landed, cars.len);
     @memset(landed, null);
+    // The version commits the members after them pin, landed or held.
+    const batch = try c.a.alloc(?Made, cars.len);
+    @memset(batch, null);
+    const caches: []const []const u8 = if (options.no_push) try cachesOf(c, cars) else &.{};
     const sites = try c.a.alloc(?LeftSite, cars.len);
     @memset(sites, null);
     const made = try c.a.alloc(bool, cars.len);
     @memset(made, false);
     // Each member proved before it lands (`land`), then tagged at once: the batch members it
     // pins at their version commits came before it in the order, and are tagged.
-    for (cars, done, landed, made, sites) |car, *outcome, *one, *is_made, *left| {
+    for (cars, done, landed, batch, made, sites) |car, *outcome, *one, *as, *is_made, *left| {
         outcome.* = for (car.needs) |need| {
             if (done[need] == .failed or done[need] == .skipped) {
                 try say.note(c.io, "{s}: skipped, since {s} did not release", .{ car.name, cars[need].name });
                 break .skipped;
             }
-        } else try landCar(c, cars, landed, made, car, one);
+        } else switch (try landCar(c, cars, batch, made, car, options)) {
+            .landed => |l| landed: {
+                one.* = l;
+                as.* = .{ .version = l.version, .tag = l.tag, .commit = l.commit };
+                break :landed .landed;
+            },
+            .held => |kept| held: {
+                as.* = holdPackage(inMember(c, car), caches, kept) catch |err| switch (err) {
+                    error.Reported => {
+                        try say.note(c.io, "{s}: {s} is made at {s} and not held: hold the batch again", .{ car.name, kept.tag, kept.commit[0..12] });
+                        break :held .failed;
+                    },
+                    else => return err,
+                };
+                break :held .held;
+            },
+            .pushed => .pushed,
+            .nothing => .nothing,
+            .failed => .failed,
+        };
         // Built from its tree by the members after it once its version commit is made, as they
         // pin it there; any other member builds at their pins.
-        is_made.* = outcome.* == .landed;
+        is_made.* = outcome.* == .landed or outcome.* == .held;
         if (outcome.* == .landed) outcome.* = if (tagLanded(one.*.?)) |site| released: { // safe: landed
             left.* = site;
             break :released .released;
@@ -2283,30 +2503,34 @@ pub fn train(c: Context, options: Options) !u8 {
     }
     // A development pin that would close a ring is left out of the order (a tool developed
     // with a release of a member that ships it): its member went first, and now pins the
-    // release made after it, checked and pushed with no tag.
+    // release made after it, checked and pushed with no tag. Held, there is no release to pin yet.
     const released = try c.a.alloc(bool, cars.len);
     for (released, done) |*is, outcome| is.* = outcome == .released;
-    for (cars, done) |car, *outcome| {
+    if (!options.no_push) for (cars, done) |car, *outcome| {
         if (outcome.* != .released and outcome.* != .pushed and outcome.* != .nothing) continue;
         if (try closingTurn(c, cars, released, car)) |again| {
             if (again == .failed or outcome.* != .released) outcome.* = again;
         }
-    }
+    };
     try warmMoved(c, cars, done, account);
     var failed = false;
-    for (cars, done, landed, sites) |car, outcome, one, left| {
+    var held_any = false;
+    for (cars, done, landed, batch, sites) |car, outcome, one, as, left| {
         switch (outcome) {
+            .held => try say.note(c.io, "{s}: held {s} at {s}", .{ car.name, as.?.tag, as.?.commit[0..12] }), // safe: held
             .released => try say.note(c.io, "{s}: released {s}{s}", .{ car.name, one.?.tag, if (left) |site| try c.a.print(", without {s}: its runs' is of {s}", .{ site_name, site.version }) else "" }),
             else => try say.note(c.io, "{s}: {t}", .{ car.name, outcome }),
         }
         switch (outcome) {
             .released, .pushed, .nothing => {},
+            .held => held_any = true,
             .landed => unreachable, // unreachable: every landed head is tagged, or failed at its tag
             .failed, .skipped => failed = true,
         }
     }
+    if (held_any) try say.note(c.io, "nothing was pushed: bay --workspace release lands and tags what is held, in this order, and checks none of it again", .{});
     // Every member released: the plan's builds are not needed again.
-    if (!failed) try Io.Dir.cwd().deleteTree(c.io, try provenDirectory(c));
+    if (!failed and !options.no_push) try Io.Dir.cwd().deleteTree(c.io, try provenDirectory(c));
     return if (failed) 1 else 0;
 }
 
@@ -2315,6 +2539,8 @@ const Done = enum {
     released,
     /// Its version commit proved and landed, its tag next.
     landed,
+    /// Its version commit checked and held here (`Hold`), for a later train to land.
+    held,
     /// Its development pins pushed, with no release.
     pushed,
     nothing,
@@ -2327,7 +2553,7 @@ const Done = enum {
 /// may be, is left as it is, nothing written in it. One that fails after that is put back where
 /// it was, nothing of it pushed: bay's own commits and writes there undone (`backAt`, `putBack`),
 /// and every other change in its tree kept.
-fn landCar(c: Context, cars: []const each.Car, landed: []const ?Landed, made: []const bool, car: each.Car, out: *?Landed) !Done {
+fn landCar(c: Context, cars: []const each.Car, batch: []const ?Made, made: []const bool, car: each.Car, options: Options) !union(enum) { nothing, pushed, failed, held: Made, landed: Landed } {
     const member = try pinnedFor(c, cars, car, made);
     try say.note(c.io, "{s}: {s}", .{ car.name, car.directory });
     const up, _ = releasable(member) catch |err| switch (err) {
@@ -2338,66 +2564,68 @@ fn landCar(c: Context, cars: []const each.Car, landed: []const ?Landed, made: []
         else => return err,
     };
     const start = try startOf(member, up);
-    const outcome = landMember(member, up, cars, landed, made) catch |err| switch (err) {
+    const outcome = landMember(member, up, cars, batch, made, options) catch |err| switch (err) {
         error.Reported => {
             try backAt(member, up, car.name, start, "nothing of it");
             return .failed;
         },
         else => return err,
     };
-    return switch (outcome) {
-        .nothing => .nothing,
-        .pushed => .pushed,
-        .held => unreachable, // unreachable: a train lands each member before the next pins it
-        .landed => |l| landed: {
-            out.* = l;
-            break :landed .landed;
+    switch (outcome) {
+        .nothing => {
+            const head = try must(member, &.{ "rev-parse", "HEAD" });
+            if (options.no_push and !std.mem.eql(u8, head, start.head)) try say.note(c.io, "{s}: its development pins are moved at {s}, which waits here: the train that lands the batch checks it and pushes it with no tag", .{ car.name, head[0..12] });
+            return .nothing;
         },
-    };
+        .pushed => return .pushed,
+        .held => |held| return .{ .held = held },
+        .landed => |l| return .{ .landed = l },
+    }
 }
 
 /// The member pinned at the batch's version commits and at the releases there are (`bay tidy`,
 /// its normal dependencies' moved versions named in its CHANGELOG, committed), then landed. `up`
 /// is where it goes (`releasable`).
-fn landMember(member: Context, up: Upstream, cars: []const each.Car, landed: []const ?Landed, made: []const bool) !Landing {
+fn landMember(member: Context, up: Upstream, cars: []const each.Car, made_before: []const ?Made, made: []const bool, options: Options) !Landing {
     const before_text = try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package});
     // A release under way names its re-pins in its own section, which it takes its changes
     // in (`land`); any other in [Unreleased].
     const into = try underWay(member, up, before_text);
     // The remote was read since the tree was found clean.
     try unchanged(member);
-    const batch = pinnedInBatch(member, cars, landed, before_text, into) catch |err| {
+    const batch = pinnedInBatch(member, cars, made_before, before_text, into) catch |err| {
         try putBack(member);
         return err;
     };
     const now = try manifest.parse(member.a, try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package}));
     try pinsFetchable(member, now, cars, made);
-    return land(member, .{ .push_unreleased = true, .as_planned = true }, batch, cars);
+    return land(member, .{ .push_unreleased = !options.no_push, .no_push = options.no_push, .as_planned = true }, batch, cars);
 }
 
 /// The member's pins moved onto the batch (`repinOntoBatch`) and tidied, and what moved
 /// committed (`committed`); its tree is clean before.
-fn pinnedInBatch(member: Context, cars: []const each.Car, landed: []const ?Landed, before_text: [:0]const u8, into: ?std.SemanticVersion) ![]const Released {
-    const batch = try repinOntoBatch(member, cars, landed);
+fn pinnedInBatch(member: Context, cars: []const each.Car, made: []const ?Made, before_text: [:0]const u8, into: ?std.SemanticVersion) ![]const Released {
+    const batch = try repinOntoBatch(member, cars, made);
     try bayIn(member, &.{"tidy"});
     _ = try committed(member, before_text, into);
     return batch;
 }
 
-/// Each pin, normal or development, of a batch member whose version commit landed, moved onto
-/// that commit as its tag will name it (`<repository>?ref=v<X>#<commit>`): the hash Zig records
-/// for the commit, from `bay add`, and the ref beside it, which Zig never reads (it fetches the
+/// Each pin, normal or development, of a batch member whose version commit landed or is held, moved
+/// onto that commit as its tag will name it (`<repository>?ref=v<X>#<commit>`): the hash Zig records
+/// for the commit, from `bay add`, or for one held, which no remote gives, the hash its clone gave
+/// (`holdPackage`); and the ref beside it, which Zig never reads (it fetches the
 /// commit) and the tag's pin carries. A tool's pin stays: the member is developed with the
 /// release it names, a batch member or not. The batch members pinned, for the release checks to
 /// wait on their tags.
-fn repinOntoBatch(member: Context, cars: []const each.Car, landed: []const ?Landed) ![]const Released {
+fn repinOntoBatch(member: Context, cars: []const each.Car, made: []const ?Made) ![]const Released {
     const a = member.a;
     const parsed = try manifest.parse(a, try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package}));
     var batch: std.ArrayList(Released) = .empty;
-    for (cars, landed) |other, maybe| {
+    for (cars, made) |other, maybe| {
         const l = maybe orelse continue;
         if (std.mem.eql(u8, other.directory, member.package)) continue;
-        for (parsed.lists(&manifest.Kind.graph)) |list| for (list) |dependency| {
+        for (manifest.Kind.graph) |kind| for (parsed.list(kind)) |dependency| {
             if (!std.mem.eql(u8, dependency.name, other.name)) continue;
             const url = switch (dependency.source) {
                 .remote => |remote| remote.url,
@@ -2407,6 +2635,14 @@ fn repinOntoBatch(member: Context, cars: []const each.Car, landed: []const ?Land
             const base = url[0 .. std.mem.findAny(u8, url, "?#") orelse url.len];
             const target = try a.print("{s}?ref={s}#{s}", .{ base, l.tag, l.commit });
             if (std.mem.eql(u8, url, target)) continue;
+            if (l.hash) |hash| {
+                var held = dependency;
+                held.source = .{ .remote = .{ .url = target, .hash = hash } };
+                const text = try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package});
+                try write(member, "build.zig.zon", try manifest.put(a, text, kind, held));
+                try say.note(member.io, "{s}: pins {s} at {s}, held here at {s}", .{ parsed.name, dependency.name, l.tag, l.commit[0..12] });
+                continue;
+            }
             const source = try a.print("{s}#{s}", .{ base, l.commit });
             try bayIn(member, &.{ "add", "--no-tidy", "--name", dependency.name, source });
             const text = try read(member, "build.zig.zon") orelse try say.fail(member.io, "no build.zig.zon in {s}", .{member.package});
@@ -2862,7 +3098,7 @@ fn reached(c: Context, cars: []const each.Car) ![]const []const []const u8 {
 /// pass moves after it. A dry run says beside that which members the run would refuse in their
 /// turn for what GitHub holds of them now (`refusedInTurn`), and is 1 where it would refuse one;
 /// the run's own plan leaves that to each member's turn, as the others go on without it.
-fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
+fn trainPlan(c: Context, cars: []const each.Car, holds: []const []const Hold, options: Options) !u8 {
     try say.out(c.io, "first: this plan, each member's release commit made in a copy with the pins the train writes and built in the workspace (bay fetch, bay check); nothing moves before every one builds\n", .{});
     const versions = try c.a.alloc(?std.SemanticVersion, cars.len);
     @memset(versions, null);
@@ -2871,7 +3107,8 @@ fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
     // Where a car with no runs on GitHub to prove it is gated, as `land` gates it.
     var gated: std.Io.Writer.Allocating = .init(c.a);
     try gated.writer.writeAll("here");
-    for (try machines.load(c.io, c.a, c.environ)) |machine| try gated.writer.print(", on {s}", .{machine.name});
+    const gate_machines = try machines.load(c.io, c.a, c.environ);
+    for (gate_machines) |machine| try gated.writer.print(", on {s}", .{machine.name});
     const developed_with = try c.a.alloc([]const manifest.Dependency, cars.len);
     // Each member's version commit as the plan reads it, set in its turn (`Commits`).
     const commits = try c.a.alloc(Commits, cars.len);
@@ -2882,6 +3119,9 @@ fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
     // The members a dry run finds the run would release nothing of.
     const stopped = try c.a.alloc(bool, cars.len);
     @memset(stopped, false);
+    // The members held here as they stand, on members so held: checked already, so not built again.
+    const as_held = try c.a.alloc(bool, cars.len);
+    @memset(as_held, false);
     for (cars, versions, developed_with, 1..) |car, *version, *dev, number| {
         // In its turn, the members the plan releases before it are at their tags, their trees;
         // the rest build at its pins (`pinnedFor`), as the run builds them.
@@ -2935,7 +3175,10 @@ fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
             // them (`committed`).
             renamed = try movedVersions(c.a, before.normal, after.normal, cars, car.needs, versions);
             version.* = current;
-            try say.out(c.io, ": under way at HEAD, its version commit made", .{});
+            as_held[number - 1] = std.mem.eql(u8, before_text, after_text) and for (car.needs) |need| {
+                if (versions[need] != null and !as_held[need]) break false;
+            } else heldAt(holds[number - 1], try must(member, &.{ "rev-parse", "HEAD" }));
+            try say.out(c.io, ": {s}", .{if (as_held[number - 1]) "held here at HEAD, checked already" else "under way at HEAD, its version commit made"});
             if (renamed.len != 0) try say.out(c.io, ", and pins {s} in its section", .{try listed(c.a, renamed)});
         } else if (change != .none) {
             version.* = nextVersion(current, change, history);
@@ -2964,22 +3207,34 @@ fn trainPlan(c: Context, cars: []const each.Car, options: Options) !u8 {
             };
         }
         if (version.* != null or developed.items.len != 0) try resolvesAsReleased(c, zig, car, after, cars, versions, commits, number);
+        if (options.no_push and version.* != null and gate_machines.len != 0 and try hostedOf(member, up) == null) try pinsLanded(c, cars, car, versions, gate_machines[0].name);
         const at: Cut = if (under_way) .under_way else .cut;
-        try builds.append(c.a, .{ .planned = planned, .after_text = after_text, .log = log, .shipped = if (under_way) renamed else shipped.items, .version = version.*, .at = at, .reaches = reaches[number - 1] });
-        try planThen(c, member, up, version.*, if (under_way) .under_way else .cut, developed.items.len != 0, gated.written());
-        if (options.dry_run) stopped[number - 1] = try wouldStop(c, member, up, landed, before, after, cars, car, versions, stopped, version.*);
+        try builds.append(c.a, .{ .planned = planned, .after_text = after_text, .log = log, .shipped = if (under_way) renamed else shipped.items, .version = if (as_held[number - 1]) null else version.*, .at = at, .reaches = reaches[number - 1] });
+        try planThen(c, member, up, version.*, at, developed.items.len != 0, gated.written(), .{ .no_push = options.no_push, .as_held = as_held[number - 1] });
+        if (options.dry_run) stopped[number - 1] = try wouldStop(c, member, up, landed, before, after, cars, car, versions, stopped, version.*, options.no_push);
     }
     try planBuilds(c, cars, builds.items, kept, options.jobs);
-    try closingPlan(c, cars, versions, developed_with);
+    try closingPlan(c, cars, versions, developed_with, options.no_push);
     return if (std.mem.findScalar(bool, stopped, true) != null) 1 else 0;
+}
+
+/// Refuses `car` where it pins a version the train holds here: `machine` gates it as well and
+/// fetches its pins, and a version held here is on no remote.
+fn pinsLanded(c: Context, cars: []const each.Car, car: each.Car, versions: []const ?std.SemanticVersion, machine: []const u8) !void {
+    for (car.needs) |need| if (versions[need]) |held|
+        try say.fail(c.io, "{s}: it is gated on {s} (machines.zon) as well, which could not fetch its pin of {s} {f}, held here and on no remote: nothing moved. Land {s} {f} first, then hold {s}", .{ car.name, machine, cars[need].name, held, cars[need].name, held, car.name });
 }
 
 /// Tells what a member's turn does once its pins are moved: what makes its version commit, what
 /// proves it and where it lands; for one that releases nothing and `develops` with pins the
-/// train moves, how that is checked and pushed. `gated` names where a gate runs.
-fn planThen(c: Context, member: Context, up: Upstream, version: ?std.SemanticVersion, at: Cut, develops: bool, gated: []const u8) !void {
+/// train moves, how that is checked and pushed. `gated` names where a gate runs. A train that
+/// holds (`no_push`) leaves its landing, its tag and its runs to the one that lands it; one
+/// `as_held` is not checked again.
+fn planThen(c: Context, member: Context, up: Upstream, version: ?std.SemanticVersion, at: Cut, develops: bool, gated: []const u8, how: struct { no_push: bool, as_held: bool }) !void {
+    if (how.as_held) return say.out(c.io, "   then: {s}\n", .{if (how.no_push) "held as it is" else try c.a.print("landed on {s} and tagged, with no check again", .{up.onto})});
     const hosted = if (version != null or develops) try hostedOf(member, up) else null;
     if (version) |v| {
+        if (how.no_push) return say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; v{f} {s}; configured and built here (bay fetch, bay check){s} and held here for a later bay --workspace release\n", .{ v, if (at == .under_way) "taken up at HEAD, never cut again" else "written from its section and committed", if (hosted == null) try c.a.print(", gated {s},", .{gated}) else "" });
         // Proved before it is built where runs prove it; gated once built where none do.
         const proved: []const u8, const gated_here: []const u8 = if (hosted) |h|
             .{ try c.a.print("; proved by every job of its release tier green on GitHub ({s}), in any run, on {s}'s head, which it is cut from", .{ h.repository, up.onto }), "," }
@@ -2991,6 +3246,8 @@ fn planThen(c: Context, member: Context, up: Upstream, version: ?std.SemanticVer
         };
         try say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; {s}{s}; configured and built here (bay fetch, bay check){s} landed on {s} and tagged\n", .{ made_how, proved, gated_here, up.onto });
         if (hosted != null and at == .cut) try say.out(c.io, "   its GitHub Release goes out without a {s} its runs offer, which is of the version before {f}. {s}\n", .{ site_name, v, site_advice });
+    } else if (develops and how.no_push) {
+        try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with, and left here for the train that lands them\n", .{});
     } else if (develops) {
         try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (hosted == null) try c.a.print(", gated {s},", .{gated}) else "", up.onto });
     } else try say.out(c.io, "   then: nothing\n", .{});
@@ -2998,14 +3255,14 @@ fn planThen(c: Context, member: Context, up: Upstream, version: ?std.SemanticVer
 
 /// Whether the train would release nothing of `car` though the plan releases it at `version`,
 /// which it says: a member it needs is `stopped`, or its turn would refuse it (`refusedInTurn`).
-fn wouldStop(c: Context, member: Context, up: Upstream, landed: bool, before: manifest.Manifest, after: manifest.Manifest, cars: []const each.Car, car: each.Car, versions: []const ?std.SemanticVersion, stopped: []const bool, version: ?std.SemanticVersion) !bool {
+fn wouldStop(c: Context, member: Context, up: Upstream, landed: bool, before: manifest.Manifest, after: manifest.Manifest, cars: []const each.Car, car: each.Car, versions: []const ?std.SemanticVersion, stopped: []const bool, version: ?std.SemanticVersion, no_push: bool) !bool {
     for (car.needs) |need| {
         if (!stopped[need]) continue;
         try say.note(c.io, "{s}: the train would skip it, since {s} would not release", .{ car.name, cars[need].name });
         return true;
     }
     const v = version orelse return false;
-    refusedInTurn(member, up, landed, try tagName(c, v), before, after, cars, versions) catch |err| switch (err) {
+    refusedInTurn(member, up, landed, try tagName(c, v), before, after, cars, versions, no_push) catch |err| switch (err) {
         error.Reported => {
             try say.note(c.io, "{s}: the train would refuse it in its turn, as said above, and go on with every member that does not depend on it", .{car.name});
             return true;
@@ -3020,13 +3277,14 @@ fn wouldStop(c: Context, member: Context, up: Upstream, landed: bool, before: ma
 /// its own head more than that base cut; or a pin the train moves, `before` to `after` or onto a
 /// member released before it (`versions`), from a commit other than the one it moves onto cut. A
 /// member's version commit is not made yet: it is that member's head cut, so the head stands for
-/// it. Nothing for a member no runs prove: it is gated in its turn.
-fn refusedInTurn(member: Context, up: Upstream, landed: bool, tag: []const u8, before: manifest.Manifest, after: manifest.Manifest, cars: []const each.Car, versions: []const ?std.SemanticVersion) !void {
+/// it. Nothing for a member no runs prove: it is gated in its turn. A train that holds (`no_push`)
+/// leaves the runs to the one that lands it.
+fn refusedInTurn(member: Context, up: Upstream, landed: bool, tag: []const u8, before: manifest.Manifest, after: manifest.Manifest, cars: []const each.Car, versions: []const ?std.SemanticVersion, no_push: bool) !void {
     const c = member;
     const hosted = try hostedOf(member, up) orelse return;
     const base: ?[]const u8 = if (landed) try must(member, &.{ "rev-parse", up.tracking }) else null;
-    _ = try baseRuns(member, hosted, up, base, tag);
-    const from = base.?; // safe: `baseRuns` refuses a package with none
+    if (!no_push) _ = try baseRuns(member, hosted, up, base, tag);
+    const from = base orelse try say.fail(c.io, "{s} would be cut from {s}'s head, and nothing of it is there: land it there first", .{ tag, up.onto });
     if (try cutFrom(member, from, try must(member, &.{ "rev-parse", "HEAD" }), cars)) |why|
         try say.fail(c.io, "{s} would be cut from {s}'s head {s}, and HEAD is more than that: {s}. Land it there first, its runs green, then release", .{ tag, up.onto, from[0..12], why });
     const pins: MemberPins = .{ .c = member, .members = cars };
@@ -3206,7 +3464,7 @@ fn refusedAsRun(c: Context, name: []const u8, history: History, current: std.Sem
 /// its `generate` refuses with the new release (a config key a new preflight no longer knows)
 /// stops the plan, not the train after its releases are pushed. `versions` are the releases the
 /// plan makes, `developed_with` each member's development pins once tidied.
-fn closingPlan(c: Context, cars: []const each.Car, versions: []const ?std.SemanticVersion, developed_with: []const []const manifest.Dependency) !void {
+fn closingPlan(c: Context, cars: []const each.Car, versions: []const ?std.SemanticVersion, developed_with: []const []const manifest.Dependency, no_push: bool) !void {
     const all_released = try c.a.alloc(bool, cars.len);
     for (all_released, versions) |*released, v| released.* = v != null;
     for (cars, developed_with) |car, dev| {
@@ -3217,7 +3475,7 @@ fn closingPlan(c: Context, cars: []const each.Car, versions: []const ?std.Semant
             for (car.needs) |need| {
                 if (std.mem.eql(u8, cars[need].name, later.name)) break;
             } else {
-                try say.out(c.io, "then {s} develops with {s} {f}, checked here and pushed with no tag\n", .{ car.name, later.name, v });
+                try say.out(c.io, "then {s} develops with {s} {f}, checked here and pushed with no tag{s}\n", .{ car.name, later.name, v, if (no_push) ", once the batch is landed" else "" });
                 closing = true;
             }
         }
@@ -3227,6 +3485,12 @@ fn closingPlan(c: Context, cars: []const each.Car, versions: []const ?std.Semant
             else => return err,
         };
     }
+}
+
+/// Whether one of `held` is at `commit`.
+fn heldAt(held: []const Hold, commit: []const u8) bool {
+    for (held) |hold| if (std.mem.eql(u8, hold.commit, commit)) return true;
+    return false;
 }
 
 fn pinned(dependencies: []const manifest.Dependency, name: []const u8) bool {
@@ -3381,7 +3645,14 @@ test "a checked commit is recorded per repository and tag in bay's data director
     try std.testing.expect(std.mem.startsWith(u8, here, data));
     try std.testing.expect(try recorded(std.testing.io, a, here) == null);
     try record(std.testing.io, here, "0123456789abcdef0123456789abcdef01234567");
-    try std.testing.expectEqualStrings("0123456789abcdef0123456789abcdef01234567", (try recorded(std.testing.io, a, here)).?);
+    const checked = (try recorded(std.testing.io, a, here)).?;
+    try std.testing.expectEqualStrings("0123456789abcdef0123456789abcdef01234567", checked.commit);
+    try std.testing.expectEqual(null, checked.hash);
+    // A held one has its package's hash on a second line.
+    try record(std.testing.io, here, "0123456789abcdef0123456789abcdef01234567\nb-0.2.0-hash\n");
+    const held = (try recorded(std.testing.io, a, here)).?;
+    try std.testing.expectEqualStrings("0123456789abcdef0123456789abcdef01234567", held.commit);
+    try std.testing.expectEqualStrings("b-0.2.0-hash", held.hash.?);
     // Another repository's gate says nothing of this one.
     try std.testing.expect(try recorded(std.testing.io, a, there) == null);
     try forget(std.testing.io, here);

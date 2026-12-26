@@ -379,6 +379,21 @@ pub fn fetch(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map
     };
 }
 
+/// The package at `commit` of the repository whose git directory is `repository`, a clone on this
+/// machine, kept in Zig's cache at `global` through a directory at `scratch`, as a fetch of that
+/// commit from its remote keeps it (`fetch`), and the hash it has: for a commit no remote holds
+/// yet, which nothing could fetch.
+pub fn placeFrom(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, global: []const u8, scratch: []const u8, repository: []const u8, commit: []const u8) ![]const u8 {
+    try Io.Dir.cwd().deleteTree(io, scratch);
+    try Io.Dir.cwd().createDirPath(io, scratch);
+    try checkout(io, a, environ, repository, commit, scratch);
+    const hashed = zig_store.hashTree(io, a, scratch) catch |err|
+        try say.fail(io, "{s} at {s} is not a package Zig can hash: {t}", .{ repository, commit, err });
+    try zig_store.place(io, a, global, scratch, hashed.hash);
+    try Io.Dir.cwd().deleteTree(io, scratch);
+    return hashed.hash;
+}
+
 /// What became of a pin git was to bring (`bring`).
 pub const Brought = union(enum) {
     /// In Zig's cache, at the hash it hashes to; `tree` is the package, in the scratch directory.

@@ -233,6 +233,22 @@ else reads them, and `bay audit releases` checks that it was so.
   queued or in progress. With no `runners.zon` there is no count to hold it to, and dispatching all at once would queue
   jobs GitHub later cancels unrun: each run waits until those before it list their jobs and none is queued. One train at
   a time on the machine takes the `release_queue` lock.
+- **A held train**, `bay --workspace release --no-push`: the batch made and checked, and none of it out until someone
+  says so. Each version commit stays on its local branch, and the record its check leaves in bay's data directory has a
+  second line, the hash Zig gives its package. The member after it pins the version's tag, that commit and that hash,
+  byte for byte the pin the tag will make, though no remote could give it: bay writes the commit's tree into Zig's
+  global cache from the member's own clone. The cache is only a copy, so each train puts back what is missing there and
+  holds it to the recorded hash. The train that lands the batch checks none of it again: the runs of each base are read
+  then, and each member is pushed, tagged and its record dropped in its turn, once its tag is out. Before the first push
+  the batch is read whole, as one refused halfway would leave half of it out: each recorded commit is its branch's head
+  or below it, and each pin on a member's version that no tag names is that member's record, commit and hash. So
+  another clone, which holds no record, lands none of it. A version is dated the day it was cut; one of another day is
+  named and goes out as it is, as only whoever releases can say whether it matters. A member changed meanwhile is
+  checked at its new head, its record replaced, and the members after it re-pinned on top of their version commits;
+  nothing is reset. Development pins alone wait as a commit, and the closing pass is the landing train's, as its pins
+  name tags. A held version is a pin's only inside such a train: a tool's pin, which no train moves and which is no
+  edge of its order, is refused on one, and so is a member that a machine in `machines.zon` would gate as well, which
+  could not fetch what it pins.
 - **One package onto one release**, `bay pin <dependency> <version>`: pinned at the tag and tidied, the re-pin named
   and committed as the train does, then released when the section held entries before it; a re-pin alone is checked
   and pushed untagged, its entry waiting for the next release. A package whose releases GitHub's runs prove is pushed

@@ -456,6 +456,18 @@ before any commit; `bay release --no-push` commits and checks (or gates), and ho
 commit for a later `bay release`, someone else's it may be, to land without checking it
 again.
 
+`bay --workspace release --no-push` holds a train the same way: each member's version
+commit is made and checked in order and stays on its local branch, the members after it
+pinned at it, and nothing is pushed. `bay --workspace release` in the same clones then
+lands and tags them in that order, checking none again. A held package is on no remote, so
+bay puts it in Zig's cache from its own clone, and again if the cache was cleared. To
+change a member meanwhile, commit on top of its version commit or cut it again, and run
+`--no-push` once more: it is checked again and the members after it are moved onto it.
+Before the first push the batch is looked at whole: a version commit its branch no longer
+has, or a pin on a version that is neither tagged nor held as pinned, stops it, and a
+version dated another day than today is named. A tool's pin moves in no train, so one on a
+held version is refused.
+
 It refuses a tree with changes, a branch behind its remote, a branch with no upstream that
 more than one remote could take, a branch that would go anywhere but the remote's default
 branch, a remote that is not SSH, a package in a workspace with
@@ -605,7 +617,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay audit releases` | Each release tag of the package's GitHub repository, checked as `bay release` makes it: annotated, its `Proved-by` lines naming green runs of one commit that ran every job of its release tier, that commit the tagged one or in its history, its GitHub Release naming them; fails on any tag that falls short |
 | `bay vendor` | Every package the graph and each tool's read and the builds take on this host, into `zig-pkg`; `--all-hosts`, every package any host's build may ask for |
 | `bay release [--dry-run] [--no-push]` | Release the package from its CHANGELOG's `[Unreleased]` section: proved by every job of its release tier green on GitHub, in any run, on the head it is cut from where its `ci/plan.json` has that tier (else gated here and on the machines in `machines.zon`), the version commit configured and built here and landed, and its tag pushed on it over SSH |
-| `bay --workspace release` | Release every member that changed as one batch: version commits landed in dependency order, each pinned at those before it, proved by the green runs of the head it is cut from (or its own gate here) and tagged before the members that pin it |
+| `bay --workspace release [--dry-run] [--no-push]` | Release every member that changed as one batch: version commits landed in dependency order, each pinned at those before it, proved by the green runs of the head it is cut from (or its own gate here) and tagged before the members that pin it; `--no-push` makes and checks them all and holds them here for the next one to land |
 | `bay pin [--dry-run] <dependency> <version>` | Move the package onto the release of a dependency or a tool: pinned, named in the CHANGELOG, committed, checked and pushed; released when `[Unreleased]` held entries before, unless GitHub's runs prove its releases: `bay release` follows once theirs are green |
 | `bay locate [--dev]` | The package's directory, or its development build's root |
 | `bay fetch` | Fetch what both builds take on this host, lazy dependencies their configuration asks for included, and the packages the tools are built from |

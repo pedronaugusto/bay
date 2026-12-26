@@ -7,6 +7,11 @@
 - `bay release` keeps the README's install lines: every `<repository>?ref=v<version>` of the package's own repository in
   the README.md beside its manifest names the version it releases, in the version commit, a dry run's copy and a train's
   plan. The commit is still its base cut on GitHub with that change and no other in the README.
+- `bay --workspace release --no-push` holds a whole train: every version commit is made, checked and left on its local
+  branch, each member pinned at the version commits held before it, and nothing is pushed. The next `bay --workspace
+  release` lands and tags them in order and checks none again. Before the first push it looks at the whole batch and
+  stops where a member was cut again or a pin names something else than what is held, and it names each version dated
+  another day than today. Held again after a change, only the changed member and those after it are checked again.
 
 ### Changed
 

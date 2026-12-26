@@ -165,7 +165,7 @@ const Release = struct {
         .about = "Release the package: the version its CHANGELOG's [Unreleased] section makes, committed as its version commit. Where its ci/plan.json (preflight's) has a release tier and it is on GitHub, it is proved by every job of its release tier green, in any run, on the default branch's head it is cut from, and must be that head with only its .version, its CHANGELOG's cut and, in a train, the batch's pins moved; it is configured and built here (bay fetch, bay check), landed on the default branch and tagged with an annotated tag naming those runs; otherwise it is gated here and on the machines in bay's machines.zon, then landed and tagged. Pushes go over SSH; on GitHub, its release is published with the section as its notes and, where the build has a dist step, the programs it makes and their SHA256SUMS. At a detached HEAD the remote's tag of its version names, it finishes that release's GitHub Release, wherever the remote's branches stand. GITHUB_TOKEN, else gh's login, authorizes GitHub",
         .options = .{
             .dry_run = .{ .help = "Print the version, the section as it will be written and the plan, and configure the version commit in a copy of the package; change nothing in it" },
-            .no_push = .{ .help = "Commit and check (or gate), and push nothing: the commit is held here for a later bay release to land without checking it again" },
+            .no_push = .{ .help = "Commit and check (or gate), and push nothing: the commit is held here for a later bay release to land without checking it again. With --workspace, every version commit of the batch, each pinned at those before it" },
             .gate_bundle = .{ .hidden = true, .value_name = "DIRECTORY", .help = "A machine's side of a release: the commit on stdin, gated in a repository at DIRECTORY" },
             .plan_member = .{ .hidden = true, .value_name = "SPEC", .help = "A train's plan's build of one member, as the plan wrote it at SPEC" },
             .package = .{ .hidden = true, .help = "With --gate-bundle, the package's directory in the repository" },
@@ -517,9 +517,8 @@ fn releaseCommand(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Ma
         return 0;
     }
     if (cli.workspace) {
-        if (args.no_push) try say.fail(io, "a train lands each version commit before the next member pins it: --no-push is for one package", .{});
         const here = try Io.Dir.cwd().realPathFileAlloc(io, ".", a);
-        return release.train(.{ .io = io, .a = a, .environ = environ, .package = here }, .{ .dry_run = args.dry_run, .jobs = try each.jobsAtOnce(io, environ, cli.jobs) });
+        return release.train(.{ .io = io, .a = a, .environ = environ, .package = here }, .{ .dry_run = args.dry_run, .no_push = args.no_push, .jobs = try each.jobsAtOnce(io, environ, cli.jobs) });
     }
     _ = try release.run(.{ .io = io, .a = a, .environ = environ, .package = try findPackage(io, a) }, .{ .dry_run = args.dry_run, .no_push = args.no_push });
     return 0;

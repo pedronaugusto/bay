@@ -174,6 +174,25 @@ pub fn released(text: []const u8, version: std.SemanticVersion) ?[]const u8 {
     return std.mem.trim(u8, text[range.start..range.end], " \t\r\n");
 }
 
+/// The day the heading of release `version`'s section says (`## [1.2.0] - 2026-12-20`), as it is
+/// written. Null where no section releases it, or its heading says none.
+pub fn releasedOn(text: []const u8, version: std.SemanticVersion) ?[]const u8 {
+    const range = findReleased(text, version) orelse return null;
+    const end = std.mem.findScalarPos(u8, text, range.heading, '\n') orelse text.len;
+    const line = text[range.heading..end];
+    const close = std.mem.findScalar(u8, line, ']') orelse return null;
+    var words = std.mem.tokenizeAny(u8, line[close + 1 ..], " \t\r");
+    if (!std.mem.eql(u8, words.next() orelse return null, "-")) return null;
+    return words.next();
+}
+
+test "a release's day is the one its heading says" {
+    const text = "# Changelog\n\n## [Unreleased]\n\n## [0.3.0] - 2026-12-20\r\n\n### Added\n\n- A step.\n\n## [0.2.0]\n";
+    try std.testing.expectEqualStrings("2026-12-20", releasedOn(text, .{ .major = 0, .minor = 3, .patch = 0 }).?);
+    try std.testing.expectEqual(null, releasedOn(text, .{ .major = 0, .minor = 2, .patch = 0 }));
+    try std.testing.expectEqual(null, releasedOn(text, .{ .major = 0, .minor = 4, .patch = 0 }));
+}
+
 /// The anchor GitHub gives the heading of release `version`'s section where it shows `text`
 /// (CHANGELOG.md at a tag), so a link reaches the section: `0300---2026-12-20` for
 /// `## [0.30.0] - 2026-12-20`. Null where no section releases it.
