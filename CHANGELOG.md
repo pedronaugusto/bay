@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-26
+
 ### Changed
 
 - A package pinned at a commit (`git+https://…#<commit>`) is fetched with git where there is one, and an archive by bay
