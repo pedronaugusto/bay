@@ -174,7 +174,7 @@
         {
           "name": "installs, prebuilts and workspaces end to end (windows-latest)",
           "os": "windows-latest",
-          "work": "f73ceec228e333b354c56b67a139b971f568ab8a1d5e188d199955ff37d12a1c"
+          "work": "91543e58c160cbaaea0a9a05f92a4f36c53ddf35e8369dfa113eb2ae9f7b2cd6"
         },
         {
           "name": "releases end to end",
@@ -182,9 +182,9 @@
           "work": "dd55a1226a8b992402960a94f7481d26d5f621e77c2f34e250c15554f1b07141"
         },
         {
-          "name": "trains end to end",
+          "name": "releases and trains end to end",
           "os": "windows-latest",
-          "work": "80b2ef84e077438722116a349a20b2037180a612274d61df93dbd3cd393bcdb5"
+          "work": "c0e0fd7051cf93870d966298b2fcdca3d593e6dc9b70f939fee15084375e573a"
         },
         {
           "name": "train plans end to end",

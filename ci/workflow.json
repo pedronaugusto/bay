@@ -39,19 +39,8 @@
       ]
     },
     {
-      "name": "releases end to end on Windows",
-      "step": "test-releases",
-      "os": [
-        "windows-latest"
-      ],
-      "tiers": [
-        "nightly"
-      ],
-      "within": "installs, prebuilts and workspaces end to end (windows-latest)"
-    },
-    {
-      "name": "trains end to end",
-      "step": "test-trains",
+      "name": "releases and trains end to end",
+      "step": "test-releases-trains",
       "os": [
         "windows-latest"
       ],

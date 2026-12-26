@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The nightly runs the releases and the trains on Windows at once, in one job (`bay test-releases-trains`), and the
+  installs, prebuilts and workspaces in a job that holds nothing else.
+
 ## [0.5.1] - 2026-12-26
 
 ### Changed

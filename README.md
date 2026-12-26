@@ -692,7 +692,8 @@ or a bay that does, which the nightly runs under ThreadSanitizer. `bay test
 `bay test-release` has four parts, which the nightly runs as jobs: `test-installs`
 (installs, prebuilts and workspaces), `test-releases` (one package's releases, and the
 trains that are stopped or met by another), `test-trains` and `test-plans` (a train's plan).
-Linux and Windows run all four. macOS runs the first two, where files, links, processes and
+Linux and Windows run all four, Windows the releases and the trains at once in one job
+(`test-releases-trains`). macOS runs the first two, where files, links, processes and
 locks are met: bay's own code asks for Windows and never for macOS, so the order a train
 builds and pushes in is the same there as on Linux.
 

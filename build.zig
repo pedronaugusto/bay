@@ -134,6 +134,12 @@ pub fn dev(b: *std.Build, tools: type) void {
         .plans = b.step("test-plans", "Run test-release's plans of a train"),
     };
     for ([_]*std.Build.Step{ release_parts.installs, release_parts.releases, release_parts.trains, release_parts.plans }) |part| release_tests.dependOn(part);
+    // Windows runs the releases and the trains in one job, at once: each keeps little more than one
+    // of the machine's four cores busy, and one after the other they outlast a job (10 and 7 minutes
+    // on a slow machine, nightly 51925244979).
+    const releases_and_trains = b.step("test-releases-trains", "Run test-releases and test-trains at once, as the nightly does on Windows");
+    releases_and_trains.dependOn(release_parts.releases);
+    releases_and_trains.dependOn(release_parts.trains);
     // The thread check (`-Dci-tsan`, hardened-tsan's) takes `test-threads` for `test`: what it leaves
     // out has one thread in every process (`quiet_roots`), so ThreadSanitizer had nothing to compare
     // there, and with it the run took up to 2,035 s of tests and outgrew its job (nightly
