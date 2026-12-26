@@ -1705,7 +1705,7 @@ test {
     _ = @import("github.zig");
     _ = graph;
     _ = install;
-    _ = @import("readme_install.zig");
+    _ = @import("page_lines.zig");
     _ = @import("intake.zig");
     _ = licenses;
     _ = audit;

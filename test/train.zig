@@ -750,6 +750,51 @@ fn expectNothingOut(w: *World, mains: [3][]const u8, version: []const u8) !void 
     }
 }
 
+test "one train releases a member and another whose landed head pins it at the commit it is cut from, each on its own base's runs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var w: World = try .init(a);
+    defer w.deinit();
+    // b's change needs core's, which is in no release: b's landed head pins core's landed head.
+    try w.package("core", "0.1.0", "");
+    const bare_core = try onGitHub(&w, "core");
+    try w.package("b", "0.1.0", "");
+    const bare_b = try onGitHub(&w, "b");
+    try w.change("core", "### Fixed\n\n- A fix.\n");
+    try w.git("core", &.{ "push", "--quiet", "origin", "main" });
+    const core_base = try w.head("core");
+    const core_url = try std.mem.replaceOwned(u8, a, bare_core, "\\", "/");
+    try std.testing.expect(succeeded(try w.f.bay("b", &.{ "add", try a.print("git+file://{s}{s}#{s}", .{ if (core_url[0] == '/') "" else "/", core_url, core_base }) })));
+    try w.git("b", &.{ "add", "." });
+    try w.git("b", &.{ "commit", "--quiet", "-m", "Develop with core's base" });
+    try w.change("b", "### Fixed\n\n- A fix.\n");
+    try w.git("b", &.{ "push", "--quiet", "origin", "main" });
+    const b_base = try w.head("b");
+    try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
+    var fake: FakeGitHub = try .init(w.f.io);
+    defer fake.server.deinit(w.f.io);
+    const routes = try std.mem.concat(a, FakeGitHub.Route, &.{
+        try trainRoutes(a, "core", 11, green, try std.fs.path.join(a, &.{ bare_core, "refs", "heads", "main" })),
+        try trainRoutes(a, "b", 21, green, try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "main" })),
+    });
+    // The plan takes the pin as the train moves it; the run releases both.
+    const dry = try fake.routed(&w, ".", &.{ "--workspace", "release", "--dry-run" }, "t", routes);
+    if (!succeeded(dry)) std.debug.print("the plan refused:\n{s}\n", .{dry.stderr});
+    try std.testing.expect(succeeded(dry));
+    try std.testing.expectEqualStrings(b_base, try w.head("b"));
+    const train = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", routes);
+    if (!succeeded(train)) std.debug.print("the train refused:\n{s}\n", .{train.stderr});
+    try std.testing.expect(succeeded(train));
+    const core_released = try w.head("core");
+    try std.testing.expectEqualStrings(core_base, try w.out("core", &.{ "rev-parse", "HEAD~1" }));
+    try std.testing.expectEqualStrings(core_released, try w.remoteAt("core", "refs/tags/v0.1.1"));
+    try std.testing.expectEqualStrings(try w.head("b"), try w.remoteAt("b", "refs/tags/v0.1.1"));
+    try w.git("b", &.{ "merge-base", "--is-ancestor", b_base, "v0.1.1" });
+    try expectContains(try w.read("b", "build.zig.zon"), try a.print("?ref=v0.1.1#{s}\"", .{core_released}));
+    try std.testing.expectEqualStrings("v0.1.1\n\nProved-by: https://github.com/o/b/actions/runs/21\nProved-by: https://github.com/o/b/actions/runs/23", try w.out("b", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v0.1.1" }));
+}
+
 test "a train held with --no-push puts nothing on a remote, each member pinned at the one held before it, and the next train lands and tags them and checks none again" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

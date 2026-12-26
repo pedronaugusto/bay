@@ -4,7 +4,7 @@
 //! head of its default branch, whose green runs, of whatever tiers, ran every job of its release
 //! tier between them (`proving`). Its version commit is that head cut (`notCut`): every file the
 //! same but the manifest's `.version`, the CHANGELOG's `[Unreleased]` section become the
-//! version's, the version the README's install lines name, and, in a train, each pin of a workspace member moved from a commit onto that
+//! version's, the version its pages' install lines name, and, in a train, each pin of a workspace member moved from a commit onto that
 //! commit cut. So no run is made for a release: what its runs ran is what it tags, as Go and
 //! Rust release a commit their CI ran green. The tiers, their jobs and the artifact a tier's green
 //! run leaves are the plan's (`ci/plan.json`, `plan.zig`) as it is at the base, and a run counts
@@ -42,7 +42,7 @@ const say = @import("say.zig");
 const changelog = @import("changelog.zig");
 const manifest = @import("manifest.zig");
 const git_source = @import("git.zig");
-const readme_install = @import("readme_install.zig");
+const page_lines = @import("page_lines.zig");
 const plan_file = @import("plan.zig");
 const runners = @import("runners.zig");
 
@@ -685,23 +685,20 @@ pub const Changed = struct {
     pub const File = struct { mode: []const u8, bytes: [:0]const u8 };
 };
 
-/// The page a package's install lines are on, beside its manifest.
-pub const readme = "README.md";
-
 /// What a version commit is held to be its base cut to.
 pub const Cut = struct {
     version: std.SemanticVersion,
     /// The package's directory from the top of the repository, `""` or ending in `/`.
     prefix: []const u8 = "",
-    /// The package's own repository, which its README's install lines name; null where its clone
+    /// The package's own repository, which its pages' install lines name; null where its clone
     /// does not say, and then no line of it moves.
     repository: ?[]const u8 = null,
 };
 
 /// Null where the version commit, whose changes from its base are `changed`, is that base cut
 /// as `cut` says: the package's manifest changes its `.version`, its CHANGELOG.md changes only
-/// its `[Unreleased]` section and the version's (`changelog.outsideCut`), its README, where it
-/// changes, only the version its install lines name (`readme_install.at`), and any pin that moves,
+/// its `[Unreleased]` section and the version's (`changelog.outsideCut`), each page
+/// (`page_lines.isPage`) only the version its install lines name (`page_lines.at`), and any pin that moves,
 /// moves from a commit onto that commit cut (`pins.moved(name, from, onto)`, null where it is,
 /// else why not), every file that names the pin's URL, hash or commit naming the new ones in
 /// their place (a nested manifest, the ci.yml that names the preflight it pins). Such a pin is
@@ -711,7 +708,6 @@ pub fn notCut(a: std.mem.Allocator, changed: []const Changed, cut: Cut, pins: an
     const version = cut.version;
     const manifest_path = try a.print("{s}build.zig.zon", .{cut.prefix});
     const log_path = try a.print("{s}CHANGELOG.md", .{cut.prefix});
-    const page_path = try a.print("{s}{s}", .{ cut.prefix, readme });
     var moves: std.ArrayList([2][]const u8) = .empty;
     for (changed) |one| if (std.mem.eql(u8, one.path, manifest_path)) {
         const base = one.base orelse return try a.print("{s} is not in the base", .{manifest_path});
@@ -738,10 +734,10 @@ pub fn notCut(a: std.mem.Allocator, changed: []const Changed, cut: Cut, pins: an
                 return try a.print("{s} changes more than its [Unreleased] section and [{f}]'s", .{ log_path, version });
             continue;
         }
-        const repository = if (std.mem.eql(u8, one.path, page_path)) cut.repository else null;
+        const repository = if (std.mem.startsWith(u8, one.path, cut.prefix) and page_lines.isPage(one.path[cut.prefix.len..])) cut.repository else null;
         var expected: []const u8 = if (std.mem.eql(u8, one.path, manifest_path))
             try manifest.setVersion(a, base.bytes, version)
-        else if (repository) |own| try readme_install.at(a, base.bytes, own, version) else base.bytes;
+        else if (repository) |own| try page_lines.at(a, base.bytes, own, version) else base.bytes;
         for (moves.items) |move| expected = try std.mem.replaceOwned(u8, a, expected, move[0], move[1]);
         if (!std.mem.eql(u8, expected, head.bytes)) return try a.print("{s} changes more than {s}", .{ one.path, if (std.mem.eql(u8, one.path, manifest_path)) "its .version and the pins it moves" else if (repository != null) "the version its install lines name" else if (moves.items.len != 0) "the pins it names" else "nothing" });
     }
@@ -846,13 +842,13 @@ test "a version commit is its base cut where it changes only the .version and th
     try std.testing.expect(try notCut(a, &.{ .{ .path = "pkg/CHANGELOG.md", .base = file(log), .head = file(try a.dupeSentinel(u8, cut_log, 0)) }, .{ .path = "pkg/build.zig.zon", .base = file(zon), .head = file(cut_zon) } }, .{ .version = version, .prefix = "pkg/" }, no_pins) == null);
 }
 
-test "a version commit is its base cut where its README changes only the version its own install lines name" {
+test "a version commit is its base cut where its pages change only the version their own install lines name" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const to: Cut = .{ .version = .{ .major = 1, .minor = 1, .patch = 0 }, .repository = "git@github.com:o/h.git" };
-    const base = "`bay install git+https://github.com/o/h?ref=v1.0.0`, beside git+https://github.com/o/k?ref=v1.0.0\n";
-    const moved = "`bay install git+https://github.com/o/h?ref=v1.1.0`, beside git+https://github.com/o/k?ref=v1.0.0\n";
+    const base = "`bay install git+https://github.com/o/h#v1.0.0`, beside git+https://github.com/o/k#v1.0.0\n";
+    const moved = "`bay install git+https://github.com/o/h#v1.1.0`, beside git+https://github.com/o/k#v1.0.0\n";
     const page = struct {
         fn of(path: []const u8, head: [:0]const u8) [1]Changed {
             return .{.{ .path = path, .base = .{ .mode = "100644", .bytes = base }, .head = .{ .mode = "100644", .bytes = head } }};
@@ -865,11 +861,16 @@ test "a version commit is its base cut where its README changes only the version
     // Any other byte, another version, another repository's line: not the base cut.
     for ([_][:0]const u8{
         moved ++ "\n",
-        "`bay install git+https://github.com/o/h?ref=v1.2.0`, beside git+https://github.com/o/k?ref=v1.0.0\n",
-        "`bay install git+https://github.com/o/h?ref=v1.1.0`, beside git+https://github.com/o/k?ref=v1.1.0\n",
+        "`bay install git+https://github.com/o/h#v1.2.0`, beside git+https://github.com/o/k#v1.0.0\n",
+        "`bay install git+https://github.com/o/h#v1.1.0`, beside git+https://github.com/o/k#v1.1.0\n",
     }) |head| try std.testing.expectEqualStrings("README.md changes more than the version its install lines name", (try notCut(a, &page("README.md", head), to, no_pins)).?);
-    // A page that is not the package's own, and one whose repository its clone does not name.
-    try std.testing.expectEqualStrings("docs/README.md changes more than nothing", (try notCut(a, &page("docs/README.md", moved), to, no_pins)).?);
+    // A page below docs/ is as the README is; what is elsewhere, or no Markdown, is no page.
+    try std.testing.expect(try notCut(a, &page("docs/manual/start.md", moved), to, no_pins) == null);
+    try std.testing.expect(try notCut(a, &page("pkg/docs/start.md", moved), below, no_pins) == null);
+    for ([_][]const u8{ "examples/README.md", "docs/start.txt" }) |path|
+        try std.testing.expectEqualStrings(try a.print("{s} changes more than nothing", .{path}), (try notCut(a, &page(path, moved), to, no_pins)).?);
+    try std.testing.expectEqualStrings("docs/start.md changes more than nothing", (try notCut(a, &page("docs/start.md", moved), below, no_pins)).?);
+    // One whose repository its clone does not name.
     try std.testing.expectEqualStrings("README.md changes more than nothing", (try notCut(a, &page("README.md", moved), .{ .version = to.version }, no_pins)).?);
 }
 

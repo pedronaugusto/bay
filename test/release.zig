@@ -52,8 +52,13 @@ test "a release cuts the section, gates that commit, and pushes the branch and i
     var w: World = try .init(arena.allocator());
     defer w.deinit();
     try w.package("lib", "0.1.0", "");
-    // Its README installs it, and another package, at a release of the same number.
-    try w.f.write("lib", "README.md", try w.f.a.print("bay install {s}?ref=v0.1.0\nbay install {s}?ref=v0.1.0\n", .{ try w.installUrl("lib"), try w.installUrl("other") }));
+    // Its pages install it, and another package, at a release of the same number; a file beside them is no page.
+    const pages = [_][]const u8{ "README.md", "docs/manual/start.md" };
+    const installs = try w.f.a.print("bay install {s}#v0.1.0\nbay install {s}#v0.1.0\n", .{ try w.installUrl("lib"), try w.installUrl("other") });
+    for (pages ++ [_][]const u8{"examples/README.md"}) |page| try w.f.write("lib", page, installs);
+    // Nor is a link one: what it leads to is not the page's alone.
+    const linked = @import("builtin").os.tag != .windows;
+    if (linked) try w.f.tmp.dir.symLink(w.f.io, "../examples/README.md", "lib/docs/linked.md", .{});
     try w.change("lib", "### Fixed\n\n- A fix.\n");
     // Released from a branch named other than the one it moves on the remote.
     try w.git("lib", &.{ "branch", "-m", "main", "road" });
@@ -67,8 +72,10 @@ test "a release cuts the section, gates that commit, and pushes the branch and i
     try std.testing.expectEqualStrings(before, try w.out("lib", &.{ "rev-parse", "HEAD^" }));
     try std.testing.expectEqualStrings("Release v0.1.1", try w.out("lib", &.{ "log", "-1", "--format=%s" }));
     try expectContains(try w.read("lib", "build.zig.zon"), ".version = \"0.1.1\"");
-    // The line of its own names the release it is in; the other's stays.
-    try std.testing.expectEqualStrings(try w.f.a.print("bay install {s}?ref=v0.1.1\nbay install {s}?ref=v0.1.0\n", .{ try w.installUrl("lib"), try w.installUrl("other") }), try w.read("lib", "README.md"));
+    // A page's line of its own names the release it is in; the other's stays, and so does what is no page.
+    for (pages) |page| try std.testing.expectEqualStrings(try w.f.a.print("bay install {s}#v0.1.1\nbay install {s}#v0.1.0\n", .{ try w.installUrl("lib"), try w.installUrl("other") }), try w.read("lib", page));
+    try std.testing.expectEqualStrings(installs, try w.read("lib", "examples/README.md"));
+    if (linked) try std.testing.expect(std.mem.startsWith(u8, try w.out("lib", &.{ "ls-tree", "HEAD", "docs/linked.md" }), "120000 "));
     try expectContains(try w.read("lib", "CHANGELOG.md"), try w.f.a.print("## [Unreleased]\n\n## [0.1.1] - {s}\n\n### Fixed\n\n- A fix.\n\n## [0.1.0]", .{try today(w.f.a)}));
     // The gate saw that commit, once; the remote holds it as main and as the tag, and so does the clone.
     try std.testing.expectEqual(1, try w.gated(commit));
@@ -873,7 +880,7 @@ test "a release on GitHub is proved by every job of its release tier green on th
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     // The change landed on main, as every change lands before a release: its runs are there.
-    try w.f.write("h", "README.md", "bay install git+https://github.com/o/h?ref=v1.0.0\n");
+    for ([_][]const u8{ "README.md", "docs/start.md" }) |path| try w.f.write("h", path, "bay install git+https://github.com/o/h#v1.0.0\n");
     try w.change("h", "### Added\n\n- A step.\n");
     try w.git("h", &.{ "push", "--quiet", "origin", "main" });
     var base = try w.head("h");
@@ -950,8 +957,8 @@ test "a release on GitHub is proved by every job of its release tier green on th
     const commit = try w.head("h");
     try std.testing.expectEqualStrings(base, try w.out("h", &.{ "rev-parse", "HEAD~1" }));
     try std.testing.expectEqualStrings("Release v1.1.0", try w.out("h", &.{ "log", "-1", "--format=%s" }));
-    // Its README's install line names it, and is part of the cut.
-    try std.testing.expectEqualStrings("bay install git+https://github.com/o/h?ref=v1.1.0", try w.out("h", &.{ "show", "v1.1.0:README.md" }));
+    // Its pages' install lines name it, and are part of the cut.
+    for ([_][]const u8{ "v1.1.0:README.md", "v1.1.0:docs/start.md" }) |path| try std.testing.expectEqualStrings("bay install git+https://github.com/o/h#v1.1.0", try w.out("h", &.{ "show", path }));
     try std.testing.expectEqualStrings(commit, try w.remoteAt("h", "refs/heads/main"));
     try std.testing.expectEqualStrings(commit, try w.remoteAt("h", "refs/tags/v1.1.0"));
     try std.testing.expectEqualStrings("v1.1.0\n\nProved-by: https://github.com/o/h/actions/runs/11\nProved-by: https://github.com/o/h/actions/runs/13", try w.out("h", &.{ "for-each-ref", "--format=%(contents)", "refs/tags/v1.1.0" }));
@@ -1491,11 +1498,11 @@ test "a dry run makes the release commit in a copy at its version and builds it,
     // A build that reads the manifest's version alone configures at any: the plan passes, and
     // the copy goes. Its `generate` asks git where it stands, as preflight's does, and is
     // refused anywhere but at its repository's top: each copy is a repository of its own.
-    // It holds the README's install line to the manifest's version, as a lint does.
+    // It holds its pages' install lines to the manifest's version, as a lint does.
     const page_check =
         \\comptime {
         \\    const version = @import("build.zig.zon").version;
-        \\    if (std.mem.find(u8, @embedFile("README.md"), "?ref=v" ++ version) == null) @compileError("README.md installs a release other than " ++ version);
+        \\    for (.{ "README.md", "docs/start.md" }) |page| if (std.mem.find(u8, @embedFile(page), "#v" ++ version) == null) @compileError(page ++ " installs a release other than " ++ version);
         \\}
         \\
     ;
@@ -1508,7 +1515,7 @@ test "a dry run makes the release commit in a copy at its version and builds it,
         \\    generated.step.dependOn(&where.step);
         \\
     ++ generate_line));
-    try w.f.write("lib", "README.md", try w.f.a.print("bay install {s}?ref=v0.1.0\n", .{try w.installUrl("lib")}));
+    for ([_][]const u8{ "README.md", "docs/start.md" }) |path| try w.f.write("lib", path, try w.f.a.print("bay install {s}#v0.1.0\n", .{try w.installUrl("lib")}));
     try w.git("lib", &.{ "rm", "--quiet", "version.zig" });
     try w.git("lib", &.{ "add", "." });
     try w.git("lib", &.{ "commit", "--quiet", "-m", "The manifest's version alone" });

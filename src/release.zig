@@ -9,7 +9,7 @@
 //! (`proof.proving`): its ci run and nightly run where they hold them between them,
 //! else its release run. They are read through GitHub's API with the person's own
 //! login (`gh auth token`, or GITHUB_TOKEN) before anything is made. Its version commit must be that head cut (`proof.notCut`): the
-//! same tree but the `.version`, the CHANGELOG's cut, the version its README's install
+//! same tree but the `.version`, the CHANGELOG's cut, the version its pages' install
 //! lines name and, in a train, the batch's pins moved onto their version commits. It is configured and built here (`bay
 //! fetch`, `bay check`), then lands on the default branch with its annotated tag,
 //! whose `Proved-by:` lines name those runs. No run is made for a release, and
@@ -29,7 +29,7 @@ const aegis = @import("aegis");
 const almanac = @import("almanac");
 const airlock = @import("airlock");
 const own = @import("own");
-const readme_install = @import("readme_install.zig");
+const page_lines = @import("page_lines.zig");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const changelog = @import("changelog.zig");
@@ -851,7 +851,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
 }
 
 /// The version commit made: the section `at` holds cut from CHANGELOG.md, the manifest at
-/// `version`, the README's install lines naming it and what the build makes from the manifest made
+/// `version`, its pages' install lines naming it and what the build makes from the manifest made
 /// again, committed as `Release <tag>`. Where any
 /// of it fails, the tree is put back (`putBack`), so the next release starts from a clean one.
 fn commitCut(c: Context, version: std.SemanticVersion, tag: []const u8, at: std.meta.Child(@FieldType(Plan, "cut")), name: []const u8) !void {
@@ -861,10 +861,10 @@ fn commitCut(c: Context, version: std.SemanticVersion, tag: []const u8, at: std.
         else => try say.fail(c.io, "CHANGELOG.md:{d}: {s}", .{ problem.line, problem.what }),
     };
     const released = try manifest.setVersion(c.a, at.manifest, version);
-    const page = try readmeAt(c, version);
+    const pages = try pagesAt(c, version);
     // GitHub and the remote were read since the tree was found clean.
     try unchanged(c);
-    commitFiles(c, tag, cut_log, released, page) catch |err| {
+    commitFiles(c, tag, cut_log, released, pages) catch |err| {
         try putBack(c);
         return err;
     };
@@ -872,12 +872,12 @@ fn commitCut(c: Context, version: std.SemanticVersion, tag: []const u8, at: std.
 }
 
 /// The version commit's files, written and committed: the CHANGELOG `cut_log`, the manifest
-/// `released`, the README `page` where its install lines move, and what the build makes from the
+/// `released`, the `pages` whose install lines move, and what the build makes from the
 /// manifest.
-fn commitFiles(c: Context, tag: []const u8, cut_log: []const u8, released: []const u8, page: ?[]const u8) !void {
+fn commitFiles(c: Context, tag: []const u8, cut_log: []const u8, released: []const u8, pages: []const Page) !void {
     try write(c, "CHANGELOG.md", cut_log);
     try write(c, "build.zig.zon", released);
-    if (page) |text| try write(c, proof.readme, text);
+    for (pages) |page| try write(c, page.path, page.text);
     // What the build makes from the manifest, made again for the version it names now, in the
     // version commit. A release moves no pin: a tidy that would is refused.
     try bayIn(c, &.{"tidy"});
@@ -887,20 +887,26 @@ fn commitFiles(c: Context, tag: []const u8, cut_log: []const u8, released: []con
     _ = try must(c, &.{ "commit", "--quiet", "-m", try c.a.print("Release {s}", .{tag}) });
 }
 
-/// The README beside the manifest with its install lines naming `version` (`readme_install.at`);
-/// null where none of them moves, or there is no README, or it is a link: the file it leads to
-/// is not the package's page alone.
-fn readmeAt(c: Context, version: std.SemanticVersion) !?[]const u8 {
-    var dir = try Io.Dir.cwd().openDir(c.io, c.package, .{});
-    defer dir.close(c.io);
-    const stat = dir.statFile(c.io, proof.readme, .{ .follow_symlinks = false }) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    };
-    if (stat.kind != .file) return null;
-    const text = try read(c, proof.readme) orelse return null;
-    const page = try readme_install.at(c.a, text, try repositoryOf(c) orelse return null, version);
-    return if (std.mem.eql(u8, page, text)) null else page;
+/// A page of the package, its path from the package's directory, with its text.
+const Page = struct { path: []const u8, text: []const u8 };
+
+/// The package's pages (`page_lines.isPage`) whose install lines move onto `version`, each with
+/// them moved (`page_lines.at`), of the files git has here. A link is left: the file it leads
+/// to is not the package's page alone.
+fn pagesAt(c: Context, version: std.SemanticVersion) ![]const Page {
+    const repository = try repositoryOf(c) orelse return &.{};
+    var pages: std.ArrayList(Page) = .empty;
+    // Each entry: `<mode> <blob> <stage>`, a tab and the path from here, ended by NUL.
+    const listing = try must(c, &([_][]const u8{ "ls-files", "--stage", "-z", "--" } ++ page_lines.places));
+    var entries = std.mem.splitScalar(u8, listing, 0);
+    while (entries.next()) |entry| {
+        const kind, const path = std.mem.cutScalar(u8, entry, '\t') orelse continue;
+        if (!std.mem.startsWith(u8, kind, "100") or !page_lines.isPage(path)) continue;
+        const text = try read(c, path) orelse continue;
+        const page = try page_lines.at(c.a, text, repository, version);
+        if (!std.mem.eql(u8, page, text)) try pages.append(c.a, .{ .path = path, .text = page });
+    }
+    return pages.items;
 }
 
 /// Null where `commit` is `base` cut (`proof.notCut`), read in the package's clone; else what is
@@ -2890,7 +2896,7 @@ fn filesOf(c: Context) ![]const []const u8 {
 
 /// The release commit a release would make, made in a copy of the package and built as its
 /// landing builds it: the CHANGELOG cut at `version`, the manifest `manifest_text` naming it and
-/// the README's install lines too, what the build makes from the manifest made again (`bay tidy`), and the package's build and
+/// its pages' install lines too, what the build makes from the manifest made again (`bay tidy`), and the package's build and
 /// its development build configured and built (`checkBuild`: `bay fetch`, then its check). A
 /// package that does not build at the version it would release (a build that checks the
 /// manifest's version against a file of its own, a member that does not compile against the
@@ -2913,7 +2919,7 @@ fn releaseCopy(c: Context, manifest_text: [:0]const u8, log: []const u8, version
     defer dir.close(c.io);
     try dir.writeFile(c.io, .{ .sub_path = "CHANGELOG.md", .data = cut_log });
     try dir.writeFile(c.io, .{ .sub_path = "build.zig.zon", .data = try manifest.setVersion(c.a, manifest_text, version) });
-    if (at == .cut) if (try readmeAt(c, version)) |page| try dir.writeFile(c.io, .{ .sub_path = proof.readme, .data = page });
+    if (at == .cut) for (try pagesAt(c, version)) |page| try dir.writeFile(c.io, .{ .sub_path = page.path, .data = page.text });
     const there = try inCopy(c, copy.package);
     try bayIn(there, &.{"tidy"});
     if (proven) |p| {

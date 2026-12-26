@@ -200,7 +200,9 @@ pub const Fixture = struct {
         try @import("link").folder(f.io, target, try std.fs.path.join(f.a, &.{ f.root, link }));
     }
 
+    /// The file `name` under the folder `dir` of the fixture, with the folders `name` goes through.
     pub fn write(f: *Fixture, dir: []const u8, name: []const u8, data: []const u8) !void {
+        if (std.fs.path.dirname(name)) |folder| try f.tmp.dir.createDirPath(f.io, try std.fs.path.join(f.a, &.{ dir, folder }));
         try f.tmp.dir.writeFile(f.io, .{ .sub_path = try std.fs.path.join(f.a, &.{ dir, name }), .data = data });
     }
 

@@ -400,18 +400,20 @@ below 1.0 and the major from it, `### Added` and `### Deprecated` the minor from
 anything else the last number. An empty section releases nothing. The section becomes
 `## [X.Y.Z] - date` (its groups in order, a group written twice made one), the manifest's
 `.version` takes the version, and both are committed as `Release vX.Y.Z`, the version
-commit. With them go the install lines of the README beside the manifest: each URL of the
-package's own repository at a release (`git+https://github.com/you/pkg?ref=v1.2.0`, over https or
-SSH, with `.git` or without) names the new one. Another repository's stays, and
-so does a branch, a commit, a prerelease, or a release with its commit after it
-(`#<commit>`). A release goes to the remote's default branch, or to the maintenance branch of the
-line its version is on: `line/0.8` for 0.8.x (below 1.0 a new minor is a new line), `line/2`
-for 2.x.y. A line's branch is made from its last tag once the default branch has moved past
-it, takes only that line's patches (a change that makes another release is refused there),
-and its release is tagged on it, never on the default branch, and published on GitHub
-without becoming the repository's latest. A branch with no upstream goes where
-`git push -u` would send it, under its own name on the remote git pushes to by default or
-the one remote there is, and keeps that as its upstream.
+commit. With them go the install lines of the package's pages, the README beside the manifest
+and each `.md` file below `docs/` there: a URL of the package's own repository at a release
+(`git+https://github.com/you/pkg#v1.2.0`, over https or SSH, with `.git` or without) names the
+new one. Another repository's stays, and so does a branch, a commit or a prerelease. So does
+`?ref=v1.2.0`, which is a pin's label and no install line: Zig reads a ref after the `#` alone,
+and `zig fetch --save` of `?ref=v1.2.0` pins the default branch's head under that name. A
+release goes to the remote's default branch, or to the maintenance branch of the line its
+version is on: `line/0.8` for 0.8.x (below 1.0 a new minor is a new line), `line/2` for
+2.x.y. A line's branch is made from its last tag once the default branch has moved past it,
+takes only that line's patches (a change that makes another release is refused there), and
+its release is tagged on it, never on the default branch, and published on GitHub without
+becoming the repository's latest. A branch with no upstream goes where `git push -u` would
+send it, under its own name on the remote git pushes to by default or the one remote there
+is, and keeps that as its upstream.
 
 On GitHub, where the package's `ci/plan.json` has a `release` tier, a release is proved by
 the runs of the head it is cut from, the head of the default branch on the remote: every
@@ -429,7 +431,7 @@ the run that made it is of the repository's own code; a job no green run holds i
 with the tiers that run it and the `gh workflow run` that dispatches them, and nothing is
 made. The version commit must be that head cut: every file the same but the manifest's
 `.version`, the CHANGELOG's `[Unreleased]` section become the version's, the version its
-README's install lines name and, in a train, a pin moved from a commit onto that commit cut, read in that member's own clone. No tool's
+pages' install lines name and, in a train, a pin moved from a commit onto that commit cut, read in that member's own clone. No tool's
 pin moves. A change not landed is refused there (land it, its runs green, then release),
 the branch put back. The version commit is then configured and built here (`bay fetch`,
 then its `check` step), lands on the default branch, and gets an annotated tag whose
