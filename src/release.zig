@@ -391,7 +391,7 @@ fn atTag(c: Context, options: Options) !?Outcome {
         const other = changelog.parseVersion(std.mem.cutPrefix(u8, name.*, "v") orelse name.*) orelse continue;
         if (other.order(version) == .gt) latest = false;
     }
-    try publishRelease(c, try must(c, &.{ "remote", "get-url", "--push", named }), tag, version, latest, .resumed);
+    _ = try publishRelease(c, try must(c, &.{ "remote", "get-url", "--push", named }), tag, version, latest, .resumed);
     return .nothing;
 }
 
@@ -497,7 +497,7 @@ fn releaseOne(c: Context, options: Options) !Outcome {
         .held => |version| return .{ .held = version },
         .landed => |landed| landed,
     };
-    try tagLanded(landed);
+    _ = try tagLanded(landed);
     return .{ .released = landed.version };
 }
 
@@ -573,7 +573,7 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
                 return if (try pushUnreleased(c, up, head, options)) .pushed else .nothing;
             }
             // A release this clone pushed, or another's, at HEAD: its GitHub Release finished.
-            if (newest != null and current_there != null and std.mem.eql(u8, current_there.?, head) and !options.dry_run) try publishRelease(c, up.url, current_tag, current, !up.maintenance, .resumed);
+            if (newest != null and current_there != null and std.mem.eql(u8, current_there.?, head) and !options.dry_run) _ = try publishRelease(c, up.url, current_tag, current, !up.maintenance, .resumed);
             if (change == .none) {
                 try say.note(c.io, "nothing to release: CHANGELOG.md's [Unreleased] lists nothing", .{});
             } else try say.note(c.io, "nothing pushed: {s} holds every commit here, and [Unreleased] waits for the next release", .{up.onto});
@@ -897,8 +897,8 @@ fn warmHead(c: Context, car: each.Car) !?proof.Head {
 /// A landed head tagged: its pins first checked as a release's must be, now that the batch's
 /// members it pins at their version commits are tagged there; then its annotated tag (whose
 /// `Proved-by:` lines name the runs that proved it, where runs did) pushed and read back, and
-/// its GitHub Release published.
-fn tagLanded(landed: Landed) !void {
+/// its GitHub Release published; the `site.json` that was left off, or null.
+fn tagLanded(landed: Landed) !?LeftSite {
     const c = landed.member;
     const parsed = try manifest.parse(c.a, try read(c, "build.zig.zon") orelse try say.fail(c.io, "no build.zig.zon in {s}", .{c.package}));
     try pinsAreReleases(c, parsed, &.{});
@@ -910,8 +910,11 @@ fn tagLanded(landed: Landed) !void {
     // The tag is out, and never moves: a GitHub Release that cannot be finished now (its dist
     // build, GitHub's answer) is said and left for `bay release` at the tag, and the release
     // stands, so a train goes on to the members that pin it.
-    publishRelease(c, landed.up.url, landed.tag, landed.version, !landed.up.maintenance, .just_pushed) catch |err| switch (err) {
-        error.Reported => try say.note(c.io, "{s} is released; its GitHub Release waits for bay release at {s}", .{ landed.tag, landed.tag }),
+    return publishRelease(c, landed.up.url, landed.tag, landed.version, !landed.up.maintenance, .just_pushed) catch |err| switch (err) {
+        error.Reported => {
+            try say.note(c.io, "{s} is released; its GitHub Release waits for bay release at {s}", .{ landed.tag, landed.tag });
+            return null;
+        },
         else => return err,
     };
 }
@@ -1267,13 +1270,14 @@ fn abbreviated(sha: []const u8) []const u8 {
 /// commit and their SHA256SUMS, and the files its proving runs offer (`provedFiles`). A remote
 /// (`url`) off github.com has none. GitHub makes the release once and keeps it, so a run that
 /// stopped part way is finished by the next `bay release` at the tag (`atTag`); one not
-/// `latest` leaves the repository's latest release as it is.
-fn publishRelease(c: Context, url: []const u8, tag: []const u8, version: std.SemanticVersion, latest: bool, when: enum { just_pushed, resumed }) !void {
-    const repository = github.slug(url) orelse return;
+/// `latest` leaves the repository's latest release as it is. The `site.json` its runs offer that
+/// was left off, which its last line says, or null.
+fn publishRelease(c: Context, url: []const u8, tag: []const u8, version: std.SemanticVersion, latest: bool, when: enum { just_pushed, resumed }) !?LeftSite {
+    const repository = github.slug(url) orelse return null;
     const token = try githubToken(c);
     if (token.len == 0) {
         if (when == .just_pushed) try say.note(c.io, "{s} has no GitHub Release: GITHUB_TOKEN is not set and gh has no login, and bay release at {s} with either publishes one", .{ tag, tag });
-        return;
+        return null;
     }
     const log = try read(c, "CHANGELOG.md") orelse "";
     const section_notes = changelog.released(log, version) orelse try say.fail(c.io, "CHANGELOG.md has no section for {s}: the GitHub Release takes its notes from it", .{tag});
@@ -1285,12 +1289,15 @@ fn publishRelease(c: Context, url: []const u8, tag: []const u8, version: std.Sem
     const base = c.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = c.a, .base = if (base.len == 0) github.default_api else base, .token = token };
     var problem: github.Problem = .{};
-    const assets = try std.mem.concat(c.a, github.Asset, &.{ try programs(c, tag), try provedFiles(c, api, repository, runs, &problem) });
+    const offers = try provedFiles(c, api, repository, runs, version, &problem);
+    const assets = try std.mem.concat(c.a, github.Asset, &.{ try programs(c, tag), offers.files });
     const page = github.publish(api, repository, tag, notes, latest, assets, &problem) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.GitHub => try say.fail(c.io, "{s} is tagged and pushed, and its GitHub Release is not finished: {s}; bay release at {s} finishes it", .{ tag, problem.what, tag }),
     };
     try say.note(c.io, "{s} on GitHub: {s}{s}", .{ tag, page, if (assets.len == 0) "" else try c.a.print(", with {d} file{s}", .{ assets.len, if (assets.len == 1) "" else "s" }) });
+    if (offers.left) |site| try say.note(c.io, "{s} went out without {s}: the one run {s} offers is of {s}, the version the head it ran on names. {s}", .{ tag, site_name, site.page, site.version, site_advice });
+    return offers.left;
 }
 
 /// The most characters GitHub takes in a Release's body: a longer one is refused (422, "body is
@@ -1348,10 +1355,13 @@ const offered = "release-";
 /// The files the runs that prove a release (`runs`, its tag's `Proved-by:` pages) offer it,
 /// each `release-<file>` artifact GitHub still keeps of one (`github.runArtifacts`), as `<file>`: the one GitHub serves as a
 /// zip of that file alone. A name two runs offer is taken from the first; one a run not of the
-/// repository's own code offers is refused.
-fn provedFiles(c: Context, api: github.Api, repository: []const u8, runs: []const []const u8, problem: *github.Problem) ![]const github.Asset {
+/// repository's own code offers is refused. A `site.json` of another version than the release's,
+/// `version`, is left off (`siteOfAnother`): the runs ran on the head the release is cut from,
+/// which names the version before where bay cut this one, and the tag is out by now.
+fn provedFiles(c: Context, api: github.Api, repository: []const u8, runs: []const []const u8, version: std.SemanticVersion, problem: *github.Problem) !struct { files: []const github.Asset, left: ?LeftSite } {
     const runs_at = try c.a.print("https://github.com/{s}/actions/runs/", .{repository});
     var files: std.ArrayList(github.Asset) = .empty;
+    var left: ?LeftSite = null;
     for (runs) |page| {
         const id = (if (std.mem.startsWith(u8, page, runs_at)) std.fmt.parseInt(u64, page[runs_at.len..], 10) catch null else null) orelse
             try say.fail(c.io, "its Proved-by names {s}, no run of {s}", .{ page, repository });
@@ -1376,10 +1386,49 @@ fn provedFiles(c: Context, api: github.Api, repository: []const u8, runs: []cons
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Malformed, error.NotSoleFile => try say.fail(c.io, "{s} of run {s} is not a zip of {s} alone, as a run uploads one file ({t})", .{ artifact.name, page, name, err }),
             };
+            if (std.mem.eql(u8, name, site_name)) if (try siteOfAnother(c.a, bytes, version)) |other| {
+                left = .{ .version = other, .page = page };
+                continue;
+            };
             try files.append(c.a, .{ .name = name, .bytes = bytes });
         }
     }
-    return files.items;
+    // Another of its runs may have offered the release's own.
+    for (files.items) |file| if (std.mem.eql(u8, file.name, site_name)) {
+        left = null;
+    };
+    return .{ .files = files.items, .left = left };
+}
+
+/// A `site.json` left off a GitHub Release: the version it is of, and the run that offers it.
+const LeftSite = struct { version: []const u8, page: []const u8 };
+
+/// How a release comes to carry its own `site.json`.
+const site_advice = "For a release with one, raise the version in build.zig.zon and CHANGELOG.md yourself, land that, and release once its runs are green";
+
+/// The file that says what a release is, as preflight's runs offer it (its docs/release-data.md).
+const site_name = "site.json";
+
+/// The version the `site.json` `text` is of, where that is not `version`; null where it is, and
+/// for a file of that name that gives none, which is not preflight's and is attached as it is.
+fn siteOfAnother(a: std.mem.Allocator, text: []const u8, version: std.SemanticVersion) error{OutOfMemory}!?[]const u8 {
+    const Site = struct { version: ?[]const u8 = null };
+    const site = strand.json.parseLeaky(Site, a, text, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const named = site.version orelse return null;
+    return if (std.mem.eql(u8, named, try a.print("{f}", .{version}))) null else named;
+}
+
+test "a site.json is of another version where it names one that is not the release's, and a file that names none is of no other" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const version: std.SemanticVersion = .{ .major = 1, .minor = 1, .patch = 0 };
+    try std.testing.expectEqualStrings("1.0.0", (try siteOfAnother(a, "{\"schema_version\":1,\"name\":\"h\",\"version\":\"1.0.0\",\"modules\":[]}", version)).?);
+    try std.testing.expectEqualStrings("1.1.0-rc.1", (try siteOfAnother(a, "{\"version\":\"1.1.0-rc.1\"}", version)).?);
+    for ([_][]const u8{ "{\"schema_version\":1,\"version\":\"1.1.0\"}", "{\"title\":\"a site of its own\"}", "{\"version\":3}", "no JSON" }) |text| try std.testing.expectEqual(null, try siteOfAnother(a, text, version));
 }
 
 /// What a release ships beside its notes: each program the build's `dist` step installs into
@@ -2116,6 +2165,8 @@ fn dryRun(c: Context, up: Upstream, plan: Plan, hosted: ?Hosted, gate_machines: 
         const unset = (try githubToken(c)).len == 0;
         const left: []const u8 = if (unset) " (GITHUB_TOKEN is not set and gh has no login: it would be left for a later run)" else "";
         try say.out(c.io, "publish its GitHub Release on {s}: the section as its notes, and the dist step's programs and their SHA256SUMS where the build has one, and each release-<file> its proving runs offer{s}\n", .{ repository, left });
+        // Cut here, it is of a version no head its runs ran on names.
+        if (hosted != null) if (plan.cut) |cut| try say.out(c.io, "a {s} among them is left off: it is of {f}, the version the head they run on names, not {f}. {s}\n", .{ site_name, cut.from, plan.version, site_advice });
     }
 }
 
@@ -2163,11 +2214,13 @@ pub fn train(c: Context, options: Options) !u8 {
     const done = try c.a.alloc(Done, cars.len);
     const landed = try c.a.alloc(?Landed, cars.len);
     @memset(landed, null);
+    const sites = try c.a.alloc(?LeftSite, cars.len);
+    @memset(sites, null);
     const made = try c.a.alloc(bool, cars.len);
     @memset(made, false);
     // Each member proved before it lands (`land`), then tagged at once: the batch members it
     // pins at their version commits came before it in the order, and are tagged.
-    for (cars, done, landed, made) |car, *outcome, *one, *is_made| {
+    for (cars, done, landed, made, sites) |car, *outcome, *one, *is_made, *left| {
         outcome.* = for (car.needs) |need| {
             if (done[need] == .failed or done[need] == .skipped) {
                 try say.note(c.io, "{s}: skipped, since {s} did not release", .{ car.name, cars[need].name });
@@ -2177,7 +2230,10 @@ pub fn train(c: Context, options: Options) !u8 {
         // Built from its tree by the members after it once its version commit is made, as they
         // pin it there; any other member builds at their pins.
         is_made.* = outcome.* == .landed;
-        if (outcome.* == .landed) outcome.* = if (tagLanded(one.*.?)) .released else |err| switch (err) { // safe: landed
+        if (outcome.* == .landed) outcome.* = if (tagLanded(one.*.?)) |site| released: { // safe: landed
+            left.* = site;
+            break :released .released;
+        } else |err| switch (err) {
             error.Reported => .failed,
             else => return err,
         };
@@ -2195,9 +2251,9 @@ pub fn train(c: Context, options: Options) !u8 {
     }
     try warmMoved(c, cars, done, account);
     var failed = false;
-    for (cars, done, landed) |car, outcome, one| {
+    for (cars, done, landed, sites) |car, outcome, one, left| {
         switch (outcome) {
-            .released => try say.note(c.io, "{s}: released {s}", .{ car.name, one.?.tag }),
+            .released => try say.note(c.io, "{s}: released {s}{s}", .{ car.name, one.?.tag, if (left) |site| try c.a.print(", without {s}: its runs' is of {s}", .{ site_name, site.version }) else "" }),
             else => try say.note(c.io, "{s}: {t}", .{ car.name, outcome }),
         }
         switch (outcome) {
@@ -2890,6 +2946,7 @@ fn planThen(c: Context, member: Context, up: Upstream, version: ?std.SemanticVer
             .cut => try c.a.print("v{f} written from its section and committed", .{v}),
         };
         try say.out(c.io, "   then: pinned at the version commits of the batch members it depends on; {s}{s}; configured and built here (bay fetch, bay check){s} landed on {s} and tagged\n", .{ made_how, proved, gated_here, up.onto });
+        if (hosted != null and at == .cut) try say.out(c.io, "   its GitHub Release goes out without a {s} its runs offer, which is of the version before {f}. {s}\n", .{ site_name, v, site_advice });
     } else if (develops) {
         try say.out(c.io, "   then: pinned at the version commits of the batch members it develops with; configured and built here (bay fetch, bay check){s} and pushed to {s}, with no tag\n", .{ if (hosted == null) try c.a.print(", gated {s},", .{gated}) else "", up.onto });
     } else try say.out(c.io, "   then: nothing\n", .{});

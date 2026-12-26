@@ -13,6 +13,12 @@
   the trains that are stopped or met by another (`bay test-releases`), the other trains (`bay test-trains`) and a train's
   plans (`bay test-plans`). Linux and Windows run them all, macOS the first two.
 
+### Fixed
+
+- `bay release` and a train leave a `site.json` of another version off the release, and say at the end that they did,
+  naming both versions; `bay release --dry-run` says it before anything is made. It was attached, so a site read the
+  release as the version before.
+
 ## [0.5.0] - 2026-12-25
 
 ### Breaking

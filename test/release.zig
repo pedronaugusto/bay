@@ -1058,6 +1058,60 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
     for (fake.seen.items) |seen| try std.testing.expect(std.mem.startsWith(u8, seen.target, "/repos/o/h/actions/runs/"));
 }
 
+test "a release leaves off the site.json that names the version before, naming both, and carries the one that names its own" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { names: []const u8, carried: bool }{ .{ .names = "1.0.0", .carried = false }, .{ .names = "1.1.0", .carried = true } }) |case| {
+        var w: World = try .init(a);
+        defer w.deinit();
+        try w.package("h", "1.0.0", "");
+        const bare = try onGitHub(&w, "h");
+        const main_ref = try std.fs.path.join(a, &.{ bare, "refs", "heads", "main" });
+        var fake: FakeGitHub = try .init(w.f.io);
+        defer fake.server.deinit(w.f.io);
+        try w.change("h", "### Added\n\n- A step.\n");
+        try w.git("h", &.{ "push", "--quiet", "origin", "main" });
+        // Said before anything is made: a version cut here is none the head its runs ran on names.
+        const planned = try w.releaseIn("h", &.{"--dry-run"});
+        try std.testing.expect(succeeded(planned));
+        try expectContains(planned.stdout, "a site.json among them is left off: it is of 1.0.0, the version the head they run on names, not 1.1.0");
+        // Its ci run (11) offers its docs' archive and its site.json.
+        const api = try fake.url(a);
+        const storage = try fake.storage(a);
+        const page = "https://github.com/o/h/releases/tag/v1.1.0";
+        const site = try a.print("{{\"schema_version\":1,\"name\":\"h\",\"version\":\"{s}\"}}\n", .{case.names});
+        const offered: []const FakeGitHub.Route = &.{
+            .{ .target = "/repos/o/h/actions/artifacts/501/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/501", .{storage}) }} },
+            .{ .target = "/repos/o/h/actions/artifacts/502/zip", .replies = &.{.{ .status = .found, .body = "", .location = try a.print("{s}/storage/502", .{storage}) }} },
+            .{ .target = "/storage/501", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "site.json", site) }} },
+            .{ .target = "/storage/502", .replies = &.{.{ .status = .ok, .body = try release_world.zipOfOne(a, "api-docs.tar.gz", "docs") }} },
+            .{ .target = "/repos/o/h/releases/tags/", .replies = &.{.{ .status = .not_found, .body = "{\"message\":\"Not Found\"}" }} },
+            .{ .target = "/repos/o/h/releases", .replies = &.{.{ .status = .created, .body = try a.print("{{\"id\":7,\"upload_url\":\"{s}/upload{{?name,label}}\",\"html_url\":\"{s}\"}}", .{ api, page }) }} },
+            .{ .target = "/upload", .replies = &.{.{ .status = .created, .body = "{}" }} },
+        };
+        const offers: []const release_world.Kept = &.{ .{ .id = 501, .name = "release-site.json" }, .{ .id = 502, .name = "release-api-docs.tar.gz" } };
+        const released = try fake.routed(&w, "h", &.{"release"}, "t", try std.mem.concat(a, FakeGitHub.Route, &.{ offered, try release_world.baseRunsKeeping(a, "o/h", 11, .{ .{ .ended = "success" }, .none, .{ .ended = "success" } }, .{ offers, &.{}, &.{} }, main_ref, &.{}) }));
+        // Left off or carried, the release is made and its other file attached.
+        try std.testing.expect(succeeded(released));
+        try expectContains(released.stderr, try a.print("v1.1.0 on GitHub: {s}, with {s}", .{ page, if (case.carried) "2 files" else "1 file" }));
+        // Left off, its last line says so, naming both.
+        const said = "v1.1.0 went out without site.json: the one run https://github.com/o/h/actions/runs/11 offers is of 1.0.0, the version the head it ran on names";
+        try std.testing.expectEqual(!case.carried, contains(released.stderr, said));
+        if (!case.carried) try std.testing.expect(std.mem.findLast(u8, released.stderr, "v1.1.0 went out without").? > std.mem.findLast(u8, released.stderr, "bay: v1.1.0 on GitHub").?);
+        var sites: usize = 0;
+        var docs: usize = 0;
+        for (fake.seen.items) |seen| {
+            if (std.mem.eql(u8, seen.target, "/upload?name=api-docs.tar.gz")) docs += 1;
+            if (!std.mem.eql(u8, seen.target, "/upload?name=site.json")) continue;
+            sites += 1;
+            try std.testing.expectEqualStrings(site, seen.body);
+        }
+        try std.testing.expectEqual(@intFromBool(case.carried), sites);
+        try std.testing.expectEqual(1, docs);
+    }
+}
+
 test "a release on GitHub carries a release-<file> its proving run lists past the first page of its artifacts" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
