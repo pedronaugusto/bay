@@ -24,6 +24,8 @@
 - `bay release` compares a version with the release below it in the CHANGELOG. It read the one before from the
   `[Unreleased]` link, which a version cut by hand leaves where it was, so the next one's link took in both. Each release
   cut by hand without a link gets one in the same commit; a list that starts at a later release keeps its start.
+- A lock another bay holds is reported as out of memory where there is none to read who holds it. It was reported as held
+  by one that says nothing of itself.
 
 ## [0.5.1] - 2026-12-26
 

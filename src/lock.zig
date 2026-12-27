@@ -104,7 +104,7 @@ fn take(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, k
             .busy = .{
                 .path = path,
                 .holder = if (intake.readFile(io, Io.Dir.cwd(), holder_path, a, .fromRaw(4096))) |taken| taken.readForParse() else |read| switch (read) {
-                    error.Canceled => |e| return e,
+                    error.Canceled, error.OutOfMemory => |e| return e,
                     // Its holder has not written what it is yet; the refusal stands without it.
                     else => "",
                 },
@@ -125,6 +125,35 @@ fn name(a: std.mem.Allocator, kind: Kind, path: []const u8) ![]const u8 {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(path, &digest, .{});
     return a.print("{t}-{x}.lock", .{ kind, digest[0..12] });
+}
+
+test "a refusal that lacks the memory to read its holder says so, and does not stand as one without a holder" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var environ: std.process.Environ.Map = .init(a);
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try environ.put("XDG_DATA_HOME", home);
+    try environ.put("HOME", home);
+    try environ.put("LOCALAPPDATA", home);
+    var first = (try take(io, a, &environ, .train, "/w/ring")).held;
+    defer first.release(io);
+    // Each allocation of the refusal fails in its turn, until none is left to fail.
+    var refused: usize = 0;
+    while (true) : (refused += 1) {
+        var failing: std.testing.FailingAllocator = .init(a, .{ .fail_index = refused });
+        const taken = take(io, failing.allocator(), &environ, .train, "/w/ring");
+        if (failing.has_induced_failure) {
+            try std.testing.expectError(error.OutOfMemory, taken);
+        } else {
+            try std.testing.expect(std.mem.startsWith(u8, (try taken).busy.holder, "since "));
+            break;
+        }
+    }
+    try std.testing.expect(refused > 0);
 }
 
 test "a second hold on one path is refused while the first holds it, and taken once it is let go" {
