@@ -71,13 +71,24 @@ const train_stops = [_][]const u8{
 
 /// The tests of trains that take the longest, a program of their own beside the other trains':
 /// one after another they outlast a hosted Windows job, where a train's test takes seven to nine
-/// times what it does on Linux (nightly 52038459851). Dealt by the time each took there, so
+/// times what it does on Linux (nightly 52038459851). Dealt by the time each takes there, so
 /// that both programs end together. A new test runs with the others.
 const train_long = [_][]const u8{
     "a member of a held train changed since is checked again and the members after it re-pinned onto it; one cut again stops the train before anything is out, until the batch is held again",
     "a train releases each member on the green runs of the head it is cut from; one whose runs are not green is refused with nothing of it made, and a member not depending on it is released still",
-    "a train's member moves its pin of a batch member from the head that member was cut from onto its version commit, and is released on its own base's runs; a pin of another commit of it is refused, the member put back",
     "a train held with --no-push puts nothing on a remote, each member pinned at the one held before it, and the next train lands and tags them and checks none again",
+};
+
+/// The tests of what a train builds: each member on the pins it writes, and nothing a build before
+/// it made. A step of their own (`test-train-builds`), which Windows runs in the job of the installs:
+/// with the other trains they are past a job there.
+const train_builds = [_][]const u8{
+    "a train builds a member pinned below a released member at the pins it writes, before anything moves",
+    "a train builds a member's tool from its pin, a member released before it as well, and moves the pin of none",
+    "a train builds each member on the pins it moved it to, and one that does not build goes no further",
+    "a train lands each release commit built where its plan built it, so its landing compiles nothing its plan compiled",
+    "a train run again with another value of a variable its build reads builds its release commits again",
+    "a train run again from another shell, its TERM another, builds no release commit its plan built",
 };
 
 /// The tests in `text`, a test root's source, that hold one of `words`, or every one where `words` is null.
@@ -99,12 +110,12 @@ fn testsHolding(b: *std.Build, text: []const u8, words: ?[]const []const u8) []c
     return names.items;
 }
 
-/// The tests in `text` of one program of trains: those `train_stops` names, those `train_long`
-/// names, or the others.
-fn trainTests(b: *std.Build, text: []const u8, run: enum { stops, long, others }) []const []const u8 {
+/// The tests in `text` of one program of trains: those `train_stops`, `train_long` or
+/// `train_builds` names, or the others.
+fn trainTests(b: *std.Build, text: []const u8, run: enum { stops, long, builds, others }) []const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
     for (testsHolding(b, text, null)) |name| {
-        const its: @TypeOf(run) = if (lists(&train_stops, name)) .stops else if (lists(&train_long, name)) .long else .others;
+        const its: @TypeOf(run) = if (lists(&train_stops, name)) .stops else if (lists(&train_long, name)) .long else if (lists(&train_builds, name)) .builds else .others;
         if (its == run) names.append(b.allocator, name) catch @panic("OOM");
     }
     return names.items;
@@ -141,19 +152,15 @@ pub fn dev(b: *std.Build, tools: type) void {
     // Its parts, which the nightly tier runs as jobs. macOS runs the first two, which meet the
     // system: files and links, programs replaced as they run, processes and their streams, locks.
     // bay's own code asks for Windows and never for macOS, so the order a train builds and pushes in
-    // is Linux's there; Linux and Windows run all four.
+    // is Linux's there; Linux and Windows run all five.
     const release_parts: ReleaseParts = .{
         .installs = b.step("test-installs", "Run test-release's installs, prebuilts and workspaces"),
         .releases = b.step("test-releases", "Run test-release's releases of one package, and the trains that are stopped or met by another"),
         .trains = b.step("test-trains", "Run test-release's other trains"),
+        .train_builds = b.step("test-train-builds", "Run test-release's trains that hold what a train builds, and what it does not build again"),
         .plans = b.step("test-plans", "Run test-release's plans of a train"),
     };
-    for ([_]*std.Build.Step{ release_parts.installs, release_parts.releases, release_parts.trains, release_parts.plans }) |part| release_tests.dependOn(part);
-    // Windows runs the releases and the trains in one job, at once: each program keeps one of the
-    // machine's four cores busy, and one after the other they outlast a job.
-    const releases_and_trains = b.step("test-releases-trains", "Run test-releases and test-trains at once, as the nightly does on Windows");
-    releases_and_trains.dependOn(release_parts.releases);
-    releases_and_trains.dependOn(release_parts.trains);
+    for ([_]*std.Build.Step{ release_parts.installs, release_parts.releases, release_parts.trains, release_parts.train_builds, release_parts.plans }) |part| release_tests.dependOn(part);
     // The thread check (`-Dci-tsan`, hardened-tsan's) takes `test-threads` for `test`: what it leaves
     // out has one thread in every process (`quiet_roots`), so ThreadSanitizer had nothing to compare
     // there, and with it the run took up to 2,035 s of tests and outgrew its job (nightly
@@ -215,7 +222,7 @@ fn released(comptime version: []const u8) []const u8 {
 }
 
 /// `test-release`'s parts, a step each.
-const ReleaseParts = struct { installs: *std.Build.Step, releases: *std.Build.Step, trains: *std.Build.Step, plans: *std.Build.Step };
+const ReleaseParts = struct { installs: *std.Build.Step, releases: *std.Build.Step, trains: *std.Build.Step, train_builds: *std.Build.Step, plans: *std.Build.Step };
 
 /// The unit tests, their properties on `shakedown`, and bay end to end over real packages,
 /// run with the Zig that builds it, those named by `filters` alone when there are any. `step` runs
@@ -302,8 +309,10 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
         const plan = @embedFile("test/train_plan.zig");
         const stops = [_][]const []const u8{ trainTests(b, train, .stops), trainTests(b, plan, .stops) };
         const long = trainTests(b, train, .long);
+        const builds = trainTests(b, train, .builds);
         if (stops[0].len + stops[1].len != train_stops.len) @panic("train_stops names a test that neither test/train.zig nor test/train_plan.zig has");
         if (long.len != train_long.len) @panic("train_long names a test that test/train.zig has not");
+        if (builds.len != train_builds.len) @panic("train_builds names a test that test/train.zig has not");
         for ([_]Run{
             .{ .root = "test/install.zig", .into = release_parts.installs, .filters = &.{} },
             .{ .root = "test/prebuilt.zig", .into = release_parts.installs, .filters = &.{} },
@@ -313,6 +322,7 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
             .{ .root = "test/train_plan.zig", .into = release_parts.releases, .filters = stops[1] },
             .{ .root = "test/train.zig", .into = release_parts.trains, .filters = long },
             .{ .root = "test/train.zig", .into = release_parts.trains, .filters = trainTests(b, train, .others) },
+            .{ .root = "test/train.zig", .into = release_parts.train_builds, .filters = builds },
             .{ .root = "test/train_plan.zig", .into = release_parts.plans, .filters = trainTests(b, plan, .others) },
         }) |one| runs.append(b.allocator, one) catch @panic("OOM");
         runs.append(b.allocator, .{ .root = "test/release.zig", .into = step, .filters = &.{"a release cuts the section, gates that commit, and pushes the branch and its tag at once"} }) catch @panic("OOM");

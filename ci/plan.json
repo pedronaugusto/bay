@@ -132,14 +132,9 @@
           "work": "48ffc84f4d04aec0c342ab2b533fc1e32b05162cd95239bc97a3d2e896d718b3"
         },
         {
-          "name": "test (windows-11-arm, ReleaseSafe) shard 1/2",
+          "name": "test (windows-11-arm, ReleaseSafe)",
           "os": "windows-11-arm",
-          "work": "7b37d22e5a930fa14979ea2213aadc9ee094dac9b0e84fa01b0dd23bbf902b6c"
-        },
-        {
-          "name": "test (windows-11-arm, ReleaseSafe) shard 2/2",
-          "os": "windows-11-arm",
-          "work": "244a089d2d61e58aa12f616be720f5808b1651e5b0dde83e02ae1e225cf723de"
+          "work": "692f2b62b447aeea3d029962b245de58c156cb2a51e200d5e95e7a5b2fa7f8b2"
         },
         {
           "name": "test (riscv64-linux on its kernel under QEMU, ReleaseSafe)",
@@ -174,17 +169,22 @@
         {
           "name": "installs, prebuilts and workspaces end to end (windows-latest)",
           "os": "windows-latest",
-          "work": "91543e58c160cbaaea0a9a05f92a4f36c53ddf35e8369dfa113eb2ae9f7b2cd6"
+          "work": "a4ea9f4f95a2d16172e338632496966776a657b836f518863d88fec203fed23b"
         },
         {
-          "name": "releases end to end",
+          "name": "releases end to end (macos-latest)",
           "os": "macos-latest",
           "work": "dd55a1226a8b992402960a94f7481d26d5f621e77c2f34e250c15554f1b07141"
         },
         {
-          "name": "releases and trains end to end",
+          "name": "releases end to end (windows-latest)",
           "os": "windows-latest",
-          "work": "c0e0fd7051cf93870d966298b2fcdca3d593e6dc9b70f939fee15084375e573a"
+          "work": "f8c2051ada4c4026eca3451f9688911a3b2626f3b63531147c7e49fcdd38aaa5"
+        },
+        {
+          "name": "trains end to end",
+          "os": "windows-latest",
+          "work": "80b2ef84e077438722116a349a20b2037180a612274d61df93dbd3cd393bcdb5"
         },
         {
           "name": "train plans end to end",

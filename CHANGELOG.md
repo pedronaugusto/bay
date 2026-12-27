@@ -16,10 +16,10 @@
 ### Changed
 
 - Every name a module exports has a doc comment.
-- The nightly runs the releases and the trains on Windows at once, in one job (`bay test-releases-trains`), and the
-  installs, prebuilts and workspaces in a job that holds nothing else.
-- The end-to-end tests of trains run as two programs at once (`bay test-trains`). One after another they outlasted the
-  nightly's Windows job.
+- The nightly runs the releases on Windows in a job of their own, which the installs, prebuilts and workspaces held
+  beside theirs, and Windows on ARM in one job. A plan of more than 19 jobs at once is refused (`at_most`).
+- The end-to-end tests of trains run as three programs: two at once in `bay test-trains`, and those of what a train
+  builds in `bay test-train-builds`. One after another they outlasted the nightly's Windows job.
 
 ### Fixed
 

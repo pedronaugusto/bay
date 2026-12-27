@@ -2,7 +2,7 @@
   "shards": {
     "macos": 1,
     "windows": 2,
-    "windows_arm": 2,
+    "windows_arm": 1,
     "riscv64": 1
   },
   "jobs": [
@@ -32,21 +32,33 @@
       "name": "releases end to end",
       "step": "test-releases",
       "os": [
-        "macos-latest"
+        "macos-latest",
+        "windows-latest"
       ],
       "tiers": [
         "nightly"
       ]
     },
     {
-      "name": "releases and trains end to end",
-      "step": "test-releases-trains",
+      "name": "trains end to end",
+      "step": "test-trains",
       "os": [
         "windows-latest"
       ],
       "tiers": [
         "nightly"
       ]
+    },
+    {
+      "name": "train builds end to end",
+      "step": "test-train-builds",
+      "os": [
+        "windows-latest"
+      ],
+      "tiers": [
+        "nightly"
+      ],
+      "within": "installs, prebuilts and workspaces end to end (windows-latest)"
     },
     {
       "name": "train plans end to end",
@@ -65,6 +77,20 @@
     "windows": {
       "x86_64": "9dd04a608ceb5f6ab32a73709e0ecb159d211da71b697c45ff81f6dd0c6b49c7",
       "aarch64": "0dca0d9f760924a7e6752235d7dd6eb1a9b508ee714b6ed15d89252e5a58c5c9"
+    }
+  },
+  "at_most": {
+    "ci": {
+      "jobs": 8,
+      "macos": 2
+    },
+    "release": {
+      "jobs": 14,
+      "macos": 3
+    },
+    "nightly": {
+      "jobs": 19,
+      "macos": 3
     }
   }
 }
