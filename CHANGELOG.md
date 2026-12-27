@@ -19,6 +19,12 @@
 - The nightly runs the releases and the trains on Windows at once, in one job (`bay test-releases-trains`), and the
   installs, prebuilts and workspaces in a job that holds nothing else.
 
+### Fixed
+
+- `bay release` compares a version with the release below it in the CHANGELOG. It read the one before from the
+  `[Unreleased]` link, which a version cut by hand leaves where it was, so the next one's link took in both. Each release
+  cut by hand without a link gets one in the same commit; a list that starts at a later release keeps its start.
+
 ## [0.5.1] - 2026-12-26
 
 ### Changed
@@ -711,7 +717,9 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/pedronaugusto/bay/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/pedronaugusto/bay/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/pedronaugusto/bay/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/pedronaugusto/bay/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/pedronaugusto/bay/compare/v0.4.0...v0.4.1

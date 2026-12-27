@@ -268,8 +268,10 @@ test "a release's notes are its section's body, up to the next release; a versio
 /// `text` with what a cut to `version` writes taken out: the `[Unreleased]` section and
 /// `version`'s, each with its heading, and their link references. Two changelogs whose texts
 /// outside the cut are one differ only in what a release's cut moves: the base a version
-/// commit is cut from, and the version commit.
-pub fn outsideCut(a: std.mem.Allocator, text: []const u8, version: std.SemanticVersion) ![]const u8 {
+/// commit is cut from, and the version commit. A link the cut adds for an older release that
+/// had none (`completed`) is in both.
+pub fn outsideCut(a: std.mem.Allocator, given: []const u8, version: std.SemanticVersion) ![]const u8 {
+    const text = try completed(a, given);
     var out: std.ArrayList(u8) = .empty;
     const label = try a.print("[{f}]: ", .{version});
     const sections = [_]?Range{ findUnreleased(text), findReleased(text, version) };
@@ -464,13 +466,8 @@ test "an entry goes under its group, or in a group of its own at the section's e
 /// The newest release the changelog records: its first `## [X.Y.Z]` heading,
 /// or null before any.
 pub fn newestReleased(text: []const u8) ?std.SemanticVersion {
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (!std.mem.startsWith(u8, line, "## [")) continue;
-        const end = std.mem.findScalar(u8, line, ']') orelse continue;
-        return parseVersion(line["## [".len..end]) orelse continue;
-    }
-    return null;
+    var releases: Releases = .{ .text = text };
+    return releases.next();
 }
 
 /// What the changelog says changed after release `since` (null: since the start):
@@ -494,17 +491,19 @@ pub fn changedSince(a: std.mem.Allocator, text: []const u8, since: ?std.Semantic
 /// `text` with its Unreleased section released as `version` on `date`
 /// (`YYYY-MM-DD`): the groups in release order under `## [X.Y.Z] - date`, a
 /// fresh empty `## [Unreleased]` above, and the link references following:
-/// `[Unreleased]` compares from the new tag, the release the previous tag with it.
+/// `[Unreleased]` compares from the new tag, the release the tag of the release whose section
+/// is below it with its own. A release cut by hand without a link gets it (`completed`).
 pub fn cut(a: std.mem.Allocator, text: []const u8, version: std.SemanticVersion, date: []const u8, problem: *Problem) ParseError![]const u8 {
     const range = findUnreleased(text) orelse {
         problem.* = .{ .line = 0, .what = "no `## [Unreleased]` section" };
         return error.NoUnreleased;
     };
     const section = try parseSection(a, text, range, problem);
-    return written(a, text, range, section, version, date) catch |err| switch (err) {
+    const linked = written(a, text, range, section, version, date) catch |err| switch (err) {
         // An allocating writer fails only for memory.
-        error.WriteFailed => error.OutOfMemory,
+        error.WriteFailed => return error.OutOfMemory,
     };
+    return completed(a, linked);
 }
 
 fn written(a: std.mem.Allocator, text: []const u8, range: Range, section: Section, version: std.SemanticVersion, date: []const u8) std.Io.Writer.Error![]const u8 {
@@ -517,27 +516,98 @@ fn written(a: std.mem.Allocator, text: []const u8, range: Range, section: Sectio
 }
 
 /// The link references after a cut to `version`: `[Unreleased]` from its tag,
-/// and the release's own line. A changelog with none keeps none.
+/// and the release's own line, from the release below it: `[Unreleased]` still names an older
+/// one where the last was cut by hand. A changelog with none keeps none.
 fn links(a: std.mem.Allocator, text: []const u8, version: std.SemanticVersion) std.Io.Writer.Error![]const u8 {
-    const reference = "[Unreleased]: ";
-    const line_start = if (std.mem.startsWith(u8, text, reference)) 0 else (std.mem.find(u8, text, "\n" ++ reference) orelse return text) + 1;
-    const line_end = std.mem.findScalarPos(u8, text, line_start, '\n') orelse text.len;
-    const url = std.mem.trim(u8, text[line_start + reference.len .. line_end], " \t\r");
-    const compare = "/compare/";
-    const base_end = std.mem.find(u8, url, compare) orelse return text;
-    const base = url[0..base_end];
-    const range = url[base_end + compare.len ..];
-    const dots = std.mem.find(u8, range, "...") orelse return text;
-    const previous = range[0..dots];
+    const comparison = findComparison(text) orelse return text;
+    const base = comparison.base;
     var result: std.Io.Writer.Allocating = .init(a);
     const r = &result.writer;
-    try r.writeAll(text[0..line_start]);
-    try r.print("{s}{s}/compare/v{f}...HEAD\n", .{ reference, base, version });
-    if (previous.len > 0 and !std.mem.eql(u8, previous, "HEAD")) {
-        try r.print("[{f}]: {s}/compare/{s}...v{f}", .{ version, base, previous, version });
+    try r.writeAll(text[0..comparison.line.start]);
+    try r.print("{s}{s}/compare/v{f}...HEAD\n", .{ unreleased_reference, base, version });
+    var releases: Releases = .{ .text = text };
+    const below = while (releases.next()) |release| {
+        if (release.order(version) == .eq) break releases.next();
+    } else null;
+    if (below) |previous| {
+        try r.print("[{f}]: {s}/compare/v{f}...v{f}", .{ version, base, previous, version });
+    } else if (comparison.from.len > 0 and !std.mem.eql(u8, comparison.from, "HEAD")) {
+        try r.print("[{f}]: {s}/compare/{s}...v{f}", .{ version, base, comparison.from, version });
     } else try r.print("[{f}]: {s}/releases/tag/v{f}", .{ version, base, version });
-    try r.writeAll(text[@min(line_end, text.len)..]);
+    try r.writeAll(text[comparison.line.end..]);
     return result.written();
+}
+
+const unreleased_reference = "[Unreleased]: ";
+
+/// Where a line runs in its text, its line break not in it.
+const Line = struct { start: usize, end: usize };
+
+/// The first line of `text` that starts with `prefix`.
+fn findLine(text: []const u8, prefix: []const u8) ?Line {
+    var start: usize = 0;
+    while (start < text.len) {
+        const end = std.mem.findScalarPos(u8, text, start, '\n') orelse text.len;
+        if (std.mem.startsWith(u8, text[start..end], prefix)) return .{ .start = start, .end = end };
+        start = end + 1;
+    }
+    return null;
+}
+
+/// The `[Unreleased]` link where it compares: its line, the repository it is of, and what it
+/// compares from.
+fn findComparison(text: []const u8) ?struct { line: Line, base: []const u8, from: []const u8 } {
+    const line = findLine(text, unreleased_reference) orelse return null;
+    const url = std.mem.trim(u8, text[line.start + unreleased_reference.len .. line.end], " \t\r");
+    const base, const range = std.mem.cut(u8, url, "/compare/") orelse return null;
+    const from, _ = std.mem.cut(u8, range, "...") orelse return null;
+    return .{ .line = line, .base = base, .from = from };
+}
+
+/// The versions the headings of `text` release, from the top.
+const Releases = struct {
+    text: []const u8,
+    offset: usize = 0,
+
+    fn next(releases: *Releases) ?std.SemanticVersion {
+        while (releases.offset < releases.text.len) {
+            const end = std.mem.findScalarPos(u8, releases.text, releases.offset, '\n') orelse releases.text.len;
+            const line = releases.text[releases.offset..end];
+            releases.offset = end + 1;
+            if (!std.mem.startsWith(u8, line, "## [")) continue;
+            const close = std.mem.findScalar(u8, line, ']') orelse continue;
+            return parseVersion(line["## [".len..close]) orelse continue;
+        }
+        return null;
+    }
+};
+
+/// `text` with a link for each release that has none above the oldest one it links, from the
+/// release whose section is below it, in the order of the headings. A version cut by hand
+/// leaves such a hole. The releases below the oldest linked have none by choice, and a link
+/// that stands is kept as it is.
+fn completed(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    const comparison = findComparison(text) orelse return text;
+    var versions: std.ArrayList(std.SemanticVersion) = .empty;
+    var releases: Releases = .{ .text = text };
+    while (releases.next()) |version| try versions.append(a, version);
+    var linked: usize = versions.items.len;
+    while (linked > 0) : (linked -= 1) {
+        if (findLine(text, try a.print("[{f}]:", .{versions.items[linked - 1]})) != null) break;
+    } else return text;
+    var result = text;
+    // The end of the line a missing link goes below: the one of the release above.
+    var above = comparison.line.end;
+    for (versions.items[0 .. linked - 1], versions.items[1..linked]) |version, previous| {
+        if (findLine(result, try a.print("[{f}]:", .{version}))) |line| {
+            above = line.end;
+            continue;
+        }
+        const link = try a.print("\n[{f}]: {s}/compare/v{f}...v{f}", .{ version, comparison.base, previous, version });
+        result = try std.mem.concat(a, u8, &.{ result[0..above], link, result[above..] });
+        above += link.len;
+    }
+    return result;
 }
 
 // Tests ------------------------------------------------------------------
@@ -652,6 +722,43 @@ test "a cut writes the release in order under a fresh Unreleased, and its links"
     try std.testing.expect(std.mem.find(u8, first, "[0.1.0]: https://github.com/o/r/releases/tag/v0.1.0") != null);
     const plain = try cut(arena.allocator(), "## [Unreleased]\n\n### Added\n\n- A.\n", .{ .major = 0, .minor = 1, .patch = 0 }, "2026-02-03", &problem);
     try std.testing.expectEqualStrings("## [Unreleased]\n\n## [0.1.0] - 2026-02-03\n\n### Added\n\n- A.\n", plain);
+}
+
+test "a cut compares with the release below it, and gives each release cut by hand the link it lacks" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 0.3.0 and 0.4.0 were cut by hand: neither has a link, and [Unreleased] still compares from 0.2.0.
+    // 0.1.0 is below the oldest release linked, and none is made up for it.
+    const headings = "## [0.4.0] - 2026-01-04\n\n- D.\n\n## [0.3.0] - 2026-01-03\n\n- C.\n\n## [0.2.0] - 2026-01-02\n\n- B.\n\n## [0.1.0] - 2026-01-01\n\n- A.\n\n";
+    const before = "## [Unreleased]\n\n### Fixed\n\n- F.\n\n" ++ headings ++
+        "[Unreleased]: https://github.com/o/r/compare/v0.2.0...HEAD\n[0.2.0]: https://github.com/o/r/releases/tag/v0.2.0\n";
+    const version = parseVersion("0.4.1").?;
+    var problem: Problem = undefined;
+    const after = try cut(a, before, version, "2026-01-05", &problem);
+    try std.testing.expectEqualStrings("## [Unreleased]\n\n## [0.4.1] - 2026-01-05\n\n### Fixed\n\n- F.\n\n" ++ headings ++
+        \\[Unreleased]: https://github.com/o/r/compare/v0.4.1...HEAD
+        \\[0.4.1]: https://github.com/o/r/compare/v0.4.0...v0.4.1
+        \\[0.4.0]: https://github.com/o/r/compare/v0.3.0...v0.4.0
+        \\[0.3.0]: https://github.com/o/r/compare/v0.2.0...v0.3.0
+        \\[0.2.0]: https://github.com/o/r/releases/tag/v0.2.0
+        \\
+    , after);
+    // The links it added are the cut's own, so the version commit is still its base cut; another in their place is not.
+    const outside = try outsideCut(a, before, version);
+    try std.testing.expectEqualStrings(outside, try outsideCut(a, after, version));
+    const other = try std.mem.replaceOwned(u8, a, after, "v0.3.0...v0.4.0", "v0.2.0...v0.4.0");
+    try std.testing.expect(!std.mem.eql(u8, outside, try outsideCut(a, other, version)));
+    // A hole between two links is filled where it is, and a link that stands is kept, whatever it compares.
+    const holed = "## [Unreleased]\n\n### Fixed\n\n- F.\n\n" ++ headings ++
+        "[Unreleased]: https://github.com/o/r/compare/v0.4.0...HEAD\n[0.4.0]: https://github.com/o/r/compare/v0.2.0...v0.4.0\n[0.2.0]: https://github.com/o/r/releases/tag/v0.2.0\n";
+    try std.testing.expect(std.mem.endsWith(u8, try cut(a, holed, version, "2026-01-05", &problem),
+        \\[0.4.1]: https://github.com/o/r/compare/v0.4.0...v0.4.1
+        \\[0.4.0]: https://github.com/o/r/compare/v0.2.0...v0.4.0
+        \\[0.3.0]: https://github.com/o/r/compare/v0.2.0...v0.3.0
+        \\[0.2.0]: https://github.com/o/r/releases/tag/v0.2.0
+        \\
+    ));
 }
 
 test "lines two branches both added under one group, as a union merge leaves them, cut as one group" {
