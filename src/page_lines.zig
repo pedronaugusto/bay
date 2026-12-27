@@ -140,6 +140,7 @@ test "every install line of the package's own repository takes the version, in p
     , "git@github.com:o/r.git");
     for ([_][]const u8{ "git@example.org:o/r.git", "ssh://git@example.org/o/r", "ssh://git@example.org:2222/o/r.git", "https://example.org/o/r/" }) |remote|
         try expectAt("https://example.org/o/r#v1.2.0\n", "https://example.org/o/r#v1.1.9\n", remote);
+    try expectAt("git@github.com:o/r#v1.2.0", "git@github.com:o/r#v1.1.9", "git@github.com:o/r.git");
 }
 
 test "another repository's install line on the same page stays" {
@@ -149,6 +150,8 @@ test "another repository's install line on the same page stays" {
         "git+https://github.com/o/r/deeper#v1.1.9",
         "git+https://example.org/o/r#v1.1.9",
         "r#v1.1.9",
+        "o/r#v1.1.9",
+        "[what it was](docs/r#v1.1.9)",
     }) |line| try expectAt(line, line, "git@github.com:o/r.git");
     try expectAt("https://h/o/r#v1.2.0 https://h/o/q#v1.1.9 https://h/o/r#v1.2.0", "https://h/o/r#v1.1.9 https://h/o/q#v1.1.9 https://h/o/r#v1.1.9", "h:o/r");
 }
