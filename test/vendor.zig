@@ -414,6 +414,10 @@ const GitServer = struct {
     /// for the listing alone.
     git: std.atomic.Value(usize) = .init(0),
     others: std.atomic.Value(usize) = .init(0),
+    /// How many connections are taken.
+    taken: std.atomic.Value(usize) = .init(0),
+    /// Set by `stop`, before it cancels.
+    stopping: std.atomic.Value(bool) = .init(false),
 
     fn init(f: *Fixture) !GitServer {
         return .{ .f = f, .listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(f.io, .{}) };
@@ -424,7 +428,15 @@ const GitServer = struct {
         return s.f.a.print("git+http://127.0.0.1:{d}/{s}", .{ s.listener.socket.address.getPort(), name });
     }
 
-    /// Answers until canceled.
+    /// Ends `serve`, begun as `serving`. A cancel that reaches it as it reads or writes comes out as
+    /// that read's or write's own failure, which `serve` takes for a client that hung up, and no
+    /// second one follows: what it looks at before it takes another connection is `stopping`.
+    fn stop(s: *GitServer, serving: *Io.Future(anyerror!void)) void {
+        s.stopping.store(true, .release);
+        serving.cancel(s.f.io) catch {};
+    }
+
+    /// Answers until stopped (`stop`).
     fn serve(s: *GitServer) anyerror!void {
         const io = s.f.io;
         var held: std.ArrayList(Io.net.Stream) = .empty;
@@ -435,8 +447,9 @@ const GitServer = struct {
             defer stream.close(io);
             try s.answer(stream);
         }
-        while (true) {
+        while (!s.stopping.load(.acquire)) {
             const stream = try s.listener.accept(io);
+            _ = s.taken.fetchAdd(1, .monotonic);
             if (held.items.len < s.silent) {
                 try held.append(std.heap.page_allocator, stream);
                 if (held.items.len % 2 == 1) continue;
@@ -553,7 +566,7 @@ test "a pin at a commit over http is fetched with git, its files as git stores t
     var server: GitServer = try .init(&f);
     defer server.listener.deinit(f.io);
     var serving = try f.io.concurrent(GitServer.serve, .{&server});
-    defer serving.cancel(f.io) catch {};
+    defer server.stop(&serving);
     const at = try server.url("lib");
     const pinned = try f.a.print("{s}?ref=v1.0.0#{s}", .{ at, commit });
     // What Zig itself makes of the commit.
@@ -624,16 +637,17 @@ test "a git server that goes silent before its answer or inside it is given up a
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
     const commit = try released(&f);
-    // A second of silence, where bay gives a minute.
     try f.env.put("GIT_HTTP_LOW_SPEED_LIMIT", "1");
-    try f.env.put("GIT_HTTP_LOW_SPEED_TIME", "1");
-    // One silent once in each way, and one silent for good, each way in turn.
-    for ([_]usize{ 2, std.math.maxInt(usize) }) |silent| {
+    // One silent once in each way, and one silent for good, each way in turn. Where bay gives a
+    // minute of silence, the first is given five seconds, in which a busy machine still answers
+    // the tries after it, and the second, which nothing answers, one.
+    for ([_]usize{ 2, std.math.maxInt(usize) }, [_][]const u8{ "5", "1" }) |silent, seconds| {
+        try f.env.put("GIT_HTTP_LOW_SPEED_TIME", seconds);
         var server: GitServer = try .init(&f);
         defer server.listener.deinit(f.io);
         server.silent = silent;
         var serving = try f.io.concurrent(GitServer.serve, .{&server});
-        defer serving.cancel(f.io) catch {};
+        defer server.stop(&serving);
         const url = try f.a.print("{s}#{s}", .{ try server.url("lib"), commit });
         try f.application("app", "", &.{"lib"}, lib_main);
         try forget(&f, "app");
@@ -647,6 +661,24 @@ test "a git server that goes silent before its answer or inside it is given up a
         try std.testing.expect(std.mem.find(u8, added.stderr, "127.0.0.1") != null);
         try std.testing.expect(std.mem.find(u8, added.stderr, "in each of 4 tries") != null);
     }
+}
+
+test "the tests' git server ends when it is stopped as it reads from a client that says nothing" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    var server: GitServer = try .init(&f);
+    defer server.listener.deinit(f.io);
+    var serving = try f.io.concurrent(GitServer.serve, .{&server});
+    const mute = server.listener.socket.address.connect(f.io, .{ .mode = .stream }) catch |err| {
+        server.stop(&serving);
+        return err;
+    };
+    defer mute.close(f.io);
+    // Taken, its request is what `serve` waits for next.
+    while (server.taken.load(.monotonic) == 0) f.io.sleep(.fromMilliseconds(1), .awake) catch break;
+    server.stop(&serving);
 }
 
 test "the packages of a graph are fetched at once, and each is what its pin says" {
@@ -674,7 +706,7 @@ test "the packages of a graph are fetched at once, and each is what its pin says
     try f.application("app", pins.items, &names, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"{s} {s} {s}\\n\", .{ @import(\"one\").n, @import(\"two\").n, @import(\"three\").n }); }");
     try forget(&f, "app");
     var serving = try f.io.concurrent(GitServer.serve, .{&server});
-    defer serving.cancel(f.io) catch {};
+    defer server.stop(&serving);
     const built = try f.bay("app", &.{ "build", "run" });
     try std.testing.expect(succeeded(built));
     try std.testing.expect(std.mem.find(u8, built.stderr, "one two three") != null);
