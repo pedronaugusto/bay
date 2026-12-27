@@ -47,13 +47,13 @@ fn dist(b: *std.Build) void {
 }
 
 /// The end-to-end tests `test-ci` runs, and `test-release`'s.
-const ci_roots = [_][]const u8{ "test/resolution.zig", "test/tools.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig", "test/pin_tags.zig" };
+const ci_roots = [_][]const u8{ "test/resolution.zig", "test/tools.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig", "test/pin_tags.zig", "test/print.zig" };
 const release_roots = [_][]const u8{ "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/workspace.zig", "test/install.zig", "test/prebuilt.zig" };
 
 /// The roots whose tests start no thread, in the test or in the bay it starts, but for those that
 /// hold one of `thread_words`: the thread check leaves them out. Every other root's run in it whole,
 /// a new root's among them.
-const quiet_roots = [_][]const u8{ "test/resolution.zig", "test/tools.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig", "test/workspace.zig", "test/install.zig" };
+const quiet_roots = [_][]const u8{ "test/resolution.zig", "test/tools.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig", "test/print.zig", "test/workspace.zig", "test/install.zig" };
 
 /// What a test holds that has a thread: one it starts itself, a server bay downloads from, or a
 /// bay that starts threads of its own, for a workspace's members or a release's gates.

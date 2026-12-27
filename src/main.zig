@@ -301,7 +301,7 @@ pub fn main(init: std.process.Init) !void {
     const cli = ensign.parseOrExit(Cli, init);
     const command = cli.command orelse {
         var buffer: [4096]u8 = undefined;
-        var w = Io.File.stdout().writer(io, &buffer);
+        var w = Io.File.stdout().writerStreaming(io, &buffer);
         try ensign.writeHelp(Cli, &w.interface, "bay", (try ensign.terminalWidth(io, .stdout(), init.environ_map)) orelse 80);
         return w.interface.flush();
     };
@@ -309,7 +309,7 @@ pub fn main(init: std.process.Init) !void {
         .version => return Io.File.stdout().writeStreamingAll(io, "bay " ++ own.version ++ "\n"),
         .completions => |c| {
             var buffer: [4096]u8 = undefined;
-            var w = Io.File.stdout().writer(io, &buffer);
+            var w = Io.File.stdout().writerStreaming(io, &buffer);
             try ensign.writeCompletion(Cli, c.shell, &w.interface, "bay");
             return w.interface.flush();
         },
@@ -473,7 +473,7 @@ fn manual(io: Io, a: std.mem.Allocator, args: Man) !u8 {
     const options: ensign.ManOptions = .{ .source = "bay " ++ own.version, .manual = "User Commands", .date = own.date };
     var buffer: [4096]u8 = undefined;
     const directory = args.directory orelse {
-        var w = Io.File.stdout().writer(io, &buffer);
+        var w = Io.File.stdout().writerStreaming(io, &buffer);
         var page = options;
         page.command = args.command;
         ensign.writeManPage(Cli, &w.interface, page) catch |err| switch (err) {

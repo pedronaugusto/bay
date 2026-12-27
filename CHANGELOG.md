@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- What bay prints is added to a file it is appended to, where it was written over the file's start: completions, man
+  pages, help.
+
 ## [0.5.2] - 2026-12-27
 
 ### Added
