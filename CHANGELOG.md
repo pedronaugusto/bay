@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Pins warp 0.7.0 and hold 0.3.1.
+
 ## [0.5.3] - 2026-12-27
 
 ### Fixed
