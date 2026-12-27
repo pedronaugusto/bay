@@ -730,7 +730,7 @@ test "a cut compares with the release below it, and gives each release cut by ha
     const a = arena.allocator();
     // 0.3.0 and 0.4.0 were cut by hand: neither has a link, and [Unreleased] still compares from 0.2.0.
     // 0.1.0 is below the oldest release linked, and none is made up for it.
-    const headings = "## [0.4.0] - 2026-01-04\n\n- D.\n\n## [0.3.0] - 2026-01-03\n\n- C.\n\n## [0.2.0] - 2026-01-02\n\n- B.\n\n## [0.1.0] - 2026-01-01\n\n- A.\n\n";
+    const headings = "## [0.4.0] - 2026-01-04\n\n- D.\n\n## [0.3.0] - 2026-01-03\n\n- C.\n\n## [0.2.0] - 2026-01-02\n\n- B.\n\n## [0.1.0] - 2026-01-01\n\n- A.\n\n## [0.0.1] - 2025-12-31\n\n- Z.\n\n";
     const before = "## [Unreleased]\n\n### Fixed\n\n- F.\n\n" ++ headings ++
         "[Unreleased]: https://github.com/o/r/compare/v0.2.0...HEAD\n[0.2.0]: https://github.com/o/r/releases/tag/v0.2.0\n";
     const version = parseVersion("0.4.1").?;
