@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-27
+
 ### Changed
 
 - Pins warp 0.7.0 and hold 0.3.1.
@@ -734,7 +736,8 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/pedronaugusto/bay/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/pedronaugusto/bay/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/pedronaugusto/bay/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/pedronaugusto/bay/compare/v0.5.0...v0.5.1
