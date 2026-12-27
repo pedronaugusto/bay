@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-27
+
 ### Added
 
 - `bay release` keeps a package's install lines: every `<repository>#v<version>` of its own repository in the README.md
@@ -721,7 +723,8 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/pedronaugusto/bay/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/pedronaugusto/bay/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/pedronaugusto/bay/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/pedronaugusto/bay/compare/v0.4.2...v0.4.3
