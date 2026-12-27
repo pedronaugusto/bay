@@ -18,6 +18,8 @@
 - Every name a module exports has a doc comment.
 - The nightly runs the releases and the trains on Windows at once, in one job (`bay test-releases-trains`), and the
   installs, prebuilts and workspaces in a job that holds nothing else.
+- The end-to-end tests of trains run as two programs at once (`bay test-trains`). One after another they outlasted the
+  nightly's Windows job.
 
 ### Fixed
 
