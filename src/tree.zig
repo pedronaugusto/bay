@@ -7,6 +7,7 @@
 const std = @import("std");
 const intake = @import("intake.zig");
 const builtin = @import("builtin");
+const airlock = @import("airlock");
 const Io = std.Io;
 const say = @import("say.zig");
 
@@ -86,10 +87,7 @@ pub fn writeLinks(io: Io, out: Io.Dir, links: []const Link) !void {
         }
         // Windows makes a link to a directory apart from one to a file: what it reaches in the
         // tree says which, and a link that leaves the tree is kept as a link to a file.
-        const to_directory = if (link.target.within) |reached| if (out.statFile(io, reached, .{})) |stat| stat.kind == .directory else |err| switch (err) {
-            error.FileNotFound => false, // a link to nothing in the tree is kept as a link to a file
-            else => |e| return e,
-        } else false;
+        const to_directory = if (link.target.within) |reached| try leadsToDirectory(io, out, reached) else false;
         out.symLink(io, link.target.text, link.path, .{ .is_directory = to_directory }) catch |err| switch (err) {
             error.PermissionDenied => if (builtin.target.os.tag == .windows)
                 try say.fail(io, "{s} is a link, to {s}, that this account may not make: Windows makes one only for an account with SeCreateSymbolicLinkPrivilege, the \"Create symbolic links\" right", .{ link.path, link.target.text })
@@ -101,14 +99,24 @@ pub fn writeLinks(io: Io, out: Io.Dir, links: []const Link) !void {
     }
 }
 
+/// Whether `path` in `dir`, a link or what one names, leads to a directory. A link to nothing is kept as a link to a file:
+/// to a name that is not there, or to one longer than the file system's names may be, which none can be.
+pub fn leadsToDirectory(io: Io, dir: Io.Dir, path: []const u8) !bool {
+    const stat = airlock.stat(io, dir, path, .{ .follow_symlinks = true }) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir, error.NameTooLong => return false,
+        else => |e| return e,
+    };
+    return stat.kind == .directory;
+}
+
 /// Whether a folder on `path`, as `dir` resolves it, is a link.
 fn throughLink(io: Io, dir: Io.Dir, path: []const u8) !bool {
     var end: usize = 0;
     while (end < path.len) {
         end = std.mem.findScalarPos(u8, path, end + 1, '/') orelse path.len;
-        const stat = dir.statFile(io, path[0..end], .{ .follow_symlinks = false }) catch |err| switch (err) {
-            // What is not there yet is made as a folder, or refused where a file has its name.
-            error.FileNotFound, error.NotDir => return false,
+        const stat = airlock.stat(io, dir, path[0..end], .{}) catch |err| switch (err) {
+            // What is not there yet is made as a folder, or refused where a file has its name or the name is too long.
+            error.FileNotFound, error.NotDir, error.NameTooLong => return false,
             else => |e| return e,
         };
         if (stat.kind == .sym_link) return true;
@@ -252,4 +260,36 @@ test "a folder that is a link is found on a path" {
     try std.testing.expect(try throughLink(io, tmp.dir, "link/inner"));
     try std.testing.expect(!try throughLink(io, tmp.dir, "real/inner"));
     try std.testing.expect(!try throughLink(io, tmp.dir, "missing/inner"));
+}
+
+test "a link to a name longer than any is kept as one to nothing, as a tree is written and as it is copied" {
+    // Not every account may make a link on Windows.
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "from/folder");
+    const from = try tmp.dir.openDir(io, "from", .{});
+    defer from.close(io);
+    const past: [256]u8 = @splat('n');
+    var links: std.ArrayList(Link) = .empty;
+    for ([_][2][]const u8{ .{ "long", &past }, .{ "under", "folder/" ++ &past ++ "/x" }, .{ "none", "missing" }, .{ "there", "folder" } }) |link| {
+        try links.append(a, .{ .path = link[0], .target = try .parse(.{ .a = a, .link = link[0] }, link[1]) });
+    }
+    try writeLinks(io, from, links.items);
+    try std.testing.expect(!try throughLink(io, from, "folder/" ++ &past));
+
+    const where = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const to = try std.Io.Dir.path.join(a, &.{ where, "to" });
+    try @import("resolve.zig").copyTree(io, a, try std.Io.Dir.path.join(a, &.{ where, "from" }), to);
+    var copy = try Io.Dir.cwd().openDir(io, to, .{});
+    defer copy.close(io);
+    for (links.items) |link| {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        try std.testing.expectEqualStrings(link.target.text, buffer[0..try intake.readLink(copy, io, link.path, &buffer)]);
+        try std.testing.expectEqual(std.mem.eql(u8, link.path, "there"), try leadsToDirectory(io, copy, link.path));
+    }
 }

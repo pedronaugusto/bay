@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A package with a link whose target holds a name longer than a file system's names may be is unpacked and copied with
+  that link as it is, one to nothing. It failed to unpack.
+- A prebuilt archive with a name Windows reads as a device is refused for all of them: `CONIN$`, `CONOUT$`, `COM0`,
+  `LPT0`, the ports by a superscript digit, and any with spaces before its extension (`NUL .txt`) were let through.
+
 ## [0.5.4] - 2026-12-27
 
 ### Changed

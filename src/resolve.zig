@@ -10,6 +10,7 @@
 //! with only its manifest's pins rewritten. `zig build --fork=<dir>` substitutes
 //! each by name and fingerprint.
 const std = @import("std");
+const airlock = @import("airlock");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const manifest = @import("manifest.zig");
@@ -590,10 +591,7 @@ fn copyEntry(io: Io, source: Io.Dir, path: []const u8, kind: Io.File.Kind, targe
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const link = try intake.readLink(source, io, path, &buffer);
     // Windows makes a link to a directory apart from one to a file: what it reaches says which.
-    const to_directory = if (source.statFile(io, path, .{})) |stat| stat.kind == .directory else |err| switch (err) {
-        error.FileNotFound => false, // a link to nothing is kept as a link to a file
-        else => |e| return e,
-    };
+    const to_directory = try @import("tree.zig").leadsToDirectory(io, source, path);
     // the copy's path is one found inside the directory it is copied from
     try Io.Dir.cwd().symLink(io, buffer[0..link], target, .{ .is_directory = to_directory });
 }
@@ -612,8 +610,8 @@ pub fn copyPaths(io: Io, a: std.mem.Allocator, from: []const u8, to: []const u8,
             if (beside(name)) break true;
         } else false;
         if (left_out) continue;
-        const stat = source.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
-            error.FileNotFound, error.NotDir => continue,
+        const stat = airlock.stat(io, source, path, .{}) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir, error.NameTooLong => continue,
             else => |e| return e,
         };
         const target = try std.Io.Dir.path.join(a, &.{ to, path });

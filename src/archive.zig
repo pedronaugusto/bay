@@ -20,6 +20,7 @@
 //! extraction instead (`extractTar`, `extractZip`).
 const std = @import("std");
 const aegis = @import("aegis");
+const airlock = @import("airlock");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -692,16 +693,10 @@ fn refuse(a: std.mem.Allocator, name: []const u8, diagnostic: *Diagnostic) ![]co
 
 /// Whether every system bay builds on can hold `part` as one file name: no
 /// separator or drive mark, no control byte, no Windows device name, no trailing
-/// dot or space, which Windows takes away.
+/// dot or space, which Windows takes away. What Windows reads otherwise is airlock's to say.
 fn portable(part: []const u8) bool {
     for (part) |byte| if (byte < 0x20 or byte == 0x7f or std.mem.findScalar(u8, "\\:*?\"<>|", byte) != null) return false;
-    if (part[part.len - 1] == '.' or part[part.len - 1] == ' ') return false;
-    const stem = part[0 .. std.mem.findScalar(u8, part, '.') orelse part.len];
-    for ([_][]const u8{ "CON", "PRN", "AUX", "NUL" }) |device| if (std.ascii.eqlIgnoreCase(stem, device)) return false;
-    if (stem.len == 4 and std.ascii.isDigit(stem[3]) and stem[3] != '0') {
-        if (std.ascii.eqlIgnoreCase(stem[0..3], "COM") or std.ascii.eqlIgnoreCase(stem[0..3], "LPT")) return false;
-    }
-    return true;
+    return airlock.windowsEscapes(part) == null;
 }
 
 /// A name the first reading has seen, as written, and whether it is a directory.
@@ -996,6 +991,10 @@ test "an entry that climbs out, a link that leaves the tree, a hard link and a n
         .{ .members = &.{.{ .name = "pkg/a\\b", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/a\\b" },
         .{ .members = &.{.{ .name = "pkg/C:x", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/C:x" },
         .{ .members = &.{.{ .name = "pkg/aux.h", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/aux.h" },
+        .{ .members = &.{.{ .name = "pkg/NUL .txt", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/NUL .txt" },
+        .{ .members = &.{.{ .name = "pkg/conin$", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/conin$" },
+        .{ .members = &.{.{ .name = "pkg/COM0", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/COM0" },
+        .{ .members = &.{.{ .name = "pkg/lpt\u{b9}.c", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/lpt\u{b9}.c" },
         .{ .members = &.{.{ .name = "pkg/name.", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/name." },
         .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/out", .kind = .link, .data = "../../etc/passwd" } }, .err = error.LinkOutside, .entry = "pkg/out" },
         .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/out", .kind = .link, .data = "/etc/passwd" } }, .err = error.LinkOutside, .entry = "pkg/out" },

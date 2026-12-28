@@ -264,7 +264,7 @@ fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, giv
         }
         const ours = if (previous) |index| std.mem.eql(u8, records.items[index].prefix, prefix) and contains(records.items[index].files, file) else false;
         // A link is there itself, whatever it leads to.
-        if (!ours and !force) if (Io.Dir.cwd().statFile(c.io, destination, .{ .follow_symlinks = false })) |_| {
+        if (!ours and !force) if (airlock.stat(c.io, Io.Dir.cwd(), destination, .{})) |_| {
             try say.fail(c.io, "{s} exists and bay did not install it; --force replaces it", .{destination});
         } else |err| switch (err) {
             error.FileNotFound => {},
@@ -423,10 +423,7 @@ fn listTree(c: Context, path: []const u8) !Tree {
             var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
             const length = try intake.readLink(dir, c.io, entry.path, &buffer);
             // Windows makes a link to a directory apart from one to a file: what it reaches says which.
-            const to_directory = if (dir.statFile(c.io, entry.path, .{})) |stat| stat.kind == .directory else |err| switch (err) {
-                error.FileNotFound => false, // a link to nothing is kept as a link to a file
-                else => |e| return e,
-            };
+            const to_directory = try @import("tree.zig").leadsToDirectory(c.io, dir, entry.path);
             try links.append(c.a, .{ .path = try c.a.dupe(u8, entry.path), .target = try c.a.dupe(u8, buffer[0..length]), .to_directory = to_directory });
         },
         else => {},
