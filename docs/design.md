@@ -202,7 +202,9 @@ them.
   given up at 60 s, or at the whole bound where that is less. A git that is still waiting after 10 s says for which
   remote and until when, and again each minute, since git says nothing itself.
 - **From where** (`BAY_MIRROR`, `<prefix>=<prefix>` pairs parted by spaces): a URL under the first is asked for under the
-  second. The pin, its hash, its digest and its publisher's signature are what they were, and held as ever.
+  second. The pin, its hash, its digest and its publisher's signature are what they were, and held as ever. Only http(s)
+  is mirrored, git having its own `insteadOf`. Zig knows no mirror, so what bay could not bring under one is refused, and
+  not left to Zig's fetch, which would ask the host the mirror stands for.
 - **As whom** (`BAY_TOKEN_<HOST>`, the host's dots as `_` and its hyphens as `__`): one host's token, `user:password` for
   Basic or a bearer token as it is. It goes to that host over https, in a header: never in a URL, an argument, a message,
   a file or a cache's name. A redirect leaves it behind, wherever it leads, so a git given one follows none. Zig is never

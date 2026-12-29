@@ -394,6 +394,16 @@ pub fn tagIn(ref: []const u8) []const u8 {
 /// the commit it named, and the package's hash.
 pub const Fetched = struct { url: []const u8, hash: []const u8 };
 
+/// How a git asks for a repository a package comes from: where, and with what environment.
+const Asked = struct { url: []const u8, environ: *const std.process.Environ.Map };
+
+/// `repository`, a package's, as the machine's settings have it reached (network.zig): from the
+/// mirror that stands for it. What is recorded of it, and shown, is the repository.
+fn askedOf(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8) !Asked {
+    const settings: network.Settings = try .read(io, environ);
+    return .{ .url = try settings.place(a, repository), .environ = environ };
+}
+
 /// Fetches `url` at its commit into Zig's cache through a directory under
 /// `scratch`; the recorded URL names the commit.
 pub fn fetch(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8) !Fetched {
@@ -414,7 +424,8 @@ pub fn fetch(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map
     try Io.Dir.cwd().deleteTree(io, scratch);
     try Io.Dir.cwd().createDirPath(io, files);
     _ = try git(io, a, environ, null, &.{ "init", "--quiet", "--bare", repository });
-    _ = try git(io, a, environ, repository, &.{ "fetch", "--quiet", "--depth", "1", p.repository, commit });
+    const from = try askedOf(io, a, environ, p.repository);
+    _ = try git(io, a, from.environ, repository, &.{ "fetch", "--quiet", "--depth", "1", from.url, commit });
     try checkout(io, a, environ, repository, commit, files);
     // Hashed and kept in Zig's store by bay itself, as Zig's build keeps a package
     // (zig_store.zig), where Zig looks for what it never fetches.
@@ -472,12 +483,13 @@ pub fn bring(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map
     try Io.Dir.cwd().createDirPath(io, repository);
     const made = try status(io, a, environ, repository, &.{ "init", "--quiet", "--bare" });
     if (made.code != 0) return .{ .declined = try a.print("git could not make a repository for it ({s})", .{lastLine(made.stderr)}) };
-    const fetched = try status(io, a, environ, repository, &.{ "fetch", "--quiet", "--no-tags", "--depth", "1", p.repository, commit });
+    const from = try askedOf(io, a, environ, p.repository);
+    const fetched = try status(io, a, from.environ, repository, &.{ "fetch", "--quiet", "--no-tags", "--depth", "1", from.url, commit });
     if (fetched.code != 0) {
         if (!unreached(fetched.stderr) and !silenced(fetched.stderr)) return .{ .declined = try a.print("git could not fetch it ({s})", .{lastLine(fetched.stderr)}) };
         try say.relay(io, fetched.stderr);
-        if (unnamed(fetched.stderr)) try say.fail(io, "could not fetch {s}{s}: the name {s} was not found, in each of {d} tries", .{ url, if (hash) |pinned| try a.print(", pinned as {s}", .{pinned}) else "", hostOf(p.repository), download.package_retry.names });
-        try say.fail(io, "could not fetch {s}{s}: {s} was not reached or went silent, in each of {d} tries", .{ url, if (hash) |pinned| try a.print(", pinned as {s}", .{pinned}) else "", hostOf(p.repository), download.package_retry.tries });
+        if (unnamed(fetched.stderr)) try say.fail(io, "could not fetch {s}{s}: the name {s} was not found, in each of {d} tries", .{ url, if (hash) |pinned| try a.print(", pinned as {s}", .{pinned}) else "", hostOf(from.url), download.package_retry.names });
+        try say.fail(io, "could not fetch {s}{s}: {s} was not reached or went silent, in each of {d} tries", .{ url, if (hash) |pinned| try a.print(", pinned as {s}", .{pinned}) else "", hostOf(from.url), download.package_retry.tries });
     }
     checkout(io, a, environ, repository, commit, files) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => |e| return e,
@@ -557,7 +569,8 @@ test "a repository's host is what stands between its scheme and its path, withou
 
 /// The repository's branches and tags, as `git ls-remote --heads --tags` prints them.
 pub fn refListing(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const u8 {
-    return git(io, a, try fetching(io, a, environ), null, &.{ "ls-remote", "--heads", "--tags", parts(url).repository });
+    const from = try askedOf(io, a, try fetching(io, a, environ), parts(url).repository);
+    return git(io, a, from.environ, null, &.{ "ls-remote", "--heads", "--tags", from.url });
 }
 
 /// A git pin as a release names one: `?ref=` a version (`v1.2.3`, or without the `v`) and
@@ -616,7 +629,8 @@ pub fn isCommit(text: []const u8) bool {
 /// The commit `ref` names on the remote: a tag's target, named by the tag or its whole ref
 /// (`refs/tags/v1.0.0`), a branch's head, or HEAD.
 fn resolve(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8, ref: []const u8) ![]const u8 {
-    const listing = try gitTried(io, a, environ, null, &.{ "ls-remote", repository }, download.package_retry);
+    const from = try askedOf(io, a, environ, repository);
+    const listing = try gitTried(io, a, from.environ, null, &.{ "ls-remote", from.url }, download.package_retry);
     const wanted = [_][]const u8{
         try a.print("refs/tags/{s}^{{}}", .{ref}),
         try a.print("refs/tags/{s}", .{ref}),
@@ -859,7 +873,8 @@ pub const History = struct {
         // Another bay may have fetched it meanwhile.
         if (try history.holds(ref)) return;
         const spec = try history.a.print("{s}:{s}", .{ commit, ref });
-        const fetched = try status(history.io, history.a, history.environ, history.directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=tree:0", repository, spec });
+        const from = try askedOf(history.io, history.a, history.environ, repository);
+        const fetched = try status(history.io, history.a, from.environ, history.directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--filter=tree:0", from.url, spec });
         if (fetched.code == 0) return;
         try say.relay(history.io, fetched.stderr);
         return error.FetchFailed;
@@ -896,7 +911,8 @@ pub fn tagDates(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.
     const kept: History = try .open(io, a, given, directory);
     const held = try History.alone(io, a, directory);
     defer held.close(io);
-    const fetched = try status(io, a, kept.environ, directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--prune", "--depth=1", "--filter=tree:0", repository, "+refs/tags/*:refs/tags/*" });
+    const from = try askedOf(io, a, kept.environ, repository);
+    const fetched = try status(io, a, from.environ, directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--prune", "--depth=1", "--filter=tree:0", from.url, "+refs/tags/*:refs/tags/*" });
     if (fetched.code != 0) {
         try say.relay(io, fetched.stderr);
         return error.FetchFailed;

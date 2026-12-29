@@ -659,6 +659,35 @@ test "a pin at a commit over http is fetched with git, its files as git stores t
     try std.testing.expect(std.mem.find(u8, manifest, try f.a.print("\"{s}#{s}\"", .{ at, head })) != null);
 }
 
+test "packages are asked of the mirror that stands for their host, pinned at their own, and one that is not what its pin says is not left to Zig" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const commit = try released(&f);
+    var server: GitServer = try .init(&f);
+    defer server.listener.deinit(f.io);
+    var serving = try f.io.concurrent(GitServer.serve, .{&server});
+    defer server.stop(&serving);
+    // Nothing answers for far.test: what is had is the mirror's.
+    try f.env.put("BAY_MIRROR", try f.a.print("https://far.test/o={s}", .{(try server.url(""))["git+".len..]}));
+    try f.application("app", "", &.{"lib"}, lib_main);
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", "https://far.test/o/lib" })));
+    const manifest = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 20));
+    try std.testing.expect(std.mem.find(u8, manifest, try f.a.print("\"git+https://far.test/o/lib?ref=v1.0.0#{s}\"", .{commit})) != null);
+    try std.testing.expect(std.mem.find(u8, manifest, "127.0.0.1") == null);
+    try forget(&f, "app");
+    const built = try f.bay("app", &.{ "build", "run" });
+    errdefer std.debug.print("{s}", .{built.stderr});
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "lib 1.0.0") != null);
+    try f.application("other", try f.a.print(".lib = .{{ .url = \"git+https://far.test/o/lib#{s}\", .hash = \"lib-1.0.0-AAAA\" }},", .{commit}), &.{"lib"}, lib_main);
+    const mismatched = try f.bay("other", &.{"build"});
+    try std.testing.expect(refused(mismatched));
+    try std.testing.expect(std.mem.find(u8, mismatched.stderr, "is not left to fetch it") != null);
+    try std.testing.expectEqual(0, server.others.load(.monotonic));
+}
+
 test "a git server that goes silent before its answer or inside it is given up and asked again, and one that stays silent is named with the package" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

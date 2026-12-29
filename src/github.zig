@@ -643,7 +643,7 @@ pub fn artifactZip(api: Api, repository: []const u8, id: u64, limit: u64, proble
     };
     const storage: Storage = .{ .api = api, .repository = repository, .id = id, .problem = problem };
     var zip: Io.Writer.Allocating = .init(api.a);
-    _ = download.getFrom(api.client, &storage, .{ .memory = &zip }, .{ .limit = limit }) catch |err| switch (err) {
+    _ = download.getFrom(api.client, &storage, .{ .memory = &zip }, .{ .limit = limit, .signed = true }) catch |err| switch (err) {
         // The only way an allocating writer fails.
         error.WriteFailed => return error.OutOfMemory,
         else => |e| return e,

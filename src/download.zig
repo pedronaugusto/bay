@@ -20,6 +20,9 @@ pub const Get = struct {
     retry: Retry = .{},
     answer: Wait = answer_deadline,
     silence: Wait = silence_deadline,
+    /// Whether the URL is one its server made for this request alone, which is its own
+    /// authorization: asked for as it is, whatever mirror stands for its host.
+    signed: bool = false,
     /// The hash of the package the body holds, which a failure names beside the URL.
     package: ?[]const u8 = null,
 };
@@ -262,7 +265,9 @@ pub fn getFrom(client: *Client, source: anytype, sink: Sink, given: Get) !u64 {
     var wait = options.retry.wait;
     var tries: u8 = 1;
     while (true) : (tries += 1) {
-        const url = try source.next();
+        const pinned = try source.next();
+        const url = if (given.signed) pinned else try client.network.place(client.proxied.allocator, pinned);
+        defer if (url.ptr != pinned.ptr) client.proxied.allocator.free(url);
         try client.network.reach(io, url);
         var stopped: Stopped = .{ .reach = error.Timeout };
         if (once(client, url, sink, options, &stopped)) |length| return length else |err| if (err != error.Stopped) return err;
@@ -524,6 +529,27 @@ test "a request of a run that is offline is refused before a connection is opene
     const started = Io.Clock.awake.now(io);
     try std.testing.expectError(error.Reported, getAlloc(&client, a, "http://127.0.0.1:9/a", .{ .limit = 1, .retry = .{ .wait = .literal("1m") } }));
     try std.testing.expect(started.durationTo(Io.Clock.awake.now(io)).nanoseconds < 30 * std.time.ns_per_s);
+}
+
+test "a request is made of the mirror its environment names, but for an address its server signed" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var mirror: Loopback = try .init(io);
+    defer mirror.deinit(io);
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put(network.mirror_variable, try a.print("http://127.0.0.1:9/far={s}/near", .{try mirror.url(a)}));
+    var client: Client = try .init(std.testing.allocator, io, &environ);
+    defer client.deinit();
+    const quick: Get = .{ .limit = 16, .retry = .{ .tries = 1 } };
+    const thread = try std.Thread.spawn(.{}, Loopback.answer, .{ &mirror, io, "HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nnear" });
+    const got = getAlloc(&client, a, "http://127.0.0.1:9/far/a", quick);
+    thread.join();
+    try std.testing.expectEqualStrings("near", try got);
+    var signed = quick;
+    signed.signed = true;
+    try std.testing.expectError(error.Reported, getAlloc(&client, a, "http://127.0.0.1:9/far/a", signed));
 }
 
 test "a body shorter than its answer declares is refused, and one whole, chunked or ended by its connection is taken" {

@@ -23,6 +23,8 @@
   before it is fetched.
 - `.policy`'s `.licenses` names the licenses `bay licenses` takes, and it exits non-zero naming each package under another.
   `.unlicensed` allows, by name with a reason, a package whose license bay cannot read.
+- `BAY_MIRROR`, pairs of `<prefix>=<prefix>`, has bay ask a mirror for what lies under a URL. Pins, hashes and signatures
+  stay what they are.
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
 - A git bay runs against a remote is no longer waited for in silence: after ten seconds, and each minute from then on,

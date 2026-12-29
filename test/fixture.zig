@@ -82,7 +82,7 @@ pub const Fixture = struct {
         // The tests may run in a train's gate, which is not the train a test runs.
         _ = env.swapRemove("BAY_TRAIN_PINNED");
         // How the person's machine reaches a network is no test's.
-        for ([_][]const u8{ "BAY_NETWORK_TIMEOUT", "BAY_OFFLINE" }) |name| _ = env.swapRemove(name);
+        for ([_][]const u8{ "BAY_NETWORK_TIMEOUT", "BAY_OFFLINE", "BAY_MIRROR" }) |name| _ = env.swapRemove(name);
         // A cache of the fixture's own, apart from the person's and from every other test's:
         // tests take packages out of it (a vendored build's, Zig's copy of a git package), and
         // the test binaries run side by side, so a cache they shared lost a package one test

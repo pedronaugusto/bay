@@ -268,6 +268,7 @@ pub const Store = struct {
         // reads each manifest resolution needs on its own, and one Zig fetches for a
         // build on another host (a riscv64 machine's root file system, whose links
         // Windows makes only with SeCreateSymbolicLinkPrivilege) is no business of this one.
+        try store.network.leave(store.io, store.a, remote.url);
         const scratch = try std.Io.Dir.path.join(store.a, &.{ std.Io.Dir.path.dirname(store.unpacked).?, "fetch" });
         try Io.Dir.cwd().deleteTree(store.io, scratch);
         try Io.Dir.cwd().createDirPath(store.io, scratch);

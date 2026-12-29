@@ -6,6 +6,8 @@ const Io = std.Io;
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
 const say = @import("say.zig");
+const prefix = @import("prefix.zig");
+const Prefix = prefix.Prefix;
 const Wait = intake.Wait;
 
 /// The seconds one request, or one git, may take in all.
@@ -13,6 +15,10 @@ pub const timeout_variable = "BAY_NETWORK_TIMEOUT";
 
 /// Whether no network is reached at all: `--offline` sets it for the run and what it starts.
 pub const offline_variable = "BAY_OFFLINE";
+
+/// Where bay asks for what lies under a URL instead: `<prefix>=<prefix>` pairs parted by spaces,
+/// `https://github.com=https://mirror.example.org/github`. The first that covers a URL is taken.
+pub const mirror_variable = "BAY_MIRROR";
 
 /// The bound where `timeout_variable` sets none: an archive of hundreds of megabytes over a slow
 /// link, and no longer. A connection gone silent ends in no error of its own, and what waits on
@@ -32,6 +38,8 @@ pub const Settings = struct {
     timeout: Wait = default_timeout,
     /// No network is reached: what is not on this machine is refused, by name.
     offline: bool = false,
+    /// The pairs of `mirror_variable`, each one bay can use.
+    mirror: []const u8 = "",
 
     /// What `environ` sets; a value bay cannot use is said, by its variable, and refused.
     pub fn read(io: Io, environ: *const std.process.Environ.Map) say.Failure!Settings {
@@ -42,6 +50,12 @@ pub const Settings = struct {
         const seconds = environ.get(timeout_variable) orelse "";
         if (seconds.len != 0) settings.timeout = timeoutOf(seconds) orelse
             try say.fail(io, "{s} is the seconds one request or one git may take, from 1 to {d}, and not {s}", .{ timeout_variable, most_seconds, seconds });
+        settings.mirror = environ.get(mirror_variable) orelse "";
+        var given = settings.pairs();
+        var number: usize = 1;
+        // The pair is not repeated: a person may have written a password in it.
+        while (given.next()) |pair| : (number += 1) if (Mirror.read(pair) == null)
+            try say.fail(io, "{s} holds pairs parted by spaces, each the start of a URL, = and the start of the one asked in its place, as https://github.com=https://mirror.example.org/github is, both http(s) with no user; pair {d} is none", .{ mirror_variable, number });
         return settings;
     }
 
@@ -69,10 +83,34 @@ pub const Settings = struct {
         try say.fail(io, "{s} is on a network, and this run reaches none (--offline, or {s})", .{ remote, offline_variable });
     }
 
+    fn pairs(settings: Settings) std.mem.TokenIterator(u8, .any) {
+        return std.mem.tokenizeAny(u8, settings.mirror, " \t\r\n");
+    }
+
+    /// Where `url` is asked for: under the mirror that stands for it, `git+` or `bay+` kept before
+    /// it, or as it is. What it must hash to, its digest and its signature are what they were.
+    pub fn place(settings: Settings, a: std.mem.Allocator, url: []const u8) error{OutOfMemory}![]const u8 {
+        var mirrors = settings.pairs();
+        while (mirrors.next()) |pair| {
+            const mirror = Mirror.read(pair) orelse continue; // none: `read` refused it
+            const rest = mirror.of.after(url) orelse continue;
+            return a.print("{s}{s}{s}", .{ url[0 .. url.len - prefix.bare(url).len], mirror.at.text, rest });
+        }
+        return url;
+    }
+
+    /// Refuses to leave `url`, which bay could not bring itself, to Zig's own fetch where that
+    /// would ask another host than bay does.
+    pub fn leave(settings: Settings, io: Io, a: std.mem.Allocator, url: []const u8) !void {
+        const placed = try settings.place(a, url);
+        if (std.mem.eql(u8, placed, url)) return;
+        try say.fail(io, "{s} could not be brought from {s}, where {s} has it asked for, and Zig, which knows no mirror, is not left to fetch it; bay brings a repository with git, at a tag, a branch or a commit after #", .{ url, placed, mirror_variable });
+    }
+
     /// Whether bay reaches a network otherwise than Zig would, so that Zig is to fetch nothing
     /// itself: bay brings what a build takes, or says what is not here.
     pub fn apart(settings: Settings) bool {
-        return settings.offline;
+        return settings.offline or settings.mirror.len != 0;
     }
 
     /// The environment of a Zig that only configures or unpacks: `environ`, and where bay
@@ -85,6 +123,25 @@ pub const Settings = struct {
         for ([_][]const u8{ "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY" }) |name| try closed.put(name, nowhere);
         for ([_][]const u8{ "no_proxy", "NO_PROXY" }) |name| _ = closed.swapRemove(name);
         return closed;
+    }
+};
+
+/// One pair of `mirror_variable`: what is under `of` is asked for under `at`.
+const Mirror = struct {
+    of: Prefix,
+    at: Prefix,
+
+    fn read(pair: []const u8) ?Mirror {
+        const own, const other = std.mem.cutScalar(u8, pair, '=') orelse return null;
+        const mirror: Mirror = .{ .of = web(own) orelse return null, .at = web(other) orelse return null };
+        return mirror;
+    }
+
+    /// `text` as a prefix bay makes requests under: git has settings of its own for what it reaches over ssh.
+    fn web(text: []const u8) ?Prefix {
+        const found = Prefix.init(text) orelse return null;
+        for ([_][]const u8{ "https", "http" }) |scheme| if (std.ascii.eqlIgnoreCase(found.parts.scheme, scheme)) return found;
+        return null;
     }
 };
 
@@ -212,6 +269,34 @@ test "a run that is offline refuses what is on a network, and gives Zig proxies 
     try std.testing.expect(!(try Settings.read(io, &environ)).offline);
     try environ.put(offline_variable, "maybe");
     try std.testing.expectError(error.Reported, Settings.read(io, &environ));
+}
+
+test "a URL is asked for under the first mirror that covers it, and the rest of it is as it was" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    try std.testing.expect(!(try Settings.read(io, &environ)).apart());
+    try environ.put(mirror_variable, "https://github.com/owner=https://mine.example.org  https://github.com/=https://mirror.example.org/github/");
+    const settings: Settings = try .read(io, &environ);
+    try std.testing.expect(settings.apart());
+    for ([_][2][]const u8{
+        .{ "git+https://github.com/owner/r?ref=v1#0", "git+https://mine.example.org/r?ref=v1#0" },
+        .{ "https://github.com/owner-two/r/archive/v1.tar.gz", "https://mirror.example.org/github/owner-two/r/archive/v1.tar.gz" },
+        .{ "bay+https://github.com/o/r.zip", "bay+https://mirror.example.org/github/o/r.zip" },
+        .{ "https://github.com", "https://mirror.example.org/github" },
+        .{ "https://codeberg.org/o/r", "https://codeberg.org/o/r" },
+        .{ "git+ssh://git@github.com/o/r", "git+ssh://git@github.com/o/r" },
+        // Out of the place it names: asked for as it is written.
+        .{ "https://github.com/owner/../o/r", "https://github.com/owner/../o/r" },
+    }) |case| try std.testing.expectEqualStrings(case[1], try settings.place(a, case[0]));
+    try std.testing.expectError(error.Reported, settings.leave(io, a, "git+https://github.com/o/r"));
+    try settings.leave(io, a, "git+https://codeberg.org/o/r");
+    for ([_][]const u8{ "https://github.com", "https://github.com=", "=https://a.org", "github.com=a.org", "https://github.com=https://me:secret@a.org", "https://github.com=file:///srv", "https://a.org=https://b.org x" }) |text| {
+        try environ.put(mirror_variable, text);
+        try std.testing.expectError(error.Reported, Settings.read(io, &environ));
+    }
 }
 
 test "a wait says what runs, how long it has waited, for which remote and when it ends" {

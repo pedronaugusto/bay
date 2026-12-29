@@ -126,6 +126,7 @@ fn fetchedByZig(io: Io, a: std.mem.Allocator, environ: *const std.process.Enviro
     // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
     const settings: network.Settings = try .read(io, environ);
     try settings.reach(io, url);
+    try settings.leave(io, a, url);
     const tries = settings.tries();
     const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, &tries) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, tries[tries.len - 1], tries.len }),

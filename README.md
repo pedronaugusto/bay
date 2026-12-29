@@ -344,6 +344,17 @@ packages a build's own configuration asks for are among them: Zig is given no ne
 while it configures. `bay release`, `bay pin` and `bay audit` ask a network whatever is here, and
 refuse the option.
 
+`BAY_MIRROR` has bay ask another place for what lies under a URL: pairs of the start of a URL, `=` and the start of the
+one that stands for it, parted by spaces, the first that covers a URL taken:
+
+```sh
+export BAY_MIRROR="https://github.com=https://mirror.example.org/github https://ziglang.org=https://mirror.example.org/zig"
+```
+
+A manifest names the package's own URL whatever the mirror, and what comes must have the hash, the digest and the
+signature it always must. It holds for `http(s)`: repositories, archives, prebuilts and Zig itself. git's `insteadOf` does
+the same for SSH.
+
 git says nothing while it waits, so bay does, after ten seconds and then each minute:
 
 ```
