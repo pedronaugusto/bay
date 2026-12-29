@@ -12,16 +12,42 @@ const store = @import("store.zig");
 const say = @import("say.zig");
 const tool_graph = @import("tool_graph.zig");
 const upstream = @import("upstream.zig");
+const document = @import("document.zig");
 
 /// A package listed: under what name, and the store that finds its files.
-const Listed = struct { name: []const u8, revision: select.Revision, prebuilt: ?manifest.Prebuilt, unnamed: bool, packages: *store.Store };
+const Listed = struct { named: upstream.Named, revision: select.Revision, prebuilt: ?manifest.Prebuilt, packages: *store.Store };
+
+/// What a package's licence files state, as SPDX names it, and what of them bay could not read.
+const Stated = struct { license: ?[]const u8 = null, unread: ?[]const u8 = null };
 
 /// Lists the packages the package's builds contain, its dependencies' dependencies
 /// included; `dev` adds what only its development uses, `tools` and the packages of each one's
-/// graph among it (none without `dev`). A prebuilt is listed by the name
+/// graph among it (none without `dev`); each on a line, or all as one document. A prebuilt is listed by the name
 /// its pin gives, with what its pin's licence file says, or that bay does not read it; a
 /// package with no manifest by its pin's key and the tag its URL names.
-pub fn list(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool) !void {
+pub fn list(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool, how: document.How) !void {
+    const packages = try read(r, tools, dev);
+    const a = r.input.a;
+    const io = r.input.io;
+    if (how == .json) return document.write(io, a, document.Licenses{ .package = r.input.parsed.name, .packages = packages });
+    var unknown: usize = 0;
+    for (packages) |package| {
+        if (package.license == null and !package.prebuilt) unknown += 1;
+        try say.out(io, "{s}{s}{s}  {s}\n", .{ package.name, if (package.prebuilt) " (prebuilt)" else if (package.version != null or package.tag != null) " " else "", package.version orelse package.tag orelse "", try worded(a, package) });
+    }
+    if (packages.len == 0) try say.note(io, "the package has no dependencies", .{});
+    if (unknown != 0) try say.note(io, "{d} {s} no license bay can read: look at {s} before shipping", .{ unknown, if (unknown == 1) "package states" else "packages state", if (unknown == 1) "it" else "them" });
+}
+
+/// What a package states, and what of it bay could not read, in a line's words.
+fn worded(a: std.mem.Allocator, package: document.Licenses.Package) ![]const u8 {
+    const license = package.license orelse return if (package.prebuilt) package.unread orelse "no license found" else "no license found";
+    const unread = package.unread orelse return license;
+    return a.print("{s} (and {s})", .{ license, unread });
+}
+
+/// The packages `list` lists, each with what its files state.
+pub fn read(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool) ![]const document.Licenses.Package {
     const a = r.input.a;
     const io = r.input.io;
     // By place: lines of one package that coexist are each in the build, with a license of its own.
@@ -39,7 +65,7 @@ pub fn list(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool) !v
         /// By the name listed, then by version, then by place: two
         /// packages may be listed under one name.
         pub fn lessThan(order: @This(), x: usize, y: usize) bool {
-            const named = std.mem.order(u8, order.listed[x].name, order.listed[y].name);
+            const named = std.mem.order(u8, order.listed[x].named.name, order.listed[y].named.name);
             if (named != .eq) return named == .lt;
             const versioned = order.listed[x].revision.version.order(order.listed[y].revision.version);
             if (versioned != .eq) return versioned == .lt;
@@ -47,23 +73,17 @@ pub fn list(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool) !v
         }
     };
     seen.sortUnstable(Order{ .listed = seen.values(), .keys = seen.keys() });
-    var unknown: usize = 0;
-    for (seen.values()) |listed| {
+    const packages = try a.alloc(document.Licenses.Package, seen.count());
+    for (packages, seen.values()) |*package, listed| {
         const directory = switch (listed.revision.place) {
             .remote => |remote| try listed.packages.directoryOf(remote),
             .directory => |directory| directory,
         };
-        if (listed.prebuilt) |fields| {
-            try say.out(io, "{s} (prebuilt)  {s}\n", .{ listed.name, try prebuiltLicense(io, a, directory, fields.license) });
-            continue;
-        }
-        const stated = try licenseOf(io, a, directory);
-        if (stated == null) unknown += 1;
-        const license = stated orelse "no license found";
-        if (listed.unnamed) try say.out(io, "{s}  {s}\n", .{ listed.name, license }) else try say.out(io, "{s} {f}  {s}\n", .{ listed.name, listed.revision.version, license });
+        const stated = if (listed.prebuilt) |fields| try prebuiltLicense(io, a, directory, fields.license) else try licenseOf(io, a, directory);
+        const named = listed.named;
+        package.* = .{ .name = named.name, .version = named.version, .tag = named.tag, .prebuilt = named.prebuilt, .license = stated.license, .unread = stated.unread, .url = named.url, .hash = named.hash, .path = named.path };
     }
-    if (seen.count() == 0) try say.note(io, "the package has no dependencies", .{});
-    if (unknown != 0) try say.note(io, "{d} {s} no license bay can read: look at {s} before shipping", .{ unknown, if (unknown == 1) "package states" else "packages state", if (unknown == 1) "it" else "them" });
+    return packages;
 }
 
 /// Puts in `seen` every package a build with `pins` contains, as `r` selects them: a package
@@ -92,31 +112,29 @@ fn put(r: resolve.Resolution, pin: select.Pin, revision: select.Revision, seen: 
     if (entry.found_existing) return;
     const remote: ?select.Place.Remote = if (pin.place == .remote) pin.place.remote else null;
     const prebuilt = if (remote) |place| place.prebuilt else null;
-    const unnamed = remote != null and store.unnamed(remote.?.hash);
-    const name = if (prebuilt != null) pin.key else if (unnamed) try upstream.label(a, pin.key, remote.?.url) else revision.identity.name;
-    entry.value_ptr.* = .{ .name = name, .revision = revision, .prebuilt = prebuilt, .unnamed = unnamed, .packages = r.store };
+    entry.value_ptr.* = .{ .named = try upstream.named(a, pin, revision), .revision = revision, .prebuilt = prebuilt, .packages = r.store };
 }
 
 /// What a prebuilt's licence file, `file` in its tree at `directory`, states: its SPDX line
 /// or wording, read as a package's is, else that bay does not read it.
-fn prebuiltLicense(io: Io, a: std.mem.Allocator, directory: []const u8, file: []const u8) ![]const u8 {
+fn prebuiltLicense(io: Io, a: std.mem.Allocator, directory: []const u8, file: []const u8) !Stated {
     const text = if (intake.readFile(io, Io.Dir.cwd(), try std.Io.Dir.path.join(a, &.{ directory, file }), a, .fromRaw(1 << 20))) |taken| taken.readForParse() else |err| switch (err) {
-        error.FileNotFound => return a.print("no {s} in its tree, which its pin names: look before shipping", .{file}),
+        error.FileNotFound => return .{ .unread = try a.print("no {s} in its tree, which its pin names: look before shipping", .{file}) },
         else => |e| return e,
     };
     const stated = try identify(a, text);
-    if (stated.len != 0) return std.mem.join(a, " AND ", stated);
-    return a.print("terms in {s} that bay does not read: look before shipping", .{file});
+    if (stated.len != 0) return .{ .license = try std.mem.join(a, " AND ", stated) };
+    return .{ .unread = try a.print("terms in {s} that bay does not read: look before shipping", .{file}) };
 }
 
 /// The license a package's files state, as SPDX names it: each license file's,
 /// joined with `AND` when there are several, in one file or more (`LICENSE-MIT` and
 /// `LICENSE-APACHE` together are usually a choice, which the files themselves say).
-fn licenseOf(io: Io, a: std.mem.Allocator, directory: []const u8) !?[]const u8 {
+fn licenseOf(io: Io, a: std.mem.Allocator, directory: []const u8) !Stated {
     var dir = Io.Dir.cwd().openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {
         error.Canceled => return err,
         // No directory to read is no license stated.
-        else => return null,
+        else => return .{},
     };
     defer dir.close(io);
     var found: std.ArrayList([]const u8) = .empty;
@@ -133,14 +151,14 @@ fn licenseOf(io: Io, a: std.mem.Allocator, directory: []const u8) !?[]const u8 {
             } else try found.append(a, id);
         }
     }
-    if (found.items.len == 0) return null;
+    const unknown: ?[]const u8 = if (unread == 0) null else try a.print("{d} license file{s} bay cannot read", .{ unread, if (unread == 1) "" else "s" });
+    if (found.items.len == 0) return .{ .unread = unknown };
     std.mem.sortUnstable([]const u8, found.items, {}, struct {
         fn lessThan(_: void, x: []const u8, y: []const u8) bool {
             return std.mem.order(u8, x, y) == .lt;
         }
     }.lessThan);
-    const joined = try std.mem.join(a, " AND ", found.items);
-    return if (unread == 0) joined else try a.print("{s} (and {d} license file{s} bay cannot read)", .{ joined, unread, if (unread == 1) "" else "s" });
+    return .{ .license = try std.mem.join(a, " AND ", found.items), .unread = unknown };
 }
 
 fn isLicenseFile(name: []const u8) bool {

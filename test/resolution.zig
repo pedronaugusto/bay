@@ -251,6 +251,12 @@ test "bay licenses lists each line of a package whose lines coexist, and what ea
         if (!succeeded(listed)) std.debug.print("bay said:\n{s}\n", .{listed.stderr});
         try std.testing.expect(succeeded(listed));
         try std.testing.expect(std.mem.find(u8, listed.stdout, "c 1.0.0  MIT\nc 2.0.0  Apache-2.0\nd 0.1.0  ") != null);
+        // The document has what the lines say, in their order.
+        const written = try f.bay(app, &.{ "licenses", "--json" });
+        try std.testing.expect(succeeded(written));
+        try std.testing.expect(std.mem.startsWith(u8, written.stdout, "{\"form\":1,\"command\":\"licenses\",\"package\":\"app\",\"packages\":[{\"name\":\"c\",\"version\":\"1.0.0\",\"prebuilt\":false,\"license\":\"MIT\","));
+        try std.testing.expect(std.mem.find(u8, written.stdout, "{\"name\":\"c\",\"version\":\"2.0.0\",\"prebuilt\":false,\"license\":\"Apache-2.0\",") != null);
+        try std.testing.expectEqual(1, std.mem.count(u8, written.stdout, "\n"));
     }
 }
 
@@ -267,6 +273,35 @@ test "bay tree --why finds a package with no manifest by the name it shows, and 
     try std.testing.expect(succeeded(why));
     try std.testing.expect(std.mem.startsWith(u8, why.stdout, "app -> lib 0.1.0 "));
     try std.testing.expect(std.mem.find(u8, why.stdout, " -> headers N-V-") != null);
+    // As a document: each package once, what it takes by its id, and the name its pin gives one with
+    // no manifest. The paths to one package are no document.
+    const Tree = struct {
+        form: u32,
+        command: []const u8,
+        package: []const u8,
+        graphs: []const struct { needs: []const []const u8, develops: []const []const u8, packages: []const struct { id: []const u8, name: []const u8, version: ?[]const u8 = null, needs: []const []const u8 } },
+    };
+    const written = try f.bay("app", &.{ "tree", "--json" });
+    try std.testing.expect(succeeded(written));
+    const shown = try std.json.parseFromSliceLeaky(Tree, f.a, written.stdout, .{ .ignore_unknown_fields = true });
+    try std.testing.expectEqual(1, shown.form);
+    try std.testing.expectEqualStrings("tree", shown.command);
+    try std.testing.expectEqualStrings("app", shown.package);
+    try std.testing.expectEqual(1, shown.graphs.len);
+    const packages = shown.graphs[0].packages;
+    try std.testing.expectEqual(2, packages.len);
+    try std.testing.expectEqual(1, shown.graphs[0].needs.len);
+    try std.testing.expectEqualStrings(packages[0].id, shown.graphs[0].needs[0]);
+    try std.testing.expectEqualStrings("lib", packages[0].name);
+    try std.testing.expectEqualStrings("0.1.0", packages[0].version.?);
+    try std.testing.expectEqual(1, packages[0].needs.len);
+    try std.testing.expectEqualStrings(packages[1].id, packages[0].needs[0]);
+    try std.testing.expectEqualStrings("headers", packages[1].name);
+    try std.testing.expectEqual(null, packages[1].version);
+    const refusal = try f.bay("app", &.{ "tree", "--why", "headers", "--json" });
+    try std.testing.expect(!succeeded(refusal));
+    try std.testing.expectEqualStrings("", refusal.stdout);
+    try std.testing.expect(std.mem.find(u8, refusal.stderr, "bay tree --why has no result to write as JSON") != null);
     const none = try f.bay("app", &.{ "tree", "--why", "nosuch" });
     try std.testing.expect(succeeded(none));
     try std.testing.expectEqualStrings("", none.stdout);

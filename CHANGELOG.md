@@ -6,6 +6,8 @@
 
 - `--offline`, or `BAY_OFFLINE=1`, for any command: no network is reached, by bay, by the gits it runs or by the Zig that
   configures a build. What is not on this machine is named, each package of it, before anything is built.
+- `--json`, for `list`, `tree`, `outdated`, `licenses` and `audit`: the result as one JSON document on a line of standard
+  output, its form numbered. Any other command refuses it.
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
 - A git bay runs against a remote is no longer waited for in silence: after ten seconds, and each minute from then on,

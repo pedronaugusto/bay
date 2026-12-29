@@ -71,6 +71,9 @@ test "a development pin that names a tag its repository has not, or has at anoth
             try expectSaid(refusal, try w.f.a.print("shakedown (a Zig package: {s} is no tag at {s} on its repository)", .{ bare, commit[0..12] }));
         }
     }
+    const written = try w.f.bay("user", &.{ "audit", "--json" });
+    try std.testing.expect(refused(written));
+    try std.testing.expect(std.mem.find(u8, written.stdout, "\"clear\":false,\"findings\":[{\"kind\":\"tag\",\"name\":\"shakedown\",") != null);
     // The commit alone claims no release, so an audit takes it; a release of it is refused.
     try named(&w, commit, null);
     try landed(&w, "Name no tag");

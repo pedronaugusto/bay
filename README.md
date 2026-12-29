@@ -662,10 +662,29 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay man [command]` | A manual page, bay's own or a command's, for `man -l -`; `--directory DIR` writes every page (`bay.1`, `bay-add.1`, ...) for a man path |
 
 `bay --help` and `bay <command> --help` say what each takes. `bay --offline <command>` reaches no network ([Reaching a
-network](#reaching-a-network)). `bay --locked <command>` refuses to write a manifest, so `pin`, `release`, `init` and `new`, which are there to, are refused whole, but for a dry run. `add`, `remove`, `update` and `upgrade`
+network](#reaching-a-network)). `bay --json <command>` writes the result as a document ([JSON](#json)). `bay --locked <command>` refuses to write a manifest, so `pin`, `release`, `init` and `new`, which are there to, are refused whole, but for a dry run. `add`, `remove`, `update` and `upgrade`
 tidy after they write, once for all they pinned. `bay --workspace [--jobs <n>] <command>` runs the command in
 every member of the workspace, after the members in its `.dependencies` and `.dev_dependencies`; `BAY_JOBS` is what
 `--jobs` is when not given.
+
+## JSON
+
+`list`, `tree`, `outdated`, `licenses` and `audit` take `--json`: the result is one document on one line of standard
+output, and what bay says besides stays on standard error.
+
+```sh
+bay outdated --json
+```
+
+```json
+{"form":1,"command":"outdated","package":"app","packages":[{"name":"lib","version":"0.1.1","newest":"0.2.0","tag":"v0.2.0","new_line":true,"upstream":false}],"unchecked":[],"prebuilts":[]}
+```
+
+Each document has `form`, `command` and the `package` it is of. `form` is raised when a field is removed or comes to mean
+something else; a field added raises nothing, so a reader passes over names it does not know. A field with nothing to say
+is left out. The fields are listed, with what each means, in [`src/document.zig`](src/document.zig). In a workspace,
+`bay --workspace --json <command>` writes a line for each member, as each ends. The exit code is the command's own, and
+`bay audit` writes its document when it fails on a finding too; a command that could not finish writes none.
 
 ## Manifest fields
 

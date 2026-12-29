@@ -17,20 +17,60 @@ const select = @import("select.zig");
 const store = @import("store.zig");
 const tool_graph = @import("tool_graph.zig");
 const upstream = @import("upstream.zig");
+const document = @import("document.zig");
 
-/// Whether every pin of the manifest that names a version tag beside its commit is at that tag
-/// (`remotes.untrueTag`), whichever list it is in; each that is not is a finding. Read from
-/// the pins' repositories before any is fetched.
-pub fn pinnedTags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, parsed: manifest.Manifest) !bool {
-    var held = true;
+/// What an audit finds: said at once where a person reads it, and kept for the document.
+pub const Report = struct {
+    io: Io,
+    a: std.mem.Allocator,
+    how: document.How,
+    found: std.ArrayList(document.Audit.Finding) = .empty,
+    unchecked: std.ArrayList(document.Unchecked) = .empty,
+    /// Whether nothing found, and nothing left unread that could be a finding, fails the audit.
+    clear: bool = true,
+
+    fn add(report: *Report, finding: document.Audit.Finding) !void {
+        report.clear = false;
+        try report.found.append(report.a, finding);
+        if (report.how == .text) try say.out(report.io, "{s}", .{try worded(report.a, finding)});
+    }
+
+    /// Names in `why` what bay could not check, once each, and says it in `note`'s words.
+    fn left(report: *Report, names: []const []const u8, why: []const u8, comptime note: []const u8) !void {
+        if (names.len == 0) return;
+        for (names) |name| try report.unchecked.append(report.a, .{ .name = name, .why = why });
+        try say.note(report.io, note, .{try std.mem.join(report.a, ", ", names)});
+    }
+
+    /// Ends the audit of the package `name`, with its document where that is what is written.
+    pub fn finish(report: *Report, name: []const u8) !void {
+        if (report.found.items.len == 0) try say.note(report.io, "no advisory or retraction {s}holds a selected version", .{if (report.unchecked.items.len == 0) "" else "read "});
+        if (report.how == .json) try document.write(report.io, report.a, document.Audit{ .package = name, .clear = report.clear, .findings = report.found.items, .unchecked = report.unchecked.items });
+    }
+};
+
+/// A finding as a person reads it, on a line of its own and what mends it below.
+fn worded(a: std.mem.Allocator, finding: document.Audit.Finding) ![]const u8 {
+    if (finding.kind == .tag) return a.print("{s}\n", .{finding.summary});
+    const shown = try brought(a, if (finding.version) |version| try a.print("{s} {s}", .{ finding.name, version }) else finding.name, finding.tools);
+    const id = finding.id orelse return a.print("{s}: {s}\n", .{ shown, finding.summary });
+    var text: std.ArrayList(u8) = .empty;
+    try text.print(a, "{s}: {s} ({s}) {s}\n", .{ shown, id, finding.severity orelse "unrated", finding.summary });
+    if (finding.patched) |patched| try text.print(a, "    patched: {s}\n", .{patched});
+    if (finding.unread_range) |range| try text.print(a, "    its affected versions, \"{s}\", are no range bay can read: whether they hold {s} is for you to say\n", .{ range, finding.version orelse "this one" });
+    if (finding.url) |url| try text.print(a, "    {s}\n", .{url});
+    return text.items;
+}
+
+/// Finds every pin of the manifest that names a version tag beside its commit and is not at that
+/// tag (`remotes.untrueTag`), whichever list it is in. Read from the pins' repositories before
+/// any is fetched.
+pub fn pinnedTags(report: *Report, environ: *const std.process.Environ.Map, parsed: manifest.Manifest) !void {
     for (parsed.lists(&manifest.Kind.all) ++ [_][]const manifest.Dependency{parsed.overrides}) |list| for (list) |dependency| switch (dependency.source) {
         .path => {},
-        .remote => |at| if (try remotes.untrueTag(io, a, environ, dependency.name, at.url, at.hash)) |untrue| {
-            held = false;
-            try say.out(io, "{s}\n", .{untrue});
-        },
+        .remote => |at| if (try remotes.untrueTag(report.io, report.a, environ, dependency.name, at.url, at.hash)) |untrue|
+            try report.add(.{ .kind = .tag, .name = dependency.name, .summary = untrue }),
     };
-    return held;
 }
 
 /// A package audited: its revision, the key it is pinned by where it has no manifest, and the
@@ -67,9 +107,9 @@ fn brought(a: std.mem.Allocator, name: []const u8, tools: []const []const u8) ![
     return a.print("{s} (tool{s} {s})", .{ name, if (tools.len == 1) "" else "s", try std.mem.join(a, ", ", tools) });
 }
 
-/// Whether every package the build selects, for itself and for each of `tools`, is clear: no
-/// published advisory whose range holds its version, and no version its newest release retracts.
-/// A finding in a package only tools bring names them.
+/// Finds what is known to be wrong with each package the build selects, for itself and for each
+/// of `tools`: a published advisory whose range holds its version, and a version its newest
+/// release retracts. A finding in a package only tools bring names them.
 /// A package with no manifest is matched by the tag its URL names, its advisories
 /// read from the repository that URL comes from (`upstream.zig`), as a package's
 /// pinned by a GitHub archive are, every page of them, from GitHub's API
@@ -78,7 +118,7 @@ fn brought(a: std.mem.Allocator, name: []const u8, tools: []const []const u8) ![
 /// retractions were not read, and one whose repository could not be read fails
 /// the audit, as what it retracts is not known. `token` (GITHUB_TOKEN) lifts GitHub's
 /// unauthenticated rate limit and reaches private repositories' advisories.
-pub fn audit(r: resolve.Resolution, tools: []const tool_graph.Tool, token: ?[]const u8) !bool {
+pub fn audit(report: *Report, r: resolve.Resolution, tools: []const tool_graph.Tool, token: ?[]const u8) !void {
     const a = r.input.a;
     const io = r.input.io;
     const scratch = try std.Io.Dir.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "add" });
@@ -86,9 +126,8 @@ pub fn audit(r: resolve.Resolution, tools: []const tool_graph.Tool, token: ?[]co
     defer client.deinit();
     const api_base = r.input.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = a, .base = if (api_base.len == 0) github.default_api else api_base, .token = token orelse "" };
-    var findings: usize = 0;
     var unread: std.ArrayList([]const u8) = .empty;
-    var unmatched: std.ArrayList([]const u8) = .empty;
+    var unmatched: std.ArrayList(document.Unchecked) = .empty;
     var unlisted: std.ArrayList([]const u8) = .empty;
     var unreached: std.ArrayList([]const u8) = .empty;
     for ((try packagesOf(a, r, tools)).values()) |audited| {
@@ -101,19 +140,17 @@ pub fn audit(r: resolve.Resolution, tools: []const tool_graph.Tool, token: ?[]co
         // A package with no manifest has no version but the tag its URL names, and no
         // release that could retract it.
         const version = if (!unnamed) selected.version else if (from.tag) |tag| upstream.version(tag) orelse {
-            try unmatched.append(a, try a.print("{s} (its tag {s} is not a version)", .{ name, tag }));
+            try unmatched.append(a, .{ .name = name, .why = try a.print("its tag {s} is not a version", .{tag}) });
             continue;
         } else {
-            try unmatched.append(a, try a.print("{s} (its URL names no tag)", .{name}));
+            try unmatched.append(a, .{ .name = name, .why = "its URL names no tag" });
             continue;
         };
-        const shown = try brought(a, if (unnamed) try upstream.label(a, plain, remote.url) else try a.print("{s} {f}", .{ plain, version }), audited.tools.items);
+        const shown = if (unnamed) from.tag.? else try a.print("{f}", .{version}); // safe: one with no manifest and no tag was passed over above
         // A package pinned by a GitHub archive has its releases in the repository the archive comes from.
         if (!unnamed) if (from.tags) |tags| switch (try published.newest(io, a, r.input.zig, r.store, scratch, tags)) {
-            .release => |latest| if (remotes.isRetracted(latest.retracted, version)) {
-                findings += 1;
-                try say.out(io, "{s}: retracted by its release {f}\n", .{ shown, latest.version });
-            },
+            .release => |latest| if (remotes.isRetracted(latest.retracted, version))
+                try report.add(.{ .kind = .retraction, .name = plain, .version = shown, .tools = audited.tools.items, .summary = try a.print("retracted by its release {f}", .{latest.version}) }),
             .none => {},
             .unread => try unreached.append(a, name),
         } else try unlisted.append(a, name);
@@ -130,23 +167,36 @@ pub fn audit(r: resolve.Resolution, tools: []const tool_graph.Tool, token: ?[]co
             if (!std.mem.eql(u8, advisory.state, "published")) continue;
             const held = holds(advisory, version);
             if (held == .clear) continue;
-            findings += 1;
-            try say.out(io, "{s}: {s} ({s}) {s}\n", .{ shown, advisory.ghsa_id, advisory.severity orelse "unrated", advisory.summary });
-            switch (held) {
-                .clear => {},
-                .affected => |vulnerability| if (vulnerability.patched_versions) |patched| try say.out(io, "    patched: {s}\n", .{patched}),
-                .unreadable => |range| try say.out(io, "    its affected versions, \"{s}\", are no range bay can read: whether they hold {f} is for you to say\n", .{ range, version }),
-            }
-            if (advisory.html_url.len != 0) try say.out(io, "    {s}\n", .{advisory.html_url});
+            try report.add(.{
+                .kind = .advisory,
+                .name = plain,
+                .version = shown,
+                .tools = audited.tools.items,
+                .id = advisory.ghsa_id,
+                .severity = advisory.severity,
+                .summary = advisory.summary,
+                .patched = switch (held) {
+                    .affected => |vulnerability| vulnerability.patched_versions,
+                    .clear, .unreadable => null,
+                },
+                .unread_range = switch (held) {
+                    .unreadable => |range| range,
+                    .clear, .affected => null,
+                },
+                .url = if (advisory.html_url.len == 0) null else advisory.html_url,
+            });
         }
     }
-    if (unread.items.len != 0) try say.note(io, "advisories are read from GitHub; not read for {s}", .{try std.mem.join(a, ", ", unread.items)});
-    if (unmatched.items.len != 0) try say.note(io, "no version to match advisories against: {s}", .{try std.mem.join(a, "; ", unmatched.items)});
-    if (unlisted.items.len != 0) try say.note(io, "retractions are read from a package's repository, which its URL does not name; not read for {s}", .{try std.mem.join(a, ", ", unlisted.items)});
-    if (unreached.items.len != 0) try say.note(io, "the newest release could not be read, so whether it retracts the version selected is not known: {s}", .{try std.mem.join(a, ", ", unreached.items)});
-    const all = unread.items.len + unmatched.items.len + unlisted.items.len + unreached.items.len == 0;
-    if (findings == 0) try say.note(io, "no advisory or retraction {s}holds a selected version", .{if (all) "" else "read "});
-    return findings == 0 and unreached.items.len == 0;
+    try report.left(unread.items, "its URL names no repository on GitHub, where advisories are read", "advisories are read from GitHub; not read for {s}");
+    if (unmatched.items.len != 0) {
+        const names = try a.alloc([]const u8, unmatched.items.len);
+        for (names, unmatched.items) |*name, one| name.* = try a.print("{s} ({s})", .{ one.name, one.why });
+        try say.note(io, "no version to match advisories against: {s}", .{try std.mem.join(a, "; ", names)});
+        try report.unchecked.appendSlice(a, unmatched.items);
+    }
+    try report.left(unlisted.items, "its URL names no repository, where retractions are read", "retractions are read from a package's repository, which its URL does not name; not read for {s}");
+    try report.left(unreached.items, "its newest release could not be read, so whether it retracts the version selected is not known", "the newest release could not be read, so whether it retracts the version selected is not known: {s}");
+    if (unreached.items.len != 0) report.clear = false;
 }
 
 /// What an advisory says of a version.
@@ -237,6 +287,25 @@ test "a package only a tool brings is named with the tools that do, and one the 
         } else return error.TestExpectedEqual;
         try std.testing.expectEqualStrings(want[1], try brought(a, "x", audited.tools.items));
     }
+}
+
+test "a finding is said with what mends it, and one whose range is free text leaves the answer to a person" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings(
+        \\c 0.1.0 (tool gate): GHSA-1 (high) A parser overflows
+        \\    patched: 0.1.1
+        \\    https://example.org/1
+        \\
+    , try worded(a, .{ .kind = .advisory, .name = "c", .version = "0.1.0", .tools = &.{"gate"}, .id = "GHSA-1", .severity = "high", .summary = "A parser overflows", .patched = "0.1.1", .url = "https://example.org/1" }));
+    try std.testing.expectEqualStrings(
+        \\c 0.1.0: GHSA-2 (unrated) Another
+        \\    its affected versions, "1.x", are no range bay can read: whether they hold 0.1.0 is for you to say
+        \\
+    , try worded(a, .{ .kind = .advisory, .name = "c", .version = "0.1.0", .id = "GHSA-2", .summary = "Another", .unread_range = "1.x" }));
+    try std.testing.expectEqualStrings("c 0.1.0: retracted by its release 0.2.0\n", try worded(a, .{ .kind = .retraction, .name = "c", .version = "0.1.0", .summary = "retracted by its release 0.2.0" }));
+    try std.testing.expectEqualStrings("c (no tag)\n", try worded(a, .{ .kind = .tag, .name = "c", .summary = "c (no tag)" }));
 }
 
 test "a version is affected when every constraint of the range holds" {

@@ -15,6 +15,7 @@ const root = @import("root.zig");
 const tool_graph = @import("tool_graph.zig");
 const published = @import("published.zig");
 const upstream = @import("upstream.zig");
+const document = @import("document.zig");
 
 pub const TreeOptions = struct {
     /// Only the paths from the package to this one: `--why <name>`.
@@ -61,6 +62,62 @@ pub fn tree(r: resolve.Resolution, tools: []const tool_graph.Tool, options: Tree
     }
     if (options.why) |name| if (!found) try say.note(r.input.io, "{s} builds with no {s}", .{ r.input.parsed.name, name });
 }
+
+/// `bay tree --json`: the package's own graph, then each of `tools`' own, every package once in each.
+pub fn treeDocument(r: resolve.Resolution, tools: []const tool_graph.Tool) !document.Tree {
+    const a = r.input.a;
+    var graphs: std.ArrayList(document.Tree.Graph) = .empty;
+    var own: Flat = .{ .r = r };
+    const needs = try own.ids(try store.pins(a, r.input.root, r.input.parsed.normal));
+    const develops = try own.ids(try store.pins(a, r.input.root, r.input.parsed.dev));
+    try graphs.append(a, .{ .needs = needs, .develops = develops, .packages = try own.all() });
+    for (tools) |tool| {
+        var flat: Flat = .{ .r = tool.resolution };
+        const itself = try flat.put(.{ .key = tool.entry.name, .place = tool.place }, tool.revision());
+        try graphs.append(a, .{ .tool = tool.entry.name, .needs = try a.dupe([]const u8, &.{itself}), .packages = try flat.all() });
+    }
+    return .{ .package = r.input.parsed.name, .graphs = graphs.items };
+}
+
+/// A graph's packages, each once, in the order they are first reached.
+const Flat = struct {
+    r: resolve.Resolution,
+    packages: std.array_hash_map.String(document.Tree.Package) = .empty,
+    /// Those put whose own pins are not followed yet.
+    pending: std.ArrayList(select.Revision) = .empty,
+
+    /// The ids of what `pins` take, each put among the packages. What is only for a dependency's
+    /// own development no build of this package contains.
+    fn ids(flat: *Flat, pins: []const select.Pin) ![]const []const u8 {
+        var found: std.ArrayList([]const u8) = .empty;
+        for (pins) |pin| {
+            if (pin.dev) continue;
+            const revision = flat.r.graph.resolve(pin.place) orelse continue;
+            try found.append(flat.r.input.a, try flat.put(pin, revision));
+        }
+        return found.items;
+    }
+
+    fn put(flat: *Flat, pin: select.Pin, revision: select.Revision) ![]const u8 {
+        const a = flat.r.input.a;
+        const id = revision.place.key();
+        const entry = try flat.packages.getOrPut(a, id);
+        if (entry.found_existing) return id;
+        const known = try upstream.named(a, pin, revision);
+        entry.value_ptr.* = .{ .id = id, .name = known.name, .version = known.version, .tag = known.tag, .url = known.url, .hash = known.hash, .path = known.path, .needs = &.{} };
+        try flat.pending.append(a, revision);
+        return id;
+    }
+
+    /// Every package, once what each takes is followed to its end.
+    fn all(flat: *Flat) ![]const document.Tree.Package {
+        while (flat.pending.pop()) |revision| {
+            const needs = try flat.ids(revision.pins);
+            flat.packages.getPtr(revision.place.key()).?.needs = needs; // safe: `put` had it there first
+        }
+        return flat.packages.values();
+    }
+};
 
 /// What says a tool's graph is meant, after a name: ` (tool preflight 0.24.1)`.
 fn titled(a: std.mem.Allocator, tool: tool_graph.Tool) ![]const u8 {
@@ -178,9 +235,11 @@ fn duplicates(r: resolve.Resolution, of: []const u8) !bool {
 /// (`upstream.zig`). A prebuilt is not listed, as no version protocol is common to
 /// its sources, and bay says so; any other package bay cannot check is named. A tool is
 /// compared itself; what is inside one moves with its next release, so none of it is listed.
-pub fn outdated(r: resolve.Resolution) !void {
+/// Each is said as it is found, or all as one document.
+pub fn outdated(r: resolve.Resolution, how: document.How) !void {
     const a = r.input.a;
     const io = r.input.io;
+    var behind: Behind = .{ .io = io, .a = a, .how = how };
     const scratch = try std.Io.Dir.path.join(a, &.{ r.input.package, ".zig-cache", "bay", "add" });
     var roots: std.array_hash_map.String([]const u8) = .empty;
     var prebuilts: std.array_hash_map.String(void) = .empty;
@@ -201,8 +260,6 @@ pub fn outdated(r: resolve.Resolution) !void {
         if (pin.place.remote.prebuilt != null) try prebuilts.put(a, pin.key, {}) else try compared.put(a, pin.place.key(), try r.store.load(pin.place));
     }
     const named = try upstream.keys(a, r.graph);
-    var unchecked: std.ArrayList([]const u8) = .empty;
-    var any = false;
     for (compared.values()) |selected| {
         const remote = switch (selected.place) {
             .remote => |remote| remote,
@@ -210,44 +267,76 @@ pub fn outdated(r: resolve.Resolution) !void {
         };
         if (remote.prebuilt != null) continue;
         if (store.unnamed(remote.hash)) {
-            if (try upstreamOutdated(r, named.get(remote.hash) orelse remote.hash, remote.url, &unchecked)) any = true;
+            try upstreamOutdated(r, named.get(remote.hash) orelse remote.hash, remote.url, &behind);
             continue;
         }
         // A package pinned by a GitHub archive has its releases in the repository the archive comes from.
         const url = if (std.mem.startsWith(u8, remote.url, "git+")) remote.url else (try upstream.of(a, remote.url)).tags orelse {
-            try unchecked.append(a, try a.print("{s} (pinned by a URL that names no repository bay lists)", .{selected.identity.name}));
+            try behind.unchecked.append(a, .{ .name = selected.identity.name, .why = "pinned by a URL that names no repository bay lists" });
             continue;
         };
         const latest = switch (try published.newest(io, a, r.input.zig, r.store, scratch, url)) {
             .release => |found| found,
             .none => continue,
             .unread => |what| {
-                try unchecked.append(a, try a.print("{s} (its {s} could not be read)", .{ selected.identity.name, switch (what) {
-                    .remote => "repository",
-                    .release => "newest release",
-                } }));
+                try behind.unchecked.append(a, .{ .name = selected.identity.name, .why = switch (what) {
+                    .remote => "its repository could not be read",
+                    .release => "its newest release could not be read",
+                } });
                 continue;
             },
         };
-        if (remotes.isRetracted(latest.retracted, selected.version)) {
-            any = true;
-            try say.out(io, "{s} {f} is retracted by its release {f}\n", .{ selected.identity.name, selected.version, latest.version });
-        }
-        if (latest.version.order(selected.version) != .gt) continue;
-        any = true;
-        const line: []const u8 = if (select.sameLine(latest.version, selected.version)) "" else ", a new line";
-        try say.out(io, "{s} {f} -> {f} (tag {s}{s})\n", .{ selected.identity.name, selected.version, latest.version, latest.tag, line });
+        const retracted = remotes.isRetracted(latest.retracted, selected.version);
+        const newer = latest.version.order(selected.version) == .gt;
+        if (!retracted and !newer) continue;
+        const version = try a.print("{f}", .{latest.version});
+        try behind.add(.{
+            .name = selected.identity.name,
+            .version = try a.print("{f}", .{selected.version}),
+            .newest = if (newer) version else null,
+            .tag = if (newer) latest.tag else null,
+            .new_line = newer and !select.sameLine(latest.version, selected.version),
+            .retracted_by = if (retracted) version else null,
+        });
     }
-    const all = unchecked.items.len == 0 and prebuilts.count() == 0;
-    if (!any) try say.note(io, "every package {s}is at its newest release, and none is retracted", .{if (all) "" else "checked "});
-    if (unchecked.items.len != 0) try say.note(io, "not checked: {s}", .{try std.mem.join(a, "; ", unchecked.items)});
+    const all = behind.unchecked.items.len == 0 and prebuilts.count() == 0;
+    if (behind.found.items.len == 0) try say.note(io, "every package {s}is at its newest release, and none is retracted", .{if (all) "" else "checked "});
+    if (behind.unchecked.items.len != 0) {
+        const names = try a.alloc([]const u8, behind.unchecked.items.len);
+        for (names, behind.unchecked.items) |*name, one| name.* = try a.print("{s} ({s})", .{ one.name, one.why });
+        try say.note(io, "not checked: {s}", .{try std.mem.join(a, "; ", names)});
+    }
     if (prebuilts.count() != 0) try say.note(io, "not listed, as prebuilts follow no version bay can read: {s}; bay update <name> <bay+https://…> moves one", .{try std.mem.join(a, ", ", prebuilts.keys())});
     for (roots.keys(), roots.values()) |key, held| try say.note(io, "{s}'s signature is held to the root {s}; a new root is pinned by bay add again, with --nuget-root", .{ key, held });
+    if (how == .json) try document.write(io, a, document.Outdated{ .package = r.input.parsed.name, .packages = behind.found.items, .unchecked = behind.unchecked.items, .prebuilts = prebuilts.keys() });
 }
 
-/// Whether the upstream pinned as `key` at `url` has a newer tag, which is printed;
-/// what keeps bay from knowing goes in `unchecked`.
-fn upstreamOutdated(r: resolve.Resolution, key: []const u8, url: []const u8, unchecked: *std.ArrayList([]const u8)) !bool {
+/// What `bay outdated` finds: said at once where a person reads it, and kept for the document.
+const Behind = struct {
+    io: Io,
+    a: std.mem.Allocator,
+    how: document.How,
+    found: std.ArrayList(document.Outdated.Behind) = .empty,
+    unchecked: std.ArrayList(document.Unchecked) = .empty,
+
+    fn add(behind: *Behind, one: document.Outdated.Behind) !void {
+        try behind.found.append(behind.a, one);
+        if (behind.how == .json) return;
+        const io = behind.io;
+        if (one.retracted_by) |by| try say.out(io, "{s} {s} is retracted by its release {s}\n", .{ one.name, one.version, by });
+        const newest = one.newest orelse return;
+        if (one.patches) |patches|
+            try say.out(io, "{s} {s} + {d} patch{s} -> {s} (an upstream with no manifest; retrofit applies its patches to the new tag only if each still applies exactly)\n", .{ one.name, one.version, patches, if (patches == 1) "" else "es", newest })
+        else if (one.upstream)
+            try say.out(io, "{s} {s} -> {s} (an upstream with no manifest)\n", .{ one.name, one.version, newest })
+        else
+            try say.out(io, "{s} {s} -> {s} (tag {s}{s})\n", .{ one.name, one.version, newest, one.tag orelse newest, if (one.new_line) ", a new line" else "" });
+    }
+};
+
+/// Finds whether the upstream pinned as `key` at `url` has a newer tag; what keeps bay from
+/// knowing goes in `behind.unchecked`.
+fn upstreamOutdated(r: resolve.Resolution, key: []const u8, url: []const u8, behind: *Behind) !void {
     const a = r.input.a;
     const from = try upstream.of(a, url);
     const reason: []const u8 = reason: {
@@ -259,16 +348,11 @@ fn upstreamOutdated(r: resolve.Resolution, key: []const u8, url: []const u8, unc
             error.Reported => break :reason "its repository's tags could not be read",
             else => |e| return e,
         };
-        const newest = upstream.newer(tag, listed) orelse return false;
+        const newest = upstream.newer(tag, listed) orelse return;
         const patches = try patchesOf(r, key);
-        if (patches == 0)
-            try say.out(r.input.io, "{s} {s} -> {s} (an upstream with no manifest)\n", .{ key, tag, newest })
-        else
-            try say.out(r.input.io, "{s} {s} + {d} patch{s} -> {s} (an upstream with no manifest; retrofit applies its patches to the new tag only if each still applies exactly)\n", .{ key, tag, patches, if (patches == 1) "" else "es", newest });
-        return true;
+        return behind.add(.{ .name = key, .version = tag, .newest = newest, .tag = newest, .upstream = true, .patches = if (patches == 0) null else patches });
     };
-    try unchecked.append(a, try a.print("{s} ({s})", .{ key, reason }));
-    return false;
+    try behind.unchecked.append(a, .{ .name = key, .why = reason });
 }
 
 /// How many patches the root keeps over the upstream it pins as `key`: the `.patch` files

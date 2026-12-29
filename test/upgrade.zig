@@ -96,6 +96,12 @@ test "a repository's release line is followed by update, a new line and a retrac
     const outdated = try f.bay("app", &.{"outdated"});
     try std.testing.expect(succeeded(outdated));
     try std.testing.expect(std.mem.find(u8, outdated.stdout, "lib 0.1.1 -> 0.2.0 (tag v0.2.0, a new line)") != null);
+    const written = try f.bay("app", &.{ "--json", "outdated" });
+    try std.testing.expect(succeeded(written));
+    try std.testing.expectEqualStrings(
+        \\{"form":1,"command":"outdated","package":"app","packages":[{"name":"lib","version":"0.1.1","newest":"0.2.0","tag":"v0.2.0","new_line":true,"upstream":false}],"unchecked":[],"prebuilts":[]}
+        \\
+    , written.stdout);
     // A version the newest release retracts is said to be, once a build uses it.
     try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#v0.1.2", .{repository.url}) })));
     try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"outdated"})).stdout, "lib 0.1.2 is retracted by its release 0.2.0") != null);

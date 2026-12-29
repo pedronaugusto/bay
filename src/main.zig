@@ -33,6 +33,7 @@ const aegis = @import("aegis");
 const intake = @import("intake.zig");
 const network = @import("network.zig");
 const takes = @import("takes.zig");
+const document = @import("document.zig");
 const ensign = @import("ensign");
 
 /// bay's command line: what each command takes, its help and completions,
@@ -40,6 +41,7 @@ const ensign = @import("ensign");
 pub const Cli = struct {
     locked: bool = false,
     offline: ?bool = null,
+    json: bool = false,
     workspace: bool = false,
     jobs: ?each.Jobs = null,
     command: ?union(enum) {
@@ -79,6 +81,7 @@ pub const Cli = struct {
         .options = .{
             .locked = .{ .global = true, .help = "Refuse to change a manifest, as CI should" },
             .offline = .{ .global = true, .help = "Reach no network: what is not on this machine is refused by name. BAY_OFFLINE, 1 or 0, sets it too" },
+            .json = .{ .global = true, .help = "Write the result as one JSON document on a line of standard output, for list, tree, outdated, licenses and audit; notes stay on standard error" },
             .workspace = .{ .help = "Run the command in every member of the workspace, each after the members it ships with and is developed with" },
             .jobs = .{ .short = 'j', .help = "With --workspace, run at most this many members at once; a train (release) builds its plan's members at once within this many jobs, each with its share. BAY_JOBS, else one per CPU, by default" },
         },
@@ -309,7 +312,8 @@ pub fn main(init: std.process.Init) !void {
         try ensign.writeHelp(Cli, &w.interface, "bay", (try ensign.terminalWidth(io, .stdout(), init.environ_map)) orelse 80);
         return w.interface.flush();
     };
-    switch (command) {
+    // Under --json each goes on to the refusal every command without a document gets.
+    if (!cli.json) switch (command) {
         .version => return Io.File.stdout().writeStreamingAll(io, "bay " ++ own.version ++ "\n"),
         .completions => |c| {
             var buffer: [4096]u8 = undefined;
@@ -318,7 +322,7 @@ pub fn main(init: std.process.Init) !void {
             return w.interface.flush();
         },
         else => {},
-    }
+    };
     // Everything bay runs can run bay again, as the same program: a tool that builds
     // another checkout of the package (a benchmark comparison) needs its development build.
     try init.environ_map.put("BAY", try std.process.executablePathAlloc(io, a));
@@ -411,12 +415,25 @@ fn asksNetwork(command: std.meta.Child(@FieldType(Cli, "command"))) ?[]const u8 
     };
 }
 
+/// The name of `command` where its result has no document (`document.zig`), so `--json` refuses it
+/// whole; null for one that has.
+fn undocumented(command: std.meta.Child(@FieldType(Cli, "command"))) ?[]const u8 {
+    return switch (command) {
+        .list, .outdated, .licenses => null,
+        .tree => |args| if (args.why != null) "tree --why" else if (args.duplicates) "tree --duplicates" else null,
+        .audit => |args| if (args.command == null) null else "audit releases",
+        .step => |args| args.name,
+        else => @tagName(command),
+    };
+}
+
 fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli: Cli) !u8 {
     const command = cli.command.?; // safe: main answered a command line without one
     // Asked here, so a setting bay cannot use is refused by whatever command is run.
     if ((try network.Settings.read(io, environ)).offline) if (asksNetwork(command)) |name|
         try say.fail(io, "bay {s} asks a network for what it does, and this run reaches none (--offline, or {s})", .{ name, network.offline_variable });
     if (cli.jobs != null and !cli.workspace) try say.fail(io, "--jobs is for --workspace", .{});
+    if (cli.json) if (undocumented(command)) |name| try say.fail(io, "bay {s} has no result to write as JSON: list, tree, outdated, licenses and audit have", .{name});
     if (cli.locked) if (writesWhole(command)) |name| try say.fail(io, "--locked: bay {s} writes a manifest", .{name});
     if (command == .release) return releaseCommand(io, a, environ, cli, command.release);
     if (command == .pin) {
@@ -467,14 +484,14 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         else => {},
     }
     const package = try findPackage(io, a);
-    const env: Env = .{ .io = io, .a = a, .zig = try toolchain.forPackage(io, a, environ, package), .environ = environ, .package = package, .locked = cli.locked };
+    const env: Env = .{ .io = io, .a = a, .zig = try toolchain.forPackage(io, a, environ, package), .environ = environ, .package = package, .locked = cli.locked, .how = if (cli.json) .json else .text };
     return switch (command) {
         .add, .remove, .update, .upgrade => edit(env, command),
         .list => list(env),
         .tidy => |args| if (args.dry_run) planTidy(env) else tidy(env),
         .locate => |args| locate(env, args.dev),
         .tree => |args| treeCommand(env, args),
-        .outdated => graphCommand(env, .outdated),
+        .outdated => outdatedCommand(env),
         .licenses => |args| licensesCommand(env, args.dev),
         .vendor => |args| vendorCommand(env, args.all_hosts),
         .audit => auditCommand(env), // `bay audit releases` was answered above
@@ -567,6 +584,8 @@ const Env = struct {
     package: []const u8,
     /// `--locked`: no manifest may change, as in CI.
     locked: bool = false,
+    /// `--json`: the result as its document.
+    how: document.How = .text,
 
     /// The package's directory, open; its owner closes it.
     fn dir(env: Env) !OpenDir {
@@ -748,14 +767,18 @@ fn locate(env: Env, dev: bool) !u8 {
 fn treeCommand(env: Env, args: Tree) !u8 {
     const options: graph.TreeOptions = .{ .why = args.why, .duplicates = args.duplicates };
     var builds = try graphsHere(env, try manifest.parse(env.a, try env.readManifest()));
-    try graph.tree(builds.own, try builds.tools(.development), options);
+    const tools = try builds.tools(.development);
+    switch (env.how) {
+        .text => try graph.tree(builds.own, tools, options),
+        .json => try document.write(env.io, env.a, try graph.treeDocument(builds.own, tools)),
+    }
     return 0;
 }
 
 /// `bay licenses [--dev]`.
 fn licensesCommand(env: Env, dev: bool) !u8 {
     var builds = try graphsHere(env, try manifest.parse(env.a, try env.readManifest()));
-    try licenses.list(builds.own, try builds.tools(if (dev) .development else .package), dev);
+    try licenses.list(builds.own, try builds.tools(if (dev) .development else .package), dev, env.how);
     return 0;
 }
 
@@ -812,19 +835,18 @@ fn edit(env: Env, command: std.meta.Child(@FieldType(Cli, "command"))) !u8 {
 /// tag that is not at its commit.
 fn auditCommand(env: Env) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
-    const tagged = try audit.pinnedTags(env.io, env.a, env.environ, parsed);
+    var report: audit.Report = .{ .io = env.io, .a = env.a, .how = env.how };
+    try audit.pinnedTags(&report, env.environ, parsed);
     var builds = try graphsHere(env, parsed);
     const token = if (env.environ.get("GITHUB_TOKEN")) |t| if (t.len != 0) t else null else null;
-    const clear = try audit.audit(builds.own, try builds.tools(.development), token);
-    return if (tagged and clear) 0 else 1;
+    try audit.audit(&report, builds.own, try builds.tools(.development), token);
+    try report.finish(parsed.name);
+    return if (report.clear) 0 else 1;
 }
 
 /// `bay outdated`, over the resolved graph.
-fn graphCommand(env: Env, comptime which: enum { outdated }) !u8 {
-    const resolution = try resolveHere(env, try manifest.parse(env.a, try env.readManifest()));
-    switch (which) {
-        .outdated => try graph.outdated(resolution),
-    }
+fn outdatedCommand(env: Env) !u8 {
+    try graph.outdated(try resolveHere(env, try manifest.parse(env.a, try env.readManifest())), env.how);
     return 0;
 }
 
@@ -1472,8 +1494,18 @@ fn contains(names: []const []const u8, name: []const u8) bool {
     return false;
 }
 
+/// `bay list`: the manifest's lists as it has them, nothing resolved.
 fn list(env: Env) !u8 {
     const parsed = try manifest.parse(env.a, try env.readManifest());
+    if (env.how == .json) {
+        var listed: std.ArrayList(document.List.Dependency) = .empty;
+        for (manifest.Kind.all) |kind| for (parsed.list(kind)) |dependency| try listed.append(env.a, switch (dependency.source) {
+            .remote => |remote| .{ .name = dependency.name, .list = kind.field(), .lazy = dependency.lazy, .prebuilt = dependency.prebuilt != null, .url = remote.url, .hash = remote.hash },
+            .path => |path| .{ .name = dependency.name, .list = kind.field(), .lazy = dependency.lazy, .prebuilt = false, .path = path },
+        });
+        try document.write(env.io, env.a, document.List{ .package = parsed.name, .dependencies = listed.items });
+        return 0;
+    }
     for (manifest.Kind.all) |kind| {
         const dependencies = parsed.list(kind);
         try say.out(env.io, ".{s}{s}\n", .{ kind.field(), if (dependencies.len == 0) ": none" else "" });
@@ -1582,6 +1614,7 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
         .{ .given = &.{ "test", "-Dtest-filter=x", "--summary", "all" }, .member = &.{ "test", "-Dtest-filter=x", "--summary", "all" } },
         .{ .given = &.{ "--workspace", "--jobs", "4", "--locked", "land" }, .member = &.{ "--locked", "land" } },
         .{ .given = &.{ "--workspace", "fetch", "--offline" }, .member = &.{ "--offline", "fetch" } },
+        .{ .given = &.{ "--workspace", "tree", "--json" }, .member = &.{ "--json", "tree" } },
         .{ .given = &.{ "--no-offline", "build" }, .member = &.{ "--no-offline", "build" } },
         .{ .given = &.{ "add", "--dev", "--name", "tool", "../tool" }, .member = &.{ "add", "--dev", "--name=tool", "../tool" } },
         .{ .given = &.{ "add", "--tool", "--lazy", "../gate" }, .member = &.{ "add", "--tool", "--lazy", "../gate" } },
@@ -1628,6 +1661,31 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
     try std.testing.expectError(error.InvalidValue, ensign.parse(Cli, a, &.{ "--workspace", "--jobs", "0", "test" }, .{}));
 }
 
+test "--json is for the commands that have a document, the rest refused by the name typed" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const Case = struct { []const []const u8, ?[]const u8 };
+    for ([_]Case{
+        .{ &.{"list"}, null },
+        .{ &.{"tree"}, null },
+        .{ &.{ "licenses", "--dev" }, null },
+        .{ &.{"outdated"}, null },
+        .{ &.{"audit"}, null },
+        .{ &.{ "audit", "releases" }, "audit releases" },
+        .{ &.{ "tree", "--why", "x" }, "tree --why" },
+        .{ &.{ "tree", "--duplicates" }, "tree --duplicates" },
+        .{ &.{"build"}, "build" },
+        .{ &.{"land"}, "land" },
+    }) |case| {
+        const cli = switch (try ensign.parse(Cli, arena.allocator(), case[0], .{})) {
+            .parsed => |v| v,
+            else => return error.TestUnexpectedResult,
+        };
+        const name = undocumented(cli.command.?);
+        if (case[1]) |expected| try std.testing.expectEqualStrings(expected, name.?) else try std.testing.expectEqual(null, name);
+    }
+}
+
 test "remove finds a name in the list that holds it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -1661,6 +1719,7 @@ test {
     _ = @import("dirs.zig");
     _ = network;
     _ = takes;
+    _ = document;
     _ = @import("download.zig");
     _ = @import("proxy.zig");
     _ = @import("zig_store.zig");

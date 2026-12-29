@@ -82,6 +82,36 @@ pub fn label(a: std.mem.Allocator, key: []const u8, url: []const u8) ![]const u8
     return a.print("{s} {s}", .{ key, tag });
 }
 
+/// What a package a build contains is called and where it is had, as each command's document says it.
+pub const Named = struct {
+    /// Its own name, or the name it is pinned by where it has no manifest or is a prebuilt.
+    name: []const u8,
+    /// Its manifest's version; null where bay reads none.
+    version: ?[]const u8 = null,
+    /// The tag its URL names, where it has no manifest.
+    tag: ?[]const u8 = null,
+    prebuilt: bool = false,
+    url: ?[]const u8 = null,
+    hash: ?[]const u8 = null,
+    /// The directory of one taken from a directory.
+    path: ?[]const u8 = null,
+};
+
+/// `revision`, which `pin` takes, by its name.
+pub fn named(a: std.mem.Allocator, pin: select.Pin, revision: select.Revision) !Named {
+    const remote = switch (revision.place) {
+        .directory => |directory| return .{ .name = revision.identity.name, .version = try a.print("{f}", .{revision.version}), .path = directory },
+        .remote => |remote| remote,
+    };
+    const prebuilt = switch (pin.place) {
+        .remote => |pinned| pinned.prebuilt != null,
+        .directory => false,
+    };
+    if (prebuilt) return .{ .name = pin.key, .prebuilt = true, .url = remote.url, .hash = remote.hash };
+    if (store.unnamed(remote.hash)) return .{ .name = pin.key, .tag = (try of(a, remote.url)).tag, .url = remote.url, .hash = remote.hash };
+    return .{ .name = revision.identity.name, .version = try a.print("{f}", .{revision.version}), .url = remote.url, .hash = remote.hash };
+}
+
 /// A tag read as numbers: what comes before its first digit (`v`, `VER-`), then
 /// numbers joined by one separator, `.`, `-` or `_`, as upstreams tag releases
 /// (`v1.15`, `VER-2-13-3`, `10.1.0`). A tag with anything after its numbers
