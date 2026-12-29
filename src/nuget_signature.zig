@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const airlock = @import("airlock");
 const intake = @import("intake.zig");
+const network = @import("network.zig");
 const Io = std.Io;
 const manifest = @import("manifest.zig");
 const archive = @import("archive.zig");
@@ -121,10 +122,11 @@ fn holds(bytes: []const u8, sha256: [32]u8) bool {
 }
 
 /// Zig's fetch of the cloak at `url`, where git could not bring it: held to `hash`.
-fn fetchedByZig(io: Io, a: std.mem.Allocator, zig: []const u8, url: []const u8, hash: []const u8) !void {
+fn fetchedByZig(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, url: []const u8, hash: []const u8) !void {
     // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
-    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, intake.fetch_tries) catch |err| switch (err) {
-        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, intake.remote_deadline, intake.fetch_tries.len }),
+    const tries = (try network.Settings.read(io, environ)).tries();
+    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, &tries) catch |err| switch (err) {
+        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, tries[tries.len - 1], tries.len }),
         else => try say.fail(io, "could not run {s} fetch: {t}", .{ zig, err }),
     };
     if (fetched.term != .exited or fetched.term.exited != 0) {
@@ -158,7 +160,7 @@ fn toolPath(c: Context) ![]const u8 {
     if (try exists(io, tool)) return tool;
     try say.note(io, "building {s} from cloak {s}, once", .{ tool_name, remote.hash });
     const scratch = try std.Io.Dir.path.join(a, &.{ tools, "fetch" });
-    if (try git.bring(io, a, c.environ, try toolchain.globalCache(io, a, remote.zig), scratch, remote.url, remote.hash) != .placed) try fetchedByZig(io, a, remote.zig, remote.url, remote.hash);
+    if (try git.bring(io, a, c.environ, try toolchain.globalCache(io, a, remote.zig), scratch, remote.url, remote.hash) != .placed) try fetchedByZig(io, a, c.environ, remote.zig, remote.url, remote.hash);
     // The package as Zig keeps it, unpacked as bay unpacks an archive (its one top directory
     // the tree), and built there.
     const tarball = try std.Io.Dir.path.join(a, &.{ try toolchain.globalCache(io, a, remote.zig), "p", try a.print("{s}.tar.gz", .{remote.hash}) });

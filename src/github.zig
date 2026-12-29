@@ -265,7 +265,7 @@ fn answeredAt(api: Api, method: std.http.Method, url: []const u8, payload: ?[]co
     const a = api.a;
     // A payload (a release's program) adds a second for each 64 KiB it sends.
     const sends: u32 = @intCast(@min(if (payload) |sent| sent.len / (64 << 10) else 0, std.math.maxInt(u32)));
-    const deadline = api.deadline.saturatingAdd(download.Wait.literal("1s").saturatingMul(sends));
+    const deadline = api.client.network.within(api.deadline).saturatingAdd(download.Wait.literal("1s").saturatingMul(sends));
     // Given `deadline` for all of its answer: a connection gone silent is a look unanswered,
     // which the caller looks again after, where it would wait on it for good.
     const routed = api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url}));
@@ -685,9 +685,10 @@ fn artifactLocationAt(api: Api, url: []const u8, problem: *Problem) Error![]cons
         }
     };
     const routed = api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url}));
-    const answer = download.keptAlive(routed, .GET, api.deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
+    const deadline = api.client.network.within(api.deadline);
+    const answer = download.keptAlive(routed, .GET, deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.Timeout => return fail(a, problem, "{s} did not answer within {f}", .{ url, api.deadline }),
+        error.Timeout => return fail(a, problem, "{s} did not answer within {f}", .{ url, deadline }),
         else => return fail(a, problem, "could not reach {s}: {t}", .{ url, err }),
     };
     if (answer.status.class() != .redirect) return fail(a, problem, "{s} answered {d}, not where to download it", .{ url, @backingInt(answer.status) });

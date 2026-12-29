@@ -4,6 +4,7 @@
 //! else fetched, by git or by bay itself, and by Zig where neither can, its hash the pin's.
 const std = @import("std");
 const intake = @import("intake.zig");
+const network = @import("network.zig");
 const Io = std.Io;
 const manifest = @import("manifest.zig");
 const select = @import("select.zig");
@@ -40,8 +41,8 @@ pub const Store = struct {
     cloak: ?nuget_signature.Cloak = null,
     /// Package directories by hash, once found.
     found: std.array_hash_map.String([]const u8) = .empty,
-    /// How long each try of a fetch Zig makes for the store may take in all.
-    fetch_tries: []const intake.Wait = intake.fetch_tries,
+    /// How the network is reached (network.zig).
+    network: network.Settings,
 
     /// The store for a package: its `zig-pkg`, which both its builds use, and bay's unpacked copies.
     /// `cloak` is the project's own (`nuget_signature.chosen` of the manifest the caller read),
@@ -49,7 +50,7 @@ pub const Store = struct {
     pub fn init(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, package: []const u8, cloak: ?nuget_signature.Cloak) !*Store {
         const store = try a.create(Store);
         const unpacked = try std.Io.Dir.path.join(a, &.{ package, unpacked_directory });
-        store.* = .{ .io = io, .a = a, .environ = environ, .zig = zig, .global = try toolchain.globalCache(io, a, zig), .unpacked = unpacked, .directories = try a.dupe([]const u8, &.{
+        store.* = .{ .io = io, .a = a, .environ = environ, .network = try .read(io, environ), .zig = zig, .global = try toolchain.globalCache(io, a, zig), .unpacked = unpacked, .directories = try a.dupe([]const u8, &.{
             try std.Io.Dir.path.join(a, &.{ package, "zig-pkg" }),
             unpacked,
         }), .cloak = cloak };
@@ -257,8 +258,9 @@ pub const Store = struct {
         const destination = try std.Io.Dir.path.join(store.a, &.{ "..", std.Io.Dir.path.basename(store.unpacked) });
         // Stopped at its deadline and tried again: Zig's fetch has no read timeout, and a
         // connection gone silent would hold the build for good.
-        const result = intake.runTries(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .stderr_limit = .limited(1 << 20) }, store.fetch_tries) catch |err| switch (err) {
-            error.Timeout => try say.fail(store.io, "{s} build --fetch of {s} did not finish within {f}, the last of {d} tries", .{ store.zig, remote.url, store.fetch_tries[store.fetch_tries.len - 1], store.fetch_tries.len }),
+        const tries = store.network.tries();
+        const result = intake.runTries(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
+            error.Timeout => try say.fail(store.io, "{s} build --fetch of {s} did not finish within {f}, the last of {d} tries", .{ store.zig, remote.url, store.network.timeout, tries.len }),
             else => try say.fail(store.io, "could not run {s} build --fetch: {t}", .{ store.zig, err }),
         };
         if (result.term != .exited or result.term.exited != 0) {
@@ -506,15 +508,15 @@ test "a package Zig fetches for the store is named as its fetch starts, and stop
         .directories = &.{ try std.Io.Dir.path.join(a, &.{ root, "zig-pkg" }), try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }) },
         .global = try std.Io.Dir.path.join(a, &.{ root, "global" }),
         .unpacked = try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }),
-        .fetch_tries = &.{ .literal("200ms"), .literal("300ms") },
+        .network = .{ .timeout = .literal("200ms") },
     };
     // An archive on a disk is Zig's to fetch, and bay asks no network for it first.
     const remote: select.Place.Remote = .{ .url = "file:///nowhere/pkg.tar.gz", .hash = "pkg-0.1.0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" };
     const started = Io.Clock.awake.now(io);
     try std.testing.expectError(error.Reported, store.fetch(remote));
     const waited = started.durationTo(Io.Clock.awake.now(io)).nanoseconds;
-    // Longer than either try, so both were waited for, and far from the end of what was run.
-    try std.testing.expect(waited > 400 * std.time.ns_per_ms);
+    // Longer than any two tries, so all three were waited for, and far from the end of what was run.
+    try std.testing.expect(waited > 500 * std.time.ns_per_ms);
     try std.testing.expect(waited < 30 * std.time.ns_per_s);
     // It was Zig's fetch that was stopped: the build it was given names the pin. How far its
     // shell had got by then is the machine's affair.

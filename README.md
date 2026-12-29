@@ -319,6 +319,24 @@ cache, so the pin is the hash Zig gives the same commit over https, and every bu
 the package there. `git+file://` works the same for a repository on disk. Tags,
 `update` and `outdated` read such a remote through git too.
 
+## Reaching a network
+
+How bay reaches a network is a machine's affair, so it is set in the environment, and holds for
+bay's own requests, the gits it runs and what it has Zig fetch.
+
+One request, or one git, may take 15 minutes in all, and a remote that sends nothing for a
+minute is asked again. `BAY_NETWORK_TIMEOUT` sets another bound, in seconds:
+
+```sh
+BAY_NETWORK_TIMEOUT=120 bay fetch
+```
+
+git says nothing while it waits, so bay does, after ten seconds and then each minute:
+
+```
+bay: git fetch has waited 10s for https://github.com/owner/repo; it is given up at 2m (BAY_NETWORK_TIMEOUT sets it)
+```
+
 ## Upstreams with no manifest
 
 A C library's repository or a set of headers has no `build.zig.zon`, so Zig names it by

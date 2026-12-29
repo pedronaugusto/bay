@@ -8,6 +8,7 @@ const manifest = @import("manifest.zig");
 const say = @import("say.zig");
 const git = @import("git.zig");
 const intake = @import("intake.zig");
+const network = @import("network.zig");
 const root = @import("root.zig");
 const archive = @import("archive.zig");
 const download = @import("download.zig");
@@ -41,7 +42,7 @@ pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.M
             .not_here => {},
             .declined => |why| try say.note(io, "{s}: {s}; Zig fetches it", .{ url, why }),
         }
-        return savedByZig(io, a, zig, scratch, url, name);
+        return savedByZig(io, a, environ, zig, scratch, url, name);
     }
     const hash = try stored(io, a, environ, zig, scratch, url);
     const given = name orelse (manifest.named(hash) orelse try say.fail(io, "{s} has no name in its hash {s}; name it with --name", .{ url, hash })).name;
@@ -102,7 +103,7 @@ test "a fetch holds its scratch from before it brings anything until it ends" {
 
 /// The entry `zig fetch --save` records for the git `url`, named `name` or by the package's own
 /// manifest; null when the fetch failed, which Zig has reported.
-fn savedByZig(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8, url: []const u8, name: ?[]const u8) !?manifest.Dependency {
+fn savedByZig(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, scratch: []const u8, url: []const u8, name: ?[]const u8) !?manifest.Dependency {
     try Io.Dir.cwd().deleteTree(io, scratch);
     try Io.Dir.cwd().createDirPath(io, scratch);
     var dir = try Io.Dir.cwd().openDir(io, scratch, .{});
@@ -112,8 +113,9 @@ fn savedByZig(io: Io, a: std.mem.Allocator, zig: []const u8, scratch: []const u8
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try root.scratchManifest(a, "bay_add", "") });
     const save = if (name) |given| try a.print("--save={s}", .{given}) else "--save";
     // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
-    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = .{ .path = scratch }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }, intake.fetch_tries) catch |err| switch (err) {
-        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, intake.remote_deadline, intake.fetch_tries.len }),
+    const tries = (try network.Settings.read(io, environ)).tries();
+    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = .{ .path = scratch }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
+        error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, tries[tries.len - 1], tries.len }),
         else => try say.fail(io, "could not run {s}: {t}", .{ zig, err }),
     };
     if (fetched.term != .exited or fetched.term.exited != 0) {

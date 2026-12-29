@@ -31,6 +31,7 @@ const machines = @import("machines.zig");
 const airlock = @import("airlock");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
+const network = @import("network.zig");
 const ensign = @import("ensign");
 
 /// bay's command line: what each command takes, its help and completions,
@@ -396,6 +397,8 @@ fn writesWhole(command: std.meta.Child(@FieldType(Cli, "command"))) ?[]const u8 
 
 fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli: Cli) !u8 {
     const command = cli.command.?; // safe: main answered a command line without one
+    // Asked here, so a setting bay cannot use is refused by whatever command is run.
+    _ = try network.Settings.read(io, environ);
     if (cli.jobs != null and !cli.workspace) try say.fail(io, "--jobs is for --workspace", .{});
     if (cli.locked) if (writesWhole(command)) |name| try say.fail(io, "--locked: bay {s} writes a manifest", .{name});
     if (command == .release) return releaseCommand(io, a, environ, cli, command.release);
@@ -1694,6 +1697,7 @@ test {
     _ = @import("archive.zig");
     _ = @import("changelog.zig");
     _ = @import("dirs.zig");
+    _ = network;
     _ = @import("download.zig");
     _ = @import("proxy.zig");
     _ = @import("zig_store.zig");

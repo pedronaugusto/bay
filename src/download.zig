@@ -5,13 +5,15 @@ const Io = std.Io;
 const aegis = @import("aegis");
 const say = @import("say.zig");
 const intake = @import("intake.zig");
+const network = @import("network.zig");
 const proxy = @import("proxy.zig");
 pub const Wait = intake.Wait;
 
 /// What a request asks: at most `limit` bytes of body, with `headers` sent
 /// beside bay's own (an API's media type, a token), asked again as `retry` says
 /// where the network fails it before an answer or goes silent inside one, given
-/// `answer` to answer and `silence` between two bytes of its body.
+/// `answer` to answer and `silence` between two bytes of its body, neither longer than the
+/// network's own bound (`network.Settings.timeout`), which the whole body has.
 pub const Get = struct {
     limit: u64,
     headers: []const std.http.Header = &.{},
@@ -31,10 +33,6 @@ pub const answer_deadline: Wait = .literal("60s");
 /// request asked again: a connection gone silent mostly answers when asked anew, and a job of a
 /// hosted run has ten minutes in all.
 pub const silence_deadline: Wait = .literal("60s");
-
-/// How long a body may take to arrive once its head has, while it does arrive: an archive of
-/// hundreds of megabytes over a slow link, and no longer.
-pub const body_deadline: Wait = .literal("15m");
 
 fn Within(comptime function: anytype) type {
     const returned = @typeInfo(@typeInfo(@TypeOf(function)).@"fn".return_type.?).error_union;
@@ -170,11 +168,13 @@ pub const Client = struct {
     proxied: std.http.Client,
     direct: std.http.Client,
     no_proxy: []const u8,
+    /// How the network is reached (network.zig).
+    network: network.Settings,
 
     /// A client as `environ` says, its proxy settings allocated in `a`, which outlives it.
     /// Proxy settings it cannot read are said and refused.
     pub fn init(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map) !Client {
-        var c: Client = .{ .proxied = .{ .allocator = a, .io = io }, .direct = .{ .allocator = a, .io = io }, .no_proxy = proxy.list(environ) };
+        var c: Client = .{ .proxied = .{ .allocator = a, .io = io }, .direct = .{ .allocator = a, .io = io }, .no_proxy = proxy.list(environ), .network = try .read(io, environ) };
         c.proxied.initDefaultProxies(a, environ) catch |err| try say.fail(io, "the proxy settings are not usable: {t}", .{err});
         return c;
     }
@@ -254,8 +254,11 @@ pub fn get(client: *Client, url: []const u8, sink: Sink, options: Get) !u64 {
 
 /// `get` of the URL `source.next()` gives for each try: one that holds for a while only (the
 /// storage GitHub sends a download to) is asked for anew each time.
-pub fn getFrom(client: *Client, source: anytype, sink: Sink, options: Get) !u64 {
+pub fn getFrom(client: *Client, source: anytype, sink: Sink, given: Get) !u64 {
     const io = client.proxied.io;
+    var options = given;
+    options.answer = client.network.within(given.answer);
+    options.silence = client.network.within(given.silence);
     var wait = options.retry.wait;
     var tries: u8 = 1;
     while (true) : (tries += 1) {
@@ -382,7 +385,7 @@ fn once(client: *Client, url: []const u8, sink: Sink, options: Get, stopped: *St
     if (response.head.content_encoding != .identity) try say.fail(io, "{s} answered {t}-encoded, not as stored", .{ url, response.head.content_encoding });
     const whole = declared(&response.head);
     var body: Body = .{ .from = response, .into = sink.writer(), .most = limit };
-    const received = body.taken(io, options.silence) catch |err| switch (err) {
+    const received = body.taken(io, options.silence, client.network.timeout) catch |err| switch (err) {
         error.Silent => {
             stopped.* = .{ .silent = body.arrived.load(.monotonic).raw() };
             return error.Stopped;
@@ -390,7 +393,7 @@ fn once(client: *Client, url: []const u8, sink: Sink, options: Get, stopped: *St
         error.ReadFailed => try say.fail(io, "reading {s} failed: {t}", .{ url, response.bodyErr() orelse error.ReadFailed }),
         error.WriteFailed => return error.WriteFailed,
         error.StreamTooLong => try say.fail(io, "{s} is longer than {d} bytes", .{ url, limit }),
-        error.Timeout => try say.fail(io, "{s} sent its head and then not all of its body within {f}", .{ url, body_deadline }),
+        error.Timeout => try say.fail(io, "{s} sent its head and then not all of its body within {f}, which {s} sets", .{ url, client.network.timeout, network.timeout_variable }),
         else => |e| return e,
     };
     if (whole) |bytes| if (received != bytes) try say.fail(io, "{s} sent {d} of the {d} bytes it declared before its connection ended", .{ url, received, bytes });
@@ -408,14 +411,14 @@ const Body = struct {
     const Received = aegis.units.Bytes(u64);
 
     /// The whole body's length. `error.Silent` where nothing came for `silence`,
-    /// `error.Timeout` where it is not all there within `body_deadline`.
-    fn taken(body: *Body, io: Io, silence: Wait) !u64 {
+    /// `error.Timeout` where it is not all there within `whole`.
+    fn taken(body: *Body, io: Io, silence: Wait, whole: Wait) !u64 {
         const Ends = union(enum) { done: anyerror!u64, given_up: error{ Canceled, Silent, Timeout }!noreturn };
         var buffer: [2]Ends = undefined;
         var select: Io.Select(Ends) = .init(io, &buffer);
         defer select.cancelDiscard();
         try select.concurrent(.done, take, .{body});
-        try select.concurrent(.given_up, watch, .{ body, io, silence });
+        try select.concurrent(.given_up, watch, .{ body, io, silence, whole });
         return switch (try select.await()) {
             .done => |length| length,
             .given_up => |why| try why,
@@ -438,7 +441,7 @@ const Body = struct {
 
     /// Returns once the body is to be given up: looks at what has come, a few times in each
     /// `silence`.
-    fn watch(body: *Body, io: Io, silence: Wait) error{ Canceled, Silent, Timeout }!noreturn {
+    fn watch(body: *Body, io: Io, silence: Wait, whole: Wait) error{ Canceled, Silent, Timeout }!noreturn {
         const step = silence.divTrunc(6) catch aegis.assert.never("six is not zero, and an unsigned span has no other quotient that fails");
         var quiet: Wait = .fromRaw(0);
         var waited: Wait = .fromRaw(0);
@@ -450,7 +453,7 @@ const Body = struct {
             quiet = if (arrived.eql(seen)) quiet.saturatingAdd(step) else .fromRaw(0);
             seen = arrived;
             if (quiet.compare(silence) != .lt) return error.Silent;
-            if (waited.compare(body_deadline) != .lt) return error.Timeout;
+            if (waited.compare(whole) != .lt) return error.Timeout;
         }
     }
 };

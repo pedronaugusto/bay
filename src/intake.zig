@@ -38,11 +38,6 @@ pub fn run(gpa: std.mem.Allocator, io: Io, options: std.process.RunOptions) std.
 /// pause, a program's whole run.
 pub const Wait = aegis.units.Duration(.millisecond, u32);
 
-/// How long a program bay runs against a remote may take in all (git listing a remote's refs,
-/// fetching or pushing; Zig fetching a package) before it is stopped: a connection gone silent
-/// ends in no error of its own, and the program would wait on it for good.
-pub const remote_deadline: Wait = .literal("15m");
-
 /// `run`, given `deadline` in all: past it the program is stopped and `error.Timeout` returned.
 pub fn runWithin(gpa: std.mem.Allocator, io: Io, options: std.process.RunOptions, deadline: Wait) std.process.RunError!Ran {
     var bounded = options;
@@ -107,11 +102,6 @@ test "a program its remote has sent nothing is stopped at the silence allowed, a
     // Answered, it has its deadline and no longer.
     try std.testing.expectError(error.Timeout, runHeard(a, io, .{ .argv = &.{ "sleep", "10" } }, .literal("2s"), heard));
 }
-
-/// How long each try of a fetch Zig makes may take in all. Zig's fetch has no read timeout, and a
-/// connection that went silent mostly answers when asked anew: it is given up early and tried
-/// again. The last try has the whole deadline, for a line that is slow and not silent.
-pub const fetch_tries: []const Wait = &.{ .literal("1m"), .literal("3m"), remote_deadline };
 
 /// `runWithin` for a program that may be stopped and run again from the start, as Zig's fetch is:
 /// given each of `tries` in turn, until it ends within one. `error.Timeout` past the last.

@@ -116,7 +116,7 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   waits on one for good, past the ten minutes a hosted job has. bay watches its own downloads byte by byte; git has its
   low-speed limit over https and ssh its keep-alives, and bay ends a git that was sent nothing at all, as the system
   waits minutes for a connection that never opens. A body that still arrives has 15 minutes, as an archive over a slow
-  link needs them. A push is not run again once the remote was reached: it may have arrived.
+  link needs them (`BAY_NETWORK_TIMEOUT` sets another bound, Reaching a network). A push is not run again once the remote was reached: it may have arrived.
 - So `git+https://` pins at a commit are fetched with git as well, as anyone may read them (no credentials), and an
   archive by bay, rather than by watching Zig: what Zig keeps while it fetches is its own, and says nothing while it
   waits. The hash decides: a tree that is not the pin's is never kept for it, and Zig, which fetches wherever git is

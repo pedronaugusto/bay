@@ -106,7 +106,8 @@ fn git(c: Context, args: []const []const u8) !Ran {
     // A git that reaches a remote (fetch, push, ls-remote) is stopped at its deadline and run
     // again while it never reached the remote, as every git bay runs (`git_source.run`).
     const result = git_source.run(c.a, c.io, c.environ, c.package, argv) catch |err| switch (err) {
-        error.Timeout => try say.fail(c.io, "git {s} did not finish within {f}", .{ args[0], intake.remote_deadline }),
+        // Said already (`git_source.run`).
+        error.Reported => return error.Reported,
         else => try say.fail(c.io, "could not run git: {t}", .{err}),
     };
     return .{
