@@ -112,8 +112,8 @@ test "a release younger than the policy's release_age is left out of update, out
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
-    const repository = try gitRepository(&f);
     try f.env.put("GIT_COMMITTER_DATE", "1600000000 +0000");
+    const repository = try gitRepository(&f);
     try releaseLib(&f, &.{ "0.1.1", "0.1.2" }, null);
     _ = f.env.swapRemove("GIT_COMMITTER_DATE");
     // Of an old commit, and made now: the tag's own date is the release's.
