@@ -884,6 +884,39 @@ pub const History = struct {
     }
 };
 
+/// A tag of a repository, by its name after `refs/tags/`, and when it was made.
+pub const Dated = struct { tag: []const u8, made: aegis.units.Instant(.real, .second, i64) };
+
+/// When each tag of `repository` was made: an annotated tag's own date, a lightweight one's
+/// commit's, as whoever made it wrote it. Read from the tags' own objects and commits, fetched
+/// into the bare repository at `directory`, one kept for this remote, with no tree and no
+/// history. A tag of anything else has no date and is not listed. `error.FetchFailed` once what
+/// git said is passed on.
+pub fn tagDates(io: Io, a: std.mem.Allocator, given: *const std.process.Environ.Map, directory: []const u8, repository: []const u8) ![]const Dated {
+    const kept: History = try .open(io, a, given, directory);
+    const held = try History.alone(io, a, directory);
+    defer held.close(io);
+    const fetched = try status(io, a, kept.environ, directory, &.{ "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--prune", "--depth=1", "--filter=tree:0", repository, "+refs/tags/*:refs/tags/*" });
+    if (fetched.code != 0) {
+        try say.relay(io, fetched.stderr);
+        return error.FetchFailed;
+    }
+    return datesIn(a, try git(io, a, kept.reading, directory, &.{ "for-each-ref", "--format=%(creatordate:unix) %(refname)", "refs/tags" }));
+}
+
+/// The dates in a listing of `<seconds> <ref>` lines, in its order.
+fn datesIn(a: std.mem.Allocator, listing: []const u8) ![]const Dated {
+    var dates: std.ArrayList(Dated) = .empty;
+    var lines = std.mem.tokenizeAny(u8, listing, "\r\n");
+    while (lines.next()) |line| {
+        const seconds, const ref = std.mem.cutScalar(u8, line, ' ') orelse continue;
+        const name = std.mem.cutPrefix(u8, ref, "refs/tags/") orelse continue;
+        const made = std.fmt.parseInt(i64, seconds, 10) catch continue;
+        try dates.append(a, .{ .tag = name, .made = .fromRaw(made) });
+    }
+    return dates.items;
+}
+
 /// Given to a git in one of bay's own repositories, all bare: the directory is the repository, and
 /// one that is none is refused rather than looked for in the folders above it.
 const itself = "--git-dir=.";
@@ -1011,6 +1044,49 @@ test "a git bay runs is in the repository bay names, whatever repository the env
     const held = try git(io, a, &environ, history.directory, &.{ "for-each-ref", "--format=%(refname)" });
     try std.testing.expectEqualStrings(try a.print("refs/pins/{s}", .{commit}), std.mem.trim(u8, held, " \r\n"));
     try std.testing.expectEqualStrings("", try git(io, a, &environ, null, &.{ "-C", other, "for-each-ref", "refs/pins" }));
+}
+
+test "a tag's date is its own where it is annotated, else its commit's, and one of a tree has none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var environ = try testEnvironment(a, io, tmp.dir, root);
+    const remote = try std.Io.Dir.path.join(a, &.{ root, "remote" });
+    try environ.put("GIT_COMMITTER_DATE", "1600000000 +0200");
+    _ = try git(io, a, &environ, null, &.{ "init", "--quiet", remote });
+    _ = try git(io, a, &environ, null, &.{ "-C", remote, "commit", "--quiet", "--allow-empty", "-m", "one" });
+    _ = try git(io, a, &environ, null, &.{ "-C", remote, "tag", "v0.1.0" });
+    _ = try git(io, a, &environ, null, &.{ "-C", remote, "tag", "of-a-tree", "HEAD^{tree}" });
+    try environ.put("GIT_COMMITTER_DATE", "1700000000 -0500");
+    _ = try git(io, a, &environ, null, &.{ "-C", remote, "tag", "--annotate", "--message", "two", "v0.2.0" });
+    _ = environ.swapRemove("GIT_COMMITTER_DATE");
+    const slashed = try std.mem.replaceOwned(u8, a, remote, "\\", "/");
+    const url = try a.print("file://{s}{s}", .{ if (slashed[0] == '/') "" else "/", slashed });
+    const directory = try std.Io.Dir.path.join(a, &.{ root, "tags.git" });
+    const dates = try tagDates(io, a, &environ, directory, url);
+    try std.testing.expectEqual(2, dates.len);
+    try std.testing.expectEqualStrings("v0.1.0", dates[0].tag);
+    try std.testing.expectEqual(1600000000, dates[0].made.raw());
+    try std.testing.expectEqualStrings("v0.2.0", dates[1].tag);
+    try std.testing.expectEqual(1700000000, dates[1].made.raw());
+    // Read again, a tag that is gone is gone, and one moved has its new date.
+    _ = try git(io, a, &environ, null, &.{ "-C", remote, "tag", "--delete", "v0.1.0" });
+    const again = try tagDates(io, a, &environ, directory, url);
+    try std.testing.expectEqual(1, again.len);
+    try std.testing.expectEqualStrings("v0.2.0", again[0].tag);
+}
+
+test "a listing's lines with no date, no tag or a number past any are passed over" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const dates = try datesIn(arena.allocator(), "12 refs/tags/a b\r\n refs/tags/none\n12 refs/heads/main\n99999999999999999999 refs/tags/far\n-5 refs/tags/before\nrefs/tags/bare\n");
+    try std.testing.expectEqual(2, dates.len);
+    try std.testing.expectEqualStrings("a b", dates[0].tag);
+    try std.testing.expectEqual(-5, dates[1].made.raw());
 }
 
 test "bays that want commits of one package at once each find theirs in the history they share" {

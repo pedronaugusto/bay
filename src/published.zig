@@ -15,7 +15,11 @@ const fetch = @import("fetch.zig");
 const git = @import("git.zig");
 const say = @import("say.zig");
 const select = @import("select.zig");
+const network = @import("network.zig");
 const store = @import("store.zig");
+const policy = @import("policy.zig");
+const dirs = @import("dirs.zig");
+const aegis = @import("aegis");
 
 /// A manifest the workspace owns, where it is.
 pub const Owned = struct { directory: []const u8, parsed: manifest.Manifest };
@@ -81,21 +85,93 @@ pub const Latest = union(enum) {
     release: Newest,
     /// The remote has no release, or the URL names no remote that could have one.
     none,
+    /// It has releases, and the package's policy waits for each to be older.
+    young,
     /// The remote, or the newest release it lists, could not be read, which has been said:
     /// whether there is a newer release, and what it retracts, is not known.
     unread: enum { remote, release },
 };
 
-/// The newest release on the remote `url` names, fetched to read what it retracts.
-pub fn newest(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, url: []const u8) !Latest {
+/// Which releases a question is about: those the package's policy lets bay choose, or every one,
+/// for what a release says of the versions before it.
+pub const Among = enum { offered, all };
+
+/// The tags of the repository `url` names, and those of them the package's policy lets bay choose
+/// a release from: with a `.release_age`, the ones made that long ago (`git.tagDates`). A version
+/// left out is said, once. `packages` keeps what was read.
+pub fn offered(io: Io, a: std.mem.Allocator, packages: *store.Store, url: []const u8) !remotes.Offered {
+    if (packages.offered.get(url)) |known| return known;
+    const all = try remotes.tags(io, a, packages.environ, url);
+    var seen: remotes.Offered = .{ .all = all, .aged = all };
+    if (packages.policy.release_age) |wait| if (all.len != 0) {
+        const repository = remotes.repository(url) orelse return seen;
+        // Kept by what the URL is, and never by the URL itself, which may name its reader.
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(repository, &digest, .{});
+        const directory = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, packages.environ), "tags", try a.print("{x}.git", .{digest[0..16]}) });
+        const dates = git.tagDates(io, a, packages.environ, directory, repository) catch |err| switch (err) {
+            error.FetchFailed => try say.fail(io, "{s}: could not read when its releases were tagged, which .policy's .release_age asks", .{try network.shown(a, repository)}),
+            else => |e| return e,
+        };
+        seen.aged = try aged(a, all, dates, wait, .fromTimestamp(std.Io.Clock.real.now(io), .exact));
+        var young: std.ArrayList([]const u8) = .empty;
+        for (all) |tag| if (remotes.versionOf(tag) != null and !named(seen.aged, tag.name)) try young.append(a, tag.name);
+        if (young.items.len != 0) try say.note(io, "{s}: left out until its tag is {f} old, as .policy's .release_age asks: {s}", .{ try network.shown(a, repository), wait, try std.mem.join(a, ", ", young.items) });
+    };
+    try packages.offered.put(a, try a.dupe(u8, url), seen);
+    return seen;
+}
+
+/// A moment on the clock a tag's date is written by.
+const Moment = aegis.units.Instant(.real, .nanosecond, i96);
+
+/// The tags of `all` whose date in `dates` is `wait` or more before `now`. One with no date, or one
+/// made since the dates were read, is not known to be old.
+fn aged(a: std.mem.Allocator, all: []const remotes.Tag, dates: []const git.Dated, wait: policy.Days, now: Moment) ![]const remotes.Tag {
+    var made: std.array_hash_map.String(Moment) = .empty;
+    for (dates) |dated| try made.put(a, dated.tag, dated.made.convert(.nanosecond, i96, .exact));
+    var old: std.ArrayList(remotes.Tag) = .empty;
+    for (all) |tag| {
+        const at = made.get(tag.name) orelse continue;
+        if (at.saturatingAdd(wait.convert(.nanosecond, i96, .exact)).compare(now) != .gt) try old.append(a, tag);
+    }
+    return old.items;
+}
+
+fn named(tags: []const remotes.Tag, name: []const u8) bool {
+    for (tags) |tag| if (std.mem.eql(u8, tag.name, name)) return true;
+    return false;
+}
+
+test "a release is offered once its tag is as old as the policy asks, to the second, and one with no date never" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const all = [_]remotes.Tag{ .{ .name = "v0.1.0", .commit = "1" }, .{ .name = "v0.2.0", .commit = "2" }, .{ .name = "v0.3.0", .commit = "3" }, .{ .name = "v0.4.0", .commit = "4" } };
+    // Two days before the moment asked at, a second less, and a day after it.
+    const dates = [_]git.Dated{ .{ .tag = "v0.1.0", .made = .fromRaw(1_700_000_000) }, .{ .tag = "v0.2.0", .made = .fromRaw(1_700_000_001) }, .{ .tag = "v0.3.0", .made = .fromRaw(1_700_259_200) } };
+    const now: Moment = .fromRaw(1_700_172_800 * 1_000_000_000);
+    const two = try aged(a, &all, &dates, .literal("2d"), now);
+    try std.testing.expectEqual(1, two.len);
+    try std.testing.expectEqualStrings("v0.1.0", two[0].name);
+    try std.testing.expectEqual(2, (try aged(a, &all, &dates, .literal("1d"), now)).len);
+    try std.testing.expectEqual(0, (try aged(a, &all, &.{}, .literal("1d"), now)).len);
+}
+
+/// The newest release on the remote `url` names, of those `among` asks for, fetched to read what
+/// it retracts.
+pub fn newest(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, url: []const u8, among: Among) !Latest {
     // Only a git remote has tags: an archive URL names one file and nothing newer.
     if (!std.mem.startsWith(u8, url, "git+")) return .none;
     const repository = remotes.repository(url) orelse return .none;
-    const listed = remotes.tags(io, a, packages.environ, url) catch |err| switch (err) {
+    const listed = tagsAmong(io, a, packages, url, among) catch |err| switch (err) {
         error.Reported => return .{ .unread = .remote },
         else => |e| return e,
     };
-    const found = remotes.newestVersion(listed) orelse return .none;
+    const found = remotes.newestVersion(listed) orelse {
+        if (among == .all) return .none;
+        return if (remotes.newestVersion((try offered(io, a, packages, url)).all) == null) .none else .young;
+    };
     // Its name is not read; the fetch only needs one.
     const fetched = fetch.fetch(io, a, packages.environ, zig, scratch, try a.print("git+{s}#{s}", .{ repository, found.tag.name }), "release") catch |err| switch (err) {
         error.Reported => return .{ .unread = .release },
@@ -110,6 +186,13 @@ pub fn newest(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.St
     return .{ .release = .{ .version = found.version, .tag = found.tag.name, .retracted = revision.retracted } };
 }
 
+fn tagsAmong(io: Io, a: std.mem.Allocator, packages: *store.Store, url: []const u8, among: Among) ![]const remotes.Tag {
+    return switch (among) {
+        .all => try remotes.tags(io, a, packages.environ, url),
+        .offered => (try offered(io, a, packages, url)).aged,
+    };
+}
+
 /// `url` (`git+<repo>#<ref>`) at the newest release on its line when the ref is
 /// a release tag, leaving out what the package's newest release retracts; as it
 /// is otherwise: a branch follows itself. What `bay update` moves a pin to, and
@@ -118,11 +201,11 @@ pub fn releaseOnLine(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *s
     const hash = std.mem.findScalarLast(u8, url, '#') orelse return url;
     const pinned = remotes.versionOf(.{ .name = git.tagIn(url[hash + 1 ..]), .commit = "" }) orelse return url;
     const repository = remotes.repository(url) orelse return url;
-    const latest = switch (try newest(io, a, zig, packages, scratch, url)) {
+    const latest = switch (try newest(io, a, zig, packages, scratch, url, .offered)) {
         .release => |found| found,
-        .none, .unread => return url,
+        .none, .young, .unread => return url,
     };
-    const on_line = remotes.newestOnLine(try remotes.tags(io, a, packages.environ, url), pinned, latest.retracted) orelse return url;
+    const on_line = remotes.newestOnLine((try offered(io, a, packages, url)).aged, pinned, latest.retracted) orelse return url;
     if (on_line.version.order(pinned) != .gt) return url;
     return a.print("git+{s}#{s}", .{ repository, on_line.tag.name });
 }
@@ -240,9 +323,11 @@ pub fn fetchable(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store
     if (!std.mem.startsWith(u8, url, "git+")) return url;
     const p = git.parts(url);
     if (p.ref != null or p.fragment != null) return url;
-    switch (try newest(io, a, zig, packages, scratch, url)) {
+    switch (try newest(io, a, zig, packages, scratch, url, .offered)) {
         .release => |latest| return a.print("{s}#{s}", .{ url, latest.tag }),
         .none => return url,
+        // Its default branch is younger still, or as young.
+        .young => try say.fail(io, "every release of {s} is younger than .policy's .release_age: name one to take it all the same ({s}#<tag, branch or commit>)", .{ url, url }),
         .unread => |what| return switch (what) {
             .remote => error.Reported,
             .release => try say.fail(io, "{s}'s newest release could not be read, as said above: try again, or name what to take ({s}#<tag, branch or commit>)", .{ url, url }),

@@ -107,6 +107,34 @@ test "a repository's release line is followed by update, a new line and a retrac
     try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"outdated"})).stdout, "lib 0.1.2 is retracted by its release 0.2.0") != null);
 }
 
+test "a release younger than the policy's release_age is left out of update, outdated and add, and taken where it is named" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const repository = try gitRepository(&f);
+    try f.env.put("GIT_COMMITTER_DATE", "1600000000 +0000");
+    try releaseLib(&f, &.{ "0.1.1", "0.1.2" }, null);
+    _ = f.env.swapRemove("GIT_COMMITTER_DATE");
+    // Of an old commit, and made now: the tag's own date is the release's.
+    try std.testing.expect(succeeded(try f.run("lib", &.{ "git", "tag", "--force", "--annotate", "--message", "0.1.2", "v0.1.2" })));
+    const text = try manifestOf(&f, "app");
+    try f.write("app", "build.zig.zon", try std.mem.replaceOwned(u8, f.a, text, ".paths", ".policy = .{ .release_age = 1 }, .paths"));
+    const updated = try f.bay("app", &.{"update"});
+    try std.testing.expect(succeeded(updated));
+    try std.testing.expect(std.mem.find(u8, updated.stderr, "left out until its tag is 1d old, as .policy's .release_age asks: v0.1.2") != null);
+    try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), "?ref=v0.1.1#") != null);
+    const outdated = try f.bay("app", &.{"outdated"});
+    try std.testing.expect(succeeded(outdated));
+    try std.testing.expectEqualStrings("", outdated.stdout);
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", repository.url })));
+    try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), "?ref=v0.1.1#") != null);
+    // Named by hand it is taken, and then it is where it is: nothing moves it back.
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#v0.1.2", .{repository.url}) })));
+    try std.testing.expect(succeeded(try f.bay("app", &.{"upgrade"})));
+    try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), "?ref=v0.1.2#") != null);
+}
+
 test "a package whose repository cannot be read is named as one not checked, and is not taken from its default branch" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

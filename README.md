@@ -708,12 +708,17 @@ development's, and is not read. A name in it bay does not know is refused.
 
 ```zig
 .policy = .{
+    .release_age = 7,
     .advisories = .{
         .{ .id = "GHSA-xxxx-xxxx-xxxx", .reason = "it is in the XML reader, which nothing here calls", .until = "2027-03-01" },
     },
 },
 ```
 
+- `.release_age`, in days: `add` of a repository, `update`, `upgrade` and `outdated` go on as though a release were not
+  there until its tag is that old, and name what they leave out. The date is the annotated tag's, or the commit's of a
+  light one, as its author's git wrote it: it holds against haste, not against a forged date. A tag named by hand is
+  taken, a branch is followed, and `bay audit` reads what the newest release retracts whatever its age.
 - `.advisories`: those `bay audit` finds and lets pass, each with the reason and the last day it holds, in UTC. Both are
   required. It is still said, with its reason; after its day it fails the audit again. One that nothing selected has is
   named, so it can be taken out.

@@ -20,6 +20,14 @@ pub const Tag = struct {
 /// name after `refs/heads/` and the commit it is at.
 pub const Refs = struct { tags: []const Tag, branches: []const Tag };
 
+/// A repository's tags as a package's policy sees them (`published.offered`).
+pub const Offered = struct {
+    /// Every one, for a tag named by hand and for what a pin names already.
+    all: []const Tag,
+    /// Those bay may choose from: all, but for any younger than the policy's `.release_age`.
+    aged: []const Tag,
+};
+
 /// The tags of the repository `url` names (`refs`).
 pub fn tags(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8) ![]const Tag {
     return (try refs(io, a, environ, url)).tags;

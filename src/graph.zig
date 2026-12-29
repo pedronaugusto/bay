@@ -275,9 +275,9 @@ pub fn outdated(r: resolve.Resolution, how: document.How) !void {
             try behind.unchecked.append(a, .{ .name = selected.identity.name, .why = "pinned by a URL that names no repository bay lists" });
             continue;
         };
-        const latest = switch (try published.newest(io, a, r.input.zig, r.store, scratch, url)) {
+        const latest = switch (try published.newest(io, a, r.input.zig, r.store, scratch, url, .offered)) {
             .release => |found| found,
-            .none => continue,
+            .none, .young => continue,
             .unread => |what| {
                 try behind.unchecked.append(a, .{ .name = selected.identity.name, .why = switch (what) {
                     .remote => "its repository could not be read",
@@ -344,11 +344,11 @@ fn upstreamOutdated(r: resolve.Resolution, key: []const u8, url: []const u8, beh
         const tags = from.tags orelse break :reason "its URL names no repository bay lists";
         if (upstream.numbered(tag) == null) break :reason try a.print("its tag {s} is not a version", .{tag});
         // A remote that cannot be read has said why.
-        const listed = remotes.tags(r.input.io, a, r.input.environ, tags) catch |err| switch (err) {
+        const listed = published.offered(r.input.io, a, r.store, tags) catch |err| switch (err) {
             error.Reported => break :reason "its repository's tags could not be read",
             else => |e| return e,
         };
-        const newest = upstream.newer(tag, listed) orelse return;
+        const newest = upstream.newer(tag, listed.aged) orelse return;
         const patches = try patchesOf(r, key);
         return behind.add(.{ .name = key, .version = tag, .newest = newest, .tag = newest, .upstream = true, .patches = if (patches == 0) null else patches });
     };

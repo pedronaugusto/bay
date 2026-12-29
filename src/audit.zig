@@ -188,10 +188,10 @@ pub fn audit(report: *Report, r: resolve.Resolution, tools: []const tool_graph.T
         };
         const shown = if (unnamed) from.tag.? else try a.print("{f}", .{version}); // safe: one with no manifest and no tag was passed over above
         // A package pinned by a GitHub archive has its releases in the repository the archive comes from.
-        if (!unnamed) if (from.tags) |tags| switch (try published.newest(io, a, r.input.zig, r.store, scratch, tags)) {
+        if (!unnamed) if (from.tags) |tags| switch (try published.newest(io, a, r.input.zig, r.store, scratch, tags, .all)) {
             .release => |latest| if (remotes.isRetracted(latest.retracted, version))
                 try report.add(.{ .kind = .retraction, .name = plain, .version = shown, .tools = audited.tools.items, .summary = try a.print("retracted by its release {f}", .{latest.version}) }),
-            .none => {},
+            .none, .young => {},
             .unread => try unreached.append(a, name),
         } else try unlisted.append(a, name);
         const repository = from.github orelse {

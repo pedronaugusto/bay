@@ -22,6 +22,7 @@ const dirs = @import("dirs.zig");
 const scratchManifest = @import("root.zig").scratchManifest;
 const zig_store = @import("zig_store.zig");
 const policy = @import("policy.zig");
+const refs = @import("remote.zig");
 
 /// Where bay unpacks an archived package to read it, under the package.
 pub const unpacked_directory = ".zig-cache/bay/packages";
@@ -46,6 +47,8 @@ pub const Store = struct {
     network: network.Settings,
     /// What the package bay runs in lets in, whichever root is resolved for it.
     policy: policy.Policy = .{},
+    /// Each repository's tags as that policy sees them, by URL, once read (`published.offered`).
+    offered: std.array_hash_map.String(refs.Offered) = .empty,
 
     /// The store for a package: its `zig-pkg`, which both its builds use, and bay's unpacked copies.
     /// `cloak` is the project's own (`nuget_signature.chosen` of the manifest the caller read),

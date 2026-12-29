@@ -2,13 +2,20 @@
 //! allows). It is the root's alone, as `.overrides` is, so a dependency's is never read here; Zig
 //! ignores it. A name in it bay does not know is refused: a misspelt limit would limit nothing.
 const std = @import("std");
+const aegis = @import("aegis");
 const almanac = @import("almanac");
 const Io = std.Io;
 const intake = @import("intake.zig");
 const say = @import("say.zig");
 const Tree = @import("zon.zig").Tree;
 
+/// Whole days, as a policy counts them.
+pub const Days = aegis.units.Duration(.day, u16);
+
 pub const Policy = struct {
+    /// `.release_age`: how old a release's tag is before bay chooses the release itself; null for
+    /// any age.
+    release_age: ?Days = null,
     /// `.advisories`: those `bay audit` lets pass, each with why and until when.
     advisories: []const Accepted = &.{},
 
@@ -69,6 +76,11 @@ const Reading = struct {
         for (try reading.entries(node, "it")) |entry| {
             const field = std.meta.stringToEnum(std.meta.FieldEnum(Policy), entry.name) orelse try reading.refuse("bay knows no .{s}", .{entry.name});
             switch (field) {
+                .release_age => {
+                    const days = std.math.cast(u16, reading.tree.unsigned(entry.value) orelse 0) orelse 0;
+                    if (days == 0) try reading.refuse(".release_age is a number of days, from 1 to {d}", .{std.math.maxInt(u16)});
+                    read.release_age = .fromRaw(days);
+                },
                 .advisories => read.advisories = try reading.list(Accepted, entry, acceptedOf),
             }
         }
@@ -147,6 +159,8 @@ test "a package's policy accepts an advisory with its reason, to the end of its 
     try std.testing.expect(accepted.holds(try .init(2027, 2, 28)));
     try std.testing.expect(accepted.holds(try .init(2027, 3, 1)));
     try std.testing.expect(!accepted.holds(try .init(2027, 3, 2)));
+    try std.testing.expectEqual(null, read.release_age);
+    try std.testing.expectEqual(Days.literal("7d"), (try parse(a, ".{ .policy = .{ .release_age = 7 } }", &problem)).release_age.?);
     // None is none, and so is an empty one.
     for ([_][]const u8{ ".{ .name = .app }", ".{ .name = .app, .policy = .{} }", ".{ .name = .app, .policy = .{ .advisories = .{} } }" }) |text|
         try std.testing.expectEqual(0, (try parse(a, text, &problem)).advisories.len);
@@ -159,6 +173,9 @@ test "a policy bay cannot use is refused with what is wrong in it" {
     const cases = [_][2][]const u8{
         .{ "1", "it is no struct" },
         .{ ".{ .advisorys = .{} }", "bay knows no .advisorys" },
+        .{ ".{ .release_age = 0 }", ".release_age is a number of days" },
+        .{ ".{ .release_age = 65536 }", ".release_age is a number of days" },
+        .{ ".{ .release_age = \"7\" }", ".release_age is a number of days" },
         .{ ".{ .advisories = 1 }", ".advisories is no list" },
         .{ ".{ .advisories = .{ \"GHSA-1\" } }", "one of .advisories is no struct" },
         .{ ".{ .advisories = .{ .{ .reason = \"r\", .until = \"2027-03-01\" } } }", "has no .id" },
