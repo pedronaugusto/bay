@@ -113,7 +113,9 @@ fn savedByZig(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.
     try dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = try root.scratchManifest(a, "bay_add", "") });
     const save = if (name) |given| try a.print("--save={s}", .{given}) else "--save";
     // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
-    const tries = (try network.Settings.read(io, environ)).tries();
+    const settings: network.Settings = try .read(io, environ);
+    try settings.reach(io, url);
+    const tries = settings.tries();
     const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = .{ .path = scratch }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, tries[tries.len - 1], tries.len }),
         else => try say.fail(io, "could not run {s}: {t}", .{ zig, err }),

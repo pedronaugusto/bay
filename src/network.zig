@@ -11,6 +11,9 @@ const Wait = intake.Wait;
 /// The seconds one request, or one git, may take in all.
 pub const timeout_variable = "BAY_NETWORK_TIMEOUT";
 
+/// Whether no network is reached at all: `--offline` sets it for the run and what it starts.
+pub const offline_variable = "BAY_OFFLINE";
+
 /// The bound where `timeout_variable` sets none: an archive of hundreds of megabytes over a slow
 /// link, and no longer. A connection gone silent ends in no error of its own, and what waits on
 /// it would wait for good.
@@ -27,10 +30,15 @@ const longest_silence: Wait = .literal("60s");
 pub const Settings = struct {
     /// The whole time one request, one git, or one of Zig's fetches is given.
     timeout: Wait = default_timeout,
+    /// No network is reached: what is not on this machine is refused, by name.
+    offline: bool = false,
 
     /// What `environ` sets; a value bay cannot use is said, by its variable, and refused.
     pub fn read(io: Io, environ: *const std.process.Environ.Map) say.Failure!Settings {
         var settings: Settings = .{};
+        const offline = environ.get(offline_variable) orelse "";
+        if (offline.len != 0) settings.offline = truthOf(offline) orelse
+            try say.fail(io, "{s} is 1 or 0, true or false, yes or no, on or off, and not {s}", .{ offline_variable, offline });
         const seconds = environ.get(timeout_variable) orelse "";
         if (seconds.len != 0) settings.timeout = timeoutOf(seconds) orelse
             try say.fail(io, "{s} is the seconds one request or one git may take, from 1 to {d}, and not {s}", .{ timeout_variable, most_seconds, seconds });
@@ -53,7 +61,48 @@ pub const Settings = struct {
     pub fn tries(settings: Settings) [3]Wait {
         return .{ settings.within(.literal("1m")), settings.within(.literal("3m")), settings.timeout };
     }
+
+    /// Refuses `remote`, a URL or another name a git knows one by, where it is on a network and
+    /// none is to be reached. Asked before each request, and each program that would make one.
+    pub fn reach(settings: Settings, io: Io, remote: []const u8) say.Failure!void {
+        if (!settings.offline or onDisk(remote)) return;
+        try say.fail(io, "{s} is on a network, and this run reaches none (--offline, or {s})", .{ remote, offline_variable });
+    }
+
+    /// Whether bay reaches a network otherwise than Zig would, so that Zig is to fetch nothing
+    /// itself: bay brings what a build takes, or says what is not here.
+    pub fn apart(settings: Settings) bool {
+        return settings.offline;
+    }
+
+    /// The environment of a Zig that only configures or unpacks: `environ`, and where bay
+    /// reaches a network otherwise (`apart`) with proxies at which nothing listens. Zig 0.17 has
+    /// no way to be told to fetch nothing, and reaches no host but through the proxy it is given.
+    pub fn forZig(settings: Settings, a: std.mem.Allocator, environ: *const std.process.Environ.Map) error{OutOfMemory}!*const std.process.Environ.Map {
+        if (!settings.apart()) return environ;
+        const closed = try a.create(std.process.Environ.Map);
+        closed.* = try environ.clone(a);
+        for ([_][]const u8{ "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY" }) |name| try closed.put(name, nowhere);
+        for ([_][]const u8{ "no_proxy", "NO_PROXY" }) |name| _ = closed.swapRemove(name);
+        return closed;
+    }
 };
+
+/// A proxy nothing listens at: port 9 is the discard service's, which no system runs.
+const nowhere = "http://127.0.0.1:9";
+
+/// Whether `remote` is a file or a repository on this machine's disk, by its URL as a manifest
+/// writes one (`git+file://`) or as git and Zig take it (`file:`).
+pub fn onDisk(remote: []const u8) bool {
+    return std.mem.startsWith(u8, if (std.mem.startsWith(u8, remote, "git+")) remote["git+".len..] else remote, "file:");
+}
+
+/// What a person writes for yes and no, as the command line takes a flag's value.
+fn truthOf(text: []const u8) ?bool {
+    for ([_][]const u8{ "1", "true", "yes", "on" }) |yes| if (std.ascii.eqlIgnoreCase(text, yes)) return true;
+    for ([_][]const u8{ "0", "false", "no", "off" }) |no| if (std.ascii.eqlIgnoreCase(text, no)) return false;
+    return null;
+}
 
 fn timeoutOf(text: []const u8) ?Wait {
     const seconds = std.fmt.parseUnsigned(u32, text, 10) catch return null;
@@ -133,6 +182,36 @@ test "the bound of a request is the environment's seconds, and shortens a silenc
     try std.testing.expectEqual(Wait.literal("5s"), short.within(.literal("5s")));
     try std.testing.expectEqual(Wait.literal("60s").saturatingMul(60 * 24), timeoutOf("86400").?);
     for ([_][]const u8{ "0", "86401", "4294967296", "-1", "1.5", "60s", " 5", "x" }) |text| try std.testing.expectEqual(null, timeoutOf(text));
+}
+
+test "a run that is offline refuses what is on a network, and gives Zig proxies at which nothing listens" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("no_proxy", "example.org");
+    try environ.put("KEPT", "1");
+    const online: Settings = try .read(io, &environ);
+    try std.testing.expect(!online.offline);
+    try online.reach(io, "https://example.org/r");
+    try std.testing.expect(try online.forZig(a, &environ) == &environ);
+    try environ.put(offline_variable, "yes");
+    const offline: Settings = try .read(io, &environ);
+    try std.testing.expect(offline.offline);
+    for ([_][]const u8{ "https://example.org/r", "git+ssh://git@example.org/r", "git@example.org:o/r", "origin" }) |remote| try std.testing.expectError(error.Reported, offline.reach(io, remote));
+    for ([_][]const u8{ "file:///srv/r", "git+file:///srv/r", "file:C:/r.tar" }) |remote| try offline.reach(io, remote);
+    const closed = try offline.forZig(a, &environ);
+    try std.testing.expectEqualStrings(nowhere, closed.get("https_proxy").?);
+    try std.testing.expectEqualStrings(nowhere, closed.get("HTTP_PROXY").?);
+    try std.testing.expectEqual(null, closed.get("no_proxy"));
+    try std.testing.expectEqualStrings("1", closed.get("KEPT").?);
+    // The environment given is as it was.
+    try std.testing.expectEqualStrings("example.org", environ.get("no_proxy").?);
+    try environ.put(offline_variable, "0");
+    try std.testing.expect(!(try Settings.read(io, &environ)).offline);
+    try environ.put(offline_variable, "maybe");
+    try std.testing.expectError(error.Reported, Settings.read(io, &environ));
 }
 
 test "a wait says what runs, how long it has waited, for which remote and when it ends" {

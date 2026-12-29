@@ -128,6 +128,7 @@ pub const Store = struct {
         defer held.close(store.io);
         // Another bay may have brought some meanwhile.
         const missing = try store.lacking(remotes);
+        try store.absent(missing);
         var together: std.ArrayList(select.Place.Remote) = .empty;
         for (missing) |remote| if (own(remote)) try together.append(store.a, remote) else try store.fetch(remote);
         if (together.items.len == 0) return;
@@ -142,6 +143,19 @@ pub const Store = struct {
         try group.await(store.io);
         for (outcomes) |outcome| _ = try outcome;
         for (outcomes, together.items) |outcome, remote| if (!try outcome) try store.fetchWithZig(remote);
+    }
+
+    /// Refuses `missing`, packages to be fetched, where they are on a network and this run
+    /// reaches none: every one is named, so one run with a network brings them all.
+    fn absent(store: *Store, missing: []const select.Place.Remote) !void {
+        if (!store.network.offline) return;
+        var count: usize = 0;
+        for (missing) |remote| {
+            if (network.onDisk(remote.url)) continue;
+            count += 1;
+            try say.note(store.io, "{s} is not here: {s}", .{ remote.hash, try network.shown(store.a, remote.url) });
+        }
+        if (count != 0) try say.fail(store.io, "{s} not on this machine, and this run reaches no network (--offline, or {s}): bay fetch brings what the builds take", .{ if (count == 1) "a package is" else "packages are", network.offline_variable });
     }
 
     /// The packages at `places` brought before selection reads each, where more than one is
@@ -163,7 +177,7 @@ pub const Store = struct {
     }
 
     /// Whether bay fetches `remote` itself, and Zig only where it cannot (`bring`).
-    fn own(remote: select.Place.Remote) bool {
+    pub fn own(remote: select.Place.Remote) bool {
         if (remote.prebuilt != null) return false;
         const url = if (std.mem.startsWith(u8, remote.url, "git+")) remote.url["git+".len..] else remote.url;
         return std.mem.startsWith(u8, url, "https://") or std.mem.startsWith(u8, url, "http://");
@@ -197,6 +211,7 @@ pub const Store = struct {
     };
 
     fn fetch(store: *Store, remote: select.Place.Remote) !void {
+        try store.absent(&.{remote});
         if (own(remote)) return if (!try store.bring(remote, 0)) store.fetchWithZig(remote);
         try say.note(store.io, "{f}", .{Fetching{ .remote = remote }});
         if (!git.handles(remote.url)) return store.fetchWithZig(remote);
@@ -259,7 +274,7 @@ pub const Store = struct {
         // Stopped at its deadline and tried again: Zig's fetch has no read timeout, and a
         // connection gone silent would hold the build for good.
         const tries = store.network.tries();
-        const result = intake.runTries(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
+        const result = intake.runTries(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .environ_map = try store.network.forZig(store.a, store.environ), .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
             error.Timeout => try say.fail(store.io, "{s} build --fetch of {s} did not finish within {f}, the last of {d} tries", .{ store.zig, remote.url, store.network.timeout, tries.len }),
             else => try say.fail(store.io, "could not run {s} build --fetch: {t}", .{ store.zig, err }),
         };

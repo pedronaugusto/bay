@@ -121,8 +121,8 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   archive by bay, rather than by watching Zig: what Zig keeps while it fetches is its own, and says nothing while it
   waits. The hash decides: a tree that is not the pin's is never kept for it, and Zig, which fetches wherever git is
   missing or cannot, judges the pin.
-- Zig still fetches two kinds itself, and waits on a silent connection as Zig does: a lazy package only a build's own
-  configuration asks for, and with `bay vendor --all-hosts` a package that has no manifest.
+- Zig still fetches one kind itself, and waits on a silent connection as Zig does: a lazy package only a build's own
+  configuration asks for. Bringing those too would configure each build twice wherever one is missing, for everyone.
 - `git+ssh://` and `git+file://` are fetched with the system's git (the person's keys and agent): the commit's tree is
   written out, hashed as Zig hashes it and put in Zig's cache by bay itself (`src/zig_store.zig`), under the hash Zig
   gives the same commit over https, so Zig builds the pin and never fetches it. Tags, `update` and `outdated` read such remotes with

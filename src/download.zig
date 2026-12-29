@@ -263,6 +263,7 @@ pub fn getFrom(client: *Client, source: anytype, sink: Sink, given: Get) !u64 {
     var tries: u8 = 1;
     while (true) : (tries += 1) {
         const url = try source.next();
+        try client.network.reach(io, url);
         var stopped: Stopped = .{ .reach = error.Timeout };
         if (once(client, url, sink, options, &stopped)) |length| return length else |err| if (err != error.Stopped) return err;
         const said: Stopped.Said = .{ .url = url, .stopped = stopped, .options = options };
@@ -508,6 +509,21 @@ test "a request sends the caller's headers beside bay's, and takes the body up t
     thread.join();
     try std.testing.expectEqualStrings("ok", body);
     try std.testing.expect(saw);
+}
+
+test "a request of a run that is offline is refused before a connection is opened" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put(network.offline_variable, "1");
+    var client: Client = try .init(a, io, &environ);
+    defer client.deinit();
+    // Nothing listens there: a request made would be refused by the system, and asked again.
+    const started = Io.Clock.awake.now(io);
+    try std.testing.expectError(error.Reported, getAlloc(&client, a, "http://127.0.0.1:9/a", .{ .limit = 1, .retry = .{ .wait = .literal("1m") } }));
+    try std.testing.expect(started.durationTo(Io.Clock.awake.now(io)).nanoseconds < 30 * std.time.ns_per_s);
 }
 
 test "a body shorter than its answer declares is refused, and one whole, chunked or ended by its connection is taken" {

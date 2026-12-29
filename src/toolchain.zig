@@ -5,6 +5,7 @@
 const std = @import("std");
 const strand = @import("strand");
 const intake = @import("intake.zig");
+const network = @import("network.zig");
 const archive_ = @import("archive.zig");
 const warp = @import("warp");
 const builtin = @import("builtin");
@@ -160,6 +161,7 @@ pub fn path(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
     const lock = try Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ toolchains, "install.lock" }), .{ .lock = .exclusive, .truncate = false });
     defer lock.close(io);
     if (try exists(io, zig)) return zig;
+    if ((try network.Settings.read(io, environ)).offline) try say.fail(io, "Zig {s} is not installed, and this run reaches no network to install it from (--offline, or {s})", .{ version, network.offline_variable });
     var client: download.Client = try .init(a, io, environ);
     defer client.deinit();
     try install(io, a, &client, version, home);

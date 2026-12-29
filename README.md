@@ -331,6 +331,19 @@ minute is asked again. `BAY_NETWORK_TIMEOUT` sets another bound, in seconds:
 BAY_NETWORK_TIMEOUT=120 bay fetch
 ```
 
+`--offline`, before a command or after it, reaches no network at all, and `BAY_OFFLINE=1` does it
+for every bay of a shell or a job:
+
+```sh
+bay fetch             # once, with a network
+bay --offline test    # from then on
+```
+
+What is not on this machine is named, every package of it at once, and nothing is built. The
+packages a build's own configuration asks for are among them: Zig is given no network either
+while it configures. `bay release`, `bay pin` and `bay audit` ask a network whatever is here, and
+refuse the option.
+
 git says nothing while it waits, so bay does, after ten seconds and then each minute:
 
 ```
@@ -648,7 +661,8 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay completions <shell>` | The completion script for bash, zsh, fish or PowerShell |
 | `bay man [command]` | A manual page, bay's own or a command's, for `man -l -`; `--directory DIR` writes every page (`bay.1`, `bay-add.1`, ...) for a man path |
 
-`bay --help` and `bay <command> --help` say what each takes. `bay --locked <command>` refuses to write a manifest, so `pin`, `release`, `init` and `new`, which are there to, are refused whole, but for a dry run. `add`, `remove`, `update` and `upgrade`
+`bay --help` and `bay <command> --help` say what each takes. `bay --offline <command>` reaches no network ([Reaching a
+network](#reaching-a-network)). `bay --locked <command>` refuses to write a manifest, so `pin`, `release`, `init` and `new`, which are there to, are refused whole, but for a dry run. `add`, `remove`, `update` and `upgrade`
 tidy after they write, once for all they pinned. `bay --workspace [--jobs <n>] <command>` runs the command in
 every member of the workspace, after the members in its `.dependencies` and `.dev_dependencies`; `BAY_JOBS` is what
 `--jobs` is when not given.

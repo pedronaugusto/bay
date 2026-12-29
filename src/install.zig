@@ -24,6 +24,7 @@ const resolve = @import("resolve.zig");
 const toolchain = @import("toolchain.zig");
 const tool_graph = @import("tool_graph.zig");
 const tree_names = @import("tree.zig");
+const takes = @import("takes.zig");
 
 pub const Record = struct {
     name: []const u8,
@@ -178,6 +179,10 @@ fn buildCommand(c: Context, source: []const u8, work: []const u8, stage: []const
     // Where a dependency pins the package itself back, that is the copy too, whose pins are raised.
     const itself = try c.a.print("--fork={s}", .{source});
     for (try resolution.forks(.package)) |fork| try argv.append(c.a, if (std.mem.eql(u8, fork, itself)) try c.a.print("--fork={s}", .{work}) else fork);
+    // What the build takes that Zig is not to fetch, there before it runs (takes.zig).
+    var lazy: takes.Lazy = .empty;
+    try takes.bring(resolution, false, &lazy);
+    if (lazy.count() != 0) _ = try takes.configure(c.io, c.a, c.environ, try std.mem.concat(c.a, []const u8, &.{ argv.items, &.{"-l"} }), work, &lazy);
     return argv.toOwnedSlice(c.a);
 }
 
@@ -242,7 +247,7 @@ fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, giv
     try Io.Dir.cwd().deleteTree(c.io, stage);
     try resolve.copyTree(c.io, c.a, package_dir, work);
     const argv = try buildCommand(c, package_dir, work, stage, try std.Io.Dir.path.join(c.a, &.{ data, "cache", name }));
-    var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work } }) catch |err|
+    var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work }, .environ_map = c.environ }) catch |err|
         try say.fail(c.io, "could not run {s}: {t}", .{ argv[0], err });
     const code = try say.exited(c.io, argv[0], try child.wait(c.io));
     if (code != 0) return code;

@@ -4,6 +4,8 @@
 
 ### Added
 
+- `--offline`, or `BAY_OFFLINE=1`, for any command: no network is reached, by bay, by the gits it runs or by the Zig that
+  configures a build. What is not on this machine is named, each package of it, before anything is built.
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
 - A git bay runs against a remote is no longer waited for in silence: after ten seconds, and each minute from then on,
@@ -11,6 +13,8 @@
 
 ### Changed
 
+- `bay vendor` brings a package with no manifest itself, where Zig fetched it and waited for good on a connection gone
+  silent.
 - A dependency's `.hash` is one Zig writes: at most 110 characters of letters, digits, `-`, `_`, `+` and `.`. Its name and
   its `.path`, a member of `bay.work`, a file of a git package or a prebuilt archive, and a package's own name are ones
   the system can hold: no name in a path past 255 UTF-16 units, no path past 4,096, and on Windows only what it takes in a
@@ -19,6 +23,8 @@
 
 ### Fixed
 
+- `bay install` brings the prebuilts its package's build takes, a lazy one where the build asks for it, as every other
+  build does.
 - A package with a link whose target holds a name longer than a file system's names may be is unpacked and copied with
   that link as it is, one to nothing. It failed to unpack.
 - A prebuilt archive with a name Windows reads as a device is refused for all of them: `CONIN$`, `CONOUT$`, `COM0`,

@@ -32,12 +32,14 @@ const airlock = @import("airlock");
 const aegis = @import("aegis");
 const intake = @import("intake.zig");
 const network = @import("network.zig");
+const takes = @import("takes.zig");
 const ensign = @import("ensign");
 
 /// bay's command line: what each command takes, its help and completions,
 /// all read from this declaration by ensign.
 pub const Cli = struct {
     locked: bool = false,
+    offline: ?bool = null,
     workspace: bool = false,
     jobs: ?each.Jobs = null,
     command: ?union(enum) {
@@ -76,6 +78,7 @@ pub const Cli = struct {
         .description = "Each package builds with the exact Zig it names, which bay installs; ZIG names another by hand.",
         .options = .{
             .locked = .{ .global = true, .help = "Refuse to change a manifest, as CI should" },
+            .offline = .{ .global = true, .help = "Reach no network: what is not on this machine is refused by name. BAY_OFFLINE, 1 or 0, sets it too" },
             .workspace = .{ .help = "Run the command in every member of the workspace, each after the members it ships with and is developed with" },
             .jobs = .{ .short = 'j', .help = "With --workspace, run at most this many members at once; a train (release) builds its plan's members at once within this many jobs, each with its share. BAY_JOBS, else one per CPU, by default" },
         },
@@ -319,6 +322,8 @@ pub fn main(init: std.process.Init) !void {
     // Everything bay runs can run bay again, as the same program: a tool that builds
     // another checkout of the package (a benchmark comparison) needs its development build.
     try init.environ_map.put("BAY", try std.process.executablePathAlloc(io, a));
+    // What bay runs reaches a network, or none, as this run does.
+    if (cli.offline) |offline| try init.environ_map.put(network.offline_variable, if (offline) "1" else "0");
     // The Zig named by hand is run in the package, in copies of it and by each member's own bay.
     if (init.environ_map.get("ZIG")) |given| {
         const zig = try toolchain.fromHere(io, a, given);
@@ -395,10 +400,22 @@ fn writesWhole(command: std.meta.Child(@FieldType(Cli, "command"))) ?[]const u8 
     };
 }
 
+/// The name of `command` where what it does is asked of a network whatever is on this machine, so
+/// `--offline` refuses it whole; null for any other, whose request is refused where it makes one.
+fn asksNetwork(command: std.meta.Child(@FieldType(Cli, "command"))) ?[]const u8 {
+    return switch (command) {
+        .audit => "audit",
+        .pin => "pin",
+        .release => "release",
+        else => null,
+    };
+}
+
 fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli: Cli) !u8 {
     const command = cli.command.?; // safe: main answered a command line without one
     // Asked here, so a setting bay cannot use is refused by whatever command is run.
-    _ = try network.Settings.read(io, environ);
+    if ((try network.Settings.read(io, environ)).offline) if (asksNetwork(command)) |name|
+        try say.fail(io, "bay {s} asks a network for what it does, and this run reaches none (--offline, or {s})", .{ name, network.offline_variable });
     if (cli.jobs != null and !cli.workspace) try say.fail(io, "--jobs is for --workspace", .{});
     if (cli.locked) if (writesWhole(command)) |name| try say.fail(io, "--locked: bay {s} writes a manifest", .{name});
     if (command == .release) return releaseCommand(io, a, environ, cli, command.release);
@@ -632,71 +649,23 @@ fn buildable(env: Env, parsed: manifest.Manifest) !Builds {
 
 /// Runs zig build over a resolved graph.
 fn built(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, before: []const []const u8, after: []const []const u8) !u8 {
-    // The lazy prebuilts the build asks for are known only once it is listed with the same arguments.
-    if ((try bringPrebuilts(env, builds, where)).count() != 0) _ = try listingOf(env, parsed, builds, where, before, after);
+    // The lazy packages the build asks for are known only once it is listed with the same arguments.
+    if ((try bringTaken(builds, where)).count() != 0) _ = try listingOf(env, parsed, builds, where, before, after);
     const argv = try buildArgv(env, parsed, builds, where, before, after);
     var child = std.process.spawn(env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = env.environ }) catch |err|
         try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
     return say.exited(env.io, env.zig, try child.wait(env.io));
 }
 
-/// What Zig logs, configuring a build, for each lazy package the configuration asks for,
-/// before it fetches any (Zig 0.17, `Maker.zig`). Zig's text, not an interface: should a
-/// Zig change it, the probe finds nothing and the build stops at the pin's own line,
-/// never running without it.
-const asks_lazy = "info: fetching lazy dependency ";
-
-/// The lazy prebuilts a build may ask for that Zig does not have, by hash, each with the store
-/// that brings it: a tool's checks its NuGet pins with that tool's own cloak.
-const Lazy = std.array_hash_map.String(struct { remote: select.Place.Remote, packages: *store.Store });
-
-/// The prebuilts a build of `where` always takes, those not lazy, brought into Zig's cache
-/// before it configures, as Zig fetches none, its tools' among them; the lazy ones not there
-/// yet are returned, for `listingOf` to bring as the build asks for them.
-fn bringPrebuilts(env: Env, builds: *Builds, where: Where) !Lazy {
-    var lazy: Lazy = .empty;
-    try bringGraph(env, builds.own, where, &lazy);
+/// What a build of `where` always takes and Zig is not to fetch, its tools' among it, brought into
+/// Zig's cache before it configures (takes.zig); the lazy ones not there yet are returned, for
+/// `listingOf` to bring as the build asks for them.
+fn bringTaken(builds: *Builds, where: Where) !takes.Lazy {
+    var lazy: takes.Lazy = .empty;
+    try takes.bring(builds.own, where == .development, &lazy);
     // A tool is built as it ships.
-    for (try builds.tools(where)) |tool| try bringGraph(env, tool.resolution, .package, &lazy);
+    for (try builds.tools(where)) |tool| try takes.bring(tool.resolution, false, &lazy);
     return lazy;
-}
-
-/// `bringPrebuilts` of one graph; what it finds lazy goes in `lazy`.
-fn bringGraph(env: Env, resolution: resolve.Resolution, where: Where, lazy: *Lazy) !void {
-    var unread: std.ArrayList(select.Place.Remote) = .empty;
-    for ([_][]const select.Revision{ resolution.graph.mains.values(), resolution.graph.selected.values() }) |revisions| for (revisions) |revision| for (revision.pins) |pin| {
-        const remote = switch (pin.place) {
-            .remote => |remote| remote,
-            .directory => continue,
-        };
-        // The package's build takes none of what only its development pins.
-        if (where == .package and pin.dev) continue;
-        if (remote.prebuilt == null) {
-            // One with no manifest is read by no selection, so nothing brought it yet: brought
-            // here, a connection gone silent is given up, where Zig's own fetch waits for good.
-            if (!pin.lazy and store.unnamed(remote.hash)) try unread.append(env.a, remote);
-            continue;
-        }
-        if (!pin.lazy) {
-            _ = try resolution.store.directoryOf(remote);
-        } else if (!try resolution.store.withZig(remote.hash)) try lazy.put(env.a, remote.hash, .{ .remote = remote, .packages = resolution.store });
-    };
-    try resolution.store.bringToZig(unread.items);
-}
-
-/// Brings the prebuilts of `lazy` that a build's `stderr` says it asked for, and takes them out
-/// of it; whether there was one.
-fn bringAsked(lazy: *Lazy, stderr: []const u8) !bool {
-    var brought = false;
-    var lines = std.mem.splitScalar(u8, stderr, '\n');
-    while (lines.next()) |line| {
-        const at = std.mem.find(u8, line, asks_lazy) orelse continue;
-        const hash = std.mem.trim(u8, line[at + asks_lazy.len ..], " \r");
-        const asked = lazy.fetchSwapRemove(hash) orelse continue;
-        _ = try asked.value.packages.directoryOf(asked.value.remote);
-        brought = true;
-    }
-    return brought;
 }
 
 /// Zig's listing of the steps of the package's build (`.package`) or its development
@@ -707,22 +676,13 @@ fn stepsOf(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where) !
     return listingOf(env, parsed, builds, where, &.{}, &.{});
 }
 
-/// The listing of a build run with `before` and `after` (`buildArgv`), the prebuilts it takes
-/// brought first. Zig names the lazy ones the configuration asks for, then stops at a
-/// prebuilt's URL, which it cannot fetch: each is brought and the build listed again, since a
-/// configuration may ask for another once it has the first. One nothing asks for is never
-/// fetched: another host's, or another option's.
+/// The listing of a build run with `before` and `after` (`buildArgv`), what it takes and Zig is
+/// not to fetch brought first, and the lazy ones as it asks for them (`takes.configure`).
 fn listingOf(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, before: []const []const u8, after: []const []const u8) !Listing {
-    var lazy = try bringPrebuilts(env, builds, where);
+    var lazy = try bringTaken(builds, where);
     const argv = try buildArgv(env, parsed, builds, where, try std.mem.concat(env.a, []const u8, &.{ before, &.{"-l"} }), after);
-    while (true) {
-        const listed = intake.run(env.a, env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = env.environ, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
-            try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
-        const stderr = listed.stderr.readForParse();
-        // Each turn takes one from `lazy` or is the last.
-        if (try bringAsked(&lazy, stderr)) continue;
-        return .{ .configured = listed.term == .exited and listed.term.exited == 0, .term = listed.term, .stdout = listed.stdout.readForParse(), .stderr = stderr };
-    }
+    const listed = try takes.configure(env.io, env.a, env.environ, argv, env.package, &lazy);
+    return .{ .configured = listed.term == .exited and listed.term.exited == 0, .term = listed.term, .stdout = listed.stdout.readForParse(), .stderr = listed.stderr.readForParse() };
 }
 
 /// Why a build did not configure, said: what Zig wrote, and how it ended where it was ended
@@ -1621,6 +1581,8 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
         .{ .given = &.{ "build", "-Doptimize=ReleaseSafe" }, .member = &.{ "build", "--", "-Doptimize=ReleaseSafe" } },
         .{ .given = &.{ "test", "-Dtest-filter=x", "--summary", "all" }, .member = &.{ "test", "-Dtest-filter=x", "--summary", "all" } },
         .{ .given = &.{ "--workspace", "--jobs", "4", "--locked", "land" }, .member = &.{ "--locked", "land" } },
+        .{ .given = &.{ "--workspace", "fetch", "--offline" }, .member = &.{ "--offline", "fetch" } },
+        .{ .given = &.{ "--no-offline", "build" }, .member = &.{ "--no-offline", "build" } },
         .{ .given = &.{ "add", "--dev", "--name", "tool", "../tool" }, .member = &.{ "add", "--dev", "--name=tool", "../tool" } },
         .{ .given = &.{ "add", "--tool", "--lazy", "../gate" }, .member = &.{ "add", "--tool", "--lazy", "../gate" } },
         .{ .given = &.{ "remove", "shakedown" }, .member = &.{ "remove", "shakedown" } },
@@ -1698,6 +1660,7 @@ test {
     _ = @import("changelog.zig");
     _ = @import("dirs.zig");
     _ = network;
+    _ = takes;
     _ = @import("download.zig");
     _ = @import("proxy.zig");
     _ = @import("zig_store.zig");

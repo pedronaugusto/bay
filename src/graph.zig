@@ -332,6 +332,14 @@ fn unpackTools(tools: []const tool_graph.Tool, hosts: Hosts, unpacked: *std.arra
 fn unpackGraph(r: resolve.Resolution, revisions: []const select.Revision, hosts: Hosts, unpacked: *std.array_hash_map.String(void)) !void {
     const a = r.input.a;
     var dependencies: Io.Writer.Allocating = .init(a);
+    // A package with no manifest is read by no selection, so nothing brought it yet: what the
+    // builds below take of them is brought by bay, which gives up a connection gone silent.
+    var unread: std.ArrayList(select.Place.Remote) = .empty;
+    for (revisions) |revision| for (revision.pins) |pin| switch (pin.place) {
+        .remote => |remote| if (store.unnamed(remote.hash) and store.Store.own(remote) and (hosts == .all_hosts or !pin.lazy)) try unread.append(a, remote),
+        .directory => {},
+    };
+    try r.store.bringToZig(unread.items);
     for (revisions) |revision| {
         const remote = switch (revision.place) {
             .remote => |remote| remote,
@@ -371,7 +379,7 @@ fn unpack(r: resolve.Resolution, dependencies: []const u8, mode: []const u8, nam
     // Relative to the scratch build, as the store's fetch passes it: Zig 0.17 refuses the
     // path dependencies of a package unpacked under an absolute --pkg-dir.
     const relative = try std.Io.Dir.path.join(a, &.{ "..", "..", "..", "zig-pkg" });
-    const result = intake.run(a, io, .{ .argv = &.{ r.input.zig, "build", mode, "--pkg-dir", relative }, .cwd = .{ .path = scratch }, .stderr_limit = .limited(1 << 20) }) catch |err|
+    const result = intake.run(a, io, .{ .argv = &.{ r.input.zig, "build", mode, "--pkg-dir", relative }, .cwd = .{ .path = scratch }, .environ_map = try r.store.network.forZig(a, r.input.environ), .stderr_limit = .limited(1 << 20) }) catch |err|
         try say.fail(io, "could not run {s}: {t}", .{ r.input.zig, err });
     if (result.term != .exited or result.term.exited != 0) {
         // Windows makes a symbolic link only for an account holding the privilege. Zig

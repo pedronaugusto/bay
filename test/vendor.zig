@@ -61,6 +61,34 @@ test "a vendored package resolves and builds with its packages in no cache and n
     try std.testing.expect(succeeded(try f.bay("app", &.{ "dev", "-l" })));
 }
 
+test "an offline run builds what is here, and names what is not before anything is built" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try diamond(&f);
+    try f.application("app", try std.mem.concat(f.a, u8, &.{ try f.pin("a", "a"), try f.pin("b", "b") }), &.{ "a", "b" }, main_ab);
+    const built = try f.bay("app", &.{ "--offline", "build", "run" });
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "total 3") != null);
+    // Two packages that are nowhere here, and on no network the run may ask: both are named.
+    const pins = ".one = .{ .url = \"http://127.0.0.1:9/one.tar.gz\", .hash = \"one-0.1.0-AAAA\" }, .two = .{ .url = \"git+http://127.0.0.1:9/two#5d2a92141f0298d76dc5fd602526d55a62b4e11a\", .hash = \"two-0.1.0-AAAA\" },";
+    try f.package("apart", "apart", "0.1.0", pins, &.{}, "");
+    try f.env.put("BAY_OFFLINE", "1");
+    const missing = try f.bay("apart", &.{"build"});
+    try std.testing.expect(refused(missing));
+    for ([_][]const u8{ "one-0.1.0-AAAA is not here: http://127.0.0.1:9/one.tar.gz", "two-0.1.0-AAAA is not here", "packages are not on this machine" }) |said| try std.testing.expect(std.mem.find(u8, missing.stderr, said) != null);
+    try std.testing.expect(std.mem.find(u8, missing.stderr, "fetching") == null);
+    // What asks a network whatever is here is refused by its name.
+    const audited = try f.bay("app", &.{"audit"});
+    try std.testing.expect(refused(audited));
+    try std.testing.expect(std.mem.find(u8, audited.stderr, "bay audit asks a network") != null);
+    // The command line stands before the variable, whose value bay reads or refuses.
+    try std.testing.expect(std.mem.find(u8, (try f.bay("apart", &.{ "--no-offline", "build" })).stderr, "is not here") == null);
+    try f.env.put("BAY_OFFLINE", "perhaps");
+    try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"list"})).stderr, "BAY_OFFLINE is 1 or 0") != null);
+}
+
 test "a package archived under one top directory, with a package nested by path, is fetched as Zig builds it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

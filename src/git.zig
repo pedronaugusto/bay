@@ -248,6 +248,7 @@ fn runTried(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Ma
     const plain = try environment(a, environ);
     const settings: network.Settings = try .read(io, environ);
     const command = reach(argv);
+    if (command != null) try settings.reach(io, if (urlIn(argv)) |url| try network.shown(a, url) else "a git's remote");
     const Ask = struct {
         a: std.mem.Allocator,
         io: Io,

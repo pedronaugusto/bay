@@ -263,6 +263,7 @@ fn answered(api: Api, method: std.http.Method, url: []const u8, payload: ?[]cons
 /// answer declares, as `download.get` refuses it.
 fn answeredAt(api: Api, method: std.http.Method, url: []const u8, payload: ?[]const u8, content_type: []const u8, most: usize, problem: *Problem) Error!Answer {
     const a = api.a;
+    if (api.client.network.offline) return fail(a, problem, "{s} is on a network, and this run reaches none", .{url});
     // A payload (a release's program) adds a second for each 64 KiB it sends.
     const sends: u32 = @intCast(@min(if (payload) |sent| sent.len / (64 << 10) else 0, std.math.maxInt(u32)));
     const deadline = api.client.network.within(api.deadline).saturatingAdd(download.Wait.literal("1s").saturatingMul(sends));
@@ -685,6 +686,7 @@ fn artifactLocationAt(api: Api, url: []const u8, problem: *Problem) Error![]cons
         }
     };
     const routed = api.client.route(std.Uri.parse(url) catch return fail(a, problem, "{s} is not a URL", .{url}));
+    if (api.client.network.offline) return fail(a, problem, "{s} is on a network, and this run reaches none", .{url});
     const deadline = api.client.network.within(api.deadline);
     const answer = download.keptAlive(routed, .GET, deadline, Ask.once, .{ api, url }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

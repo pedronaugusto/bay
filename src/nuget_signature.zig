@@ -124,7 +124,9 @@ fn holds(bytes: []const u8, sha256: [32]u8) bool {
 /// Zig's fetch of the cloak at `url`, where git could not bring it: held to `hash`.
 fn fetchedByZig(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, zig: []const u8, url: []const u8, hash: []const u8) !void {
     // Stopped at its deadline and tried again: a fetch whose connection went silent would wait for good.
-    const tries = (try network.Settings.read(io, environ)).tries();
+    const settings: network.Settings = try .read(io, environ);
+    try settings.reach(io, url);
+    const tries = settings.tries();
     const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, &tries) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, tries[tries.len - 1], tries.len }),
         else => try say.fail(io, "could not run {s} fetch: {t}", .{ zig, err }),
