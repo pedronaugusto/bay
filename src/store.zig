@@ -499,6 +499,7 @@ test "Zig finds a package unpacked in the project's zig-pkg or kept as its archi
         .directories = &.{ try std.Io.Dir.path.join(a, &.{ root, "zig-pkg" }), try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }) },
         .global = try std.Io.Dir.path.join(a, &.{ root, "global" }),
         .unpacked = try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }),
+        .network = .{},
     };
     // A directory under the cache's `p` is no package of Zig 0.17's: it keeps them as archives.
     try tmp.dir.createDirPath(io, "global/p/" ++ hash);

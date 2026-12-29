@@ -59,7 +59,7 @@ pub const Parts = struct {
     path_end: usize,
 
     /// The parts of `text`; null where it is no URL with a place in it.
-    fn of(text: []const u8) ?Parts {
+    pub fn of(text: []const u8) ?Parts {
         for (text) |byte| if (byte <= ' ' or byte >= 0x7f or byte == '\\') return null;
         const colon = std.mem.findScalar(u8, text, ':') orelse return null;
         const scheme = text[0..colon];

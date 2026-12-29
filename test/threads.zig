@@ -68,6 +68,8 @@ const starts = [_]struct { file: []const u8, lines: usize }{
     .{ .file = "download.zig", .lines = 4 },
     // A workspace's members, and the builds of a train's plan: `--workspace`.
     .{ .file = "each.zig", .lines = 2 },
+    // What is said of a git still waiting on its remote: git.zig's unit tests run gits that reach one.
+    .{ .file = "git.zig", .lines = 1 },
     // No thread of bay's: the servers its unit tests ask.
     .{ .file = "github.zig", .lines = 2 },
     // A gate's streams: `release`.

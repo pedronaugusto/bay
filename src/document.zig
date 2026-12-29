@@ -190,6 +190,7 @@ pub fn write(io: Io, a: std.mem.Allocator, document: anytype) !void {
 /// `document` as JSON, what is null left out; null where a text in it is not UTF-8.
 pub fn textOf(a: std.mem.Allocator, document: anytype, whitespace: strand.json.Whitespace) error{ OutOfMemory, WriteFailed }!?[]const u8 {
     var out: Io.Writer.Allocating = .init(a);
+    defer out.deinit();
     // What bay writes is its own, however many packages a graph has.
     const limits: strand.core.Limits = .sized(1 << 30);
     strand.json.write(&out.writer, document, .{ .gpa = a, .nulls = .omit, .whitespace = whitespace, .limits = limits }) catch |err| switch (err) {
