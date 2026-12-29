@@ -731,6 +731,8 @@ fn kept(a: std.mem.Allocator, listed: []const Artifact) error{OutOfMemory}![]con
 /// One advisory as GitHub publishes it for a repository; the fields bay reads.
 pub const Advisory = struct {
     ghsa_id: []const u8,
+    /// The same advisory's id in the CVE list, where it has one.
+    cve_id: ?[]const u8 = null,
     summary: []const u8 = "",
     severity: ?[]const u8 = null,
     state: []const u8 = "published",

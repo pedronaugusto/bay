@@ -767,8 +767,8 @@ development's, and is not read. A name in it bay does not know is refused.
   `MIT OR GPL-3.0-only` one side is enough; `AND` asks for both. A license with an exception is allowed only as written.
 - `.unlicensed`: a package bay reads no license of, or not all, by name with the reason it is allowed. It covers what bay
   could not read, never a license it did.
-- `.advisories`: those `bay audit` finds and lets pass, each with the reason and the last day it holds, in UTC. Both are
-  required. It is still said, with its reason; after its day it fails the audit again. One that nothing selected has is
+- `.advisories`: those `bay audit` finds and lets pass, each by its GHSA id or its CVE id, with the reason and the last
+  day it holds, in UTC. All three are required. It is still said, with its reason; after its day it fails the audit again. One that nothing selected has is
   named, so it can be taken out.
 
 ## Global installs

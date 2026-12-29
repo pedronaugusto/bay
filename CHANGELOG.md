@@ -8,8 +8,8 @@
   configures a build. What is not on this machine is named, each package of it, before anything is built.
 - `--json`, for `list`, `tree`, `outdated`, `licenses` and `audit`: the result as one JSON document on a line of standard
   output, its form numbered. Any other command refuses it.
-- `.policy` in a package's build.zig.zon says what it lets in. Its `.advisories` are those `bay audit` lets pass, each with a
-  reason and the last day it holds. With its `.release_age`, in days, no younger release is chosen by `add`, `update`,
+- `.policy` in a package's build.zig.zon says what it lets in. Its `.advisories` are those `bay audit` lets pass, each
+  by its GHSA or CVE id with a reason and the last day it holds. With its `.release_age`, in days, no younger release is chosen by `add`, `update`,
   `upgrade` or `outdated`.
 - `bay clean` removes the package's `.zig-cache/bay` and says how much it was. `--global` empties the caches bay keeps for
   every package, `--zig` removes the Zigs it installed that nothing here names, `--dry-run` only counts. The list of

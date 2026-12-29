@@ -60,7 +60,7 @@ fn worded(a: std.mem.Allocator, finding: document.Audit.Finding) ![]const u8 {
     const shown = try brought(a, if (finding.version) |version| try a.print("{s} {s}", .{ finding.name, version }) else finding.name, finding.tools);
     const id = finding.id orelse return a.print("{s}: {s}\n", .{ shown, finding.summary });
     var text: std.ArrayList(u8) = .empty;
-    try text.print(a, "{s}: {s} ({s}) {s}\n", .{ shown, id, finding.severity orelse "unrated", finding.summary });
+    try text.print(a, "{s}: {s}{s}{s} ({s}) {s}\n", .{ shown, id, if (finding.cve == null) "" else ", ", finding.cve orelse "", finding.severity orelse "unrated", finding.summary });
     if (finding.patched) |patched| try text.print(a, "    patched: {s}\n", .{patched});
     if (finding.unread_range) |range| try text.print(a, "    its affected versions, \"{s}\", are no range bay can read: whether they hold {s} is for you to say\n", .{ range, finding.version orelse "this one" });
     if (finding.url) |url| try text.print(a, "    {s}\n", .{url});
@@ -80,11 +80,12 @@ const Accepting = struct {
         return .{ .accepted = accepted, .found = found, .day = try policy.today(io) };
     }
 
-    /// What the policy says of the advisory `id`; of several entries for it, the one that holds longest.
-    fn of(accepting: *Accepting, a: std.mem.Allocator, id: []const u8) !?document.Audit.Acceptance {
+    /// What the policy says of the advisory `id`, by that id or by `cve`, the one it has in the CVE
+    /// list; of several entries for it, the one that holds longest.
+    fn of(accepting: *Accepting, a: std.mem.Allocator, id: []const u8, cve: ?[]const u8) !?document.Audit.Acceptance {
         var latest: ?policy.Accepted = null;
         for (accepting.accepted, accepting.found) |one, *found| {
-            if (!std.ascii.eqlIgnoreCase(one.id, id)) continue;
+            if (!std.ascii.eqlIgnoreCase(one.id, id) and !std.ascii.eqlIgnoreCase(one.id, cve orelse id)) continue;
             found.* = true;
             if (latest == null or one.until.order(latest.?.until) == .gt) latest = one;
         }
@@ -213,6 +214,7 @@ pub fn audit(report: *Report, r: resolve.Resolution, tools: []const tool_graph.T
                 .version = shown,
                 .tools = audited.tools.items,
                 .id = advisory.ghsa_id,
+                .cve = advisory.cve_id,
                 .severity = advisory.severity,
                 .summary = advisory.summary,
                 .patched = switch (held) {
@@ -224,7 +226,7 @@ pub fn audit(report: *Report, r: resolve.Resolution, tools: []const tool_graph.T
                     .clear, .affected => null,
                 },
                 .url = if (advisory.html_url.len == 0) null else advisory.html_url,
-                .accepted = try accepting.of(a, advisory.ghsa_id),
+                .accepted = try accepting.of(a, advisory.ghsa_id, advisory.cve_id),
             });
         }
     }
@@ -340,23 +342,26 @@ test "an advisory the policy accepts fails nothing until its day is past, and an
         .{ .id = "GHSA-2", .reason = "mended soon", .until = try .init(2026, 1, 31) },
         .{ .id = "GHSA-3", .reason = "gone", .until = try .init(2027, 3, 1) },
         .{ .id = "GHSA-2", .reason = "mended sooner", .until = try .init(2025, 1, 31) },
+        .{ .id = "CVE-2026-0005", .reason = "by its other name", .until = try .init(2027, 3, 1) },
     };
     var found: [accepted.len]bool = @splat(false);
     var accepting: Accepting = .{ .accepted = &accepted, .found = &found, .day = try .init(2026, 6, 1) };
     var report: Report = .{ .io = std.testing.io, .a = a, .how = .json };
-    const held = (try accepting.of(a, "ghsa-1")).?;
+    const held = (try accepting.of(a, "ghsa-1", null)).?;
     try std.testing.expectEqualStrings("2027-03-01", held.until);
     try std.testing.expect(!held.ended);
     const one: document.Audit.Finding = .{ .kind = .advisory, .name = "c", .version = "0.1.0", .id = "GHSA-1", .summary = "A parser overflows", .accepted = held };
     try report.add(one);
     try std.testing.expect(report.clear);
     try std.testing.expect(std.mem.endsWith(u8, try worded(a, one), "    accepted until 2027-03-01: unused here\n"));
-    const ended = (try accepting.of(a, "GHSA-2")).?;
+    const ended = (try accepting.of(a, "GHSA-2", "CVE-2026-0002")).?;
     try std.testing.expectEqualStrings("mended soon", ended.reason);
     try std.testing.expect(ended.ended);
     try report.add(.{ .kind = .advisory, .name = "c", .version = "0.1.0", .id = "GHSA-2", .summary = "Another", .accepted = ended });
     try std.testing.expect(!report.clear);
-    try std.testing.expectEqual(null, try accepting.of(a, "GHSA-4"));
+    try std.testing.expectEqual(null, try accepting.of(a, "GHSA-4", "CVE-2026-0004"));
+    // One advisory has two names, and either is it.
+    try std.testing.expectEqualStrings("by its other name", (try accepting.of(a, "GHSA-5", "cve-2026-0005")).?.reason);
     const left = try accepting.unused(a);
     try std.testing.expectEqual(1, left.len);
     try std.testing.expectEqualStrings("GHSA-3", left[0]);
@@ -367,11 +372,11 @@ test "a finding is said with what mends it, and one whose range is free text lea
     defer arena.deinit();
     const a = arena.allocator();
     try std.testing.expectEqualStrings(
-        \\c 0.1.0 (tool gate): GHSA-1 (high) A parser overflows
+        \\c 0.1.0 (tool gate): GHSA-1, CVE-2026-0001 (high) A parser overflows
         \\    patched: 0.1.1
         \\    https://example.org/1
         \\
-    , try worded(a, .{ .kind = .advisory, .name = "c", .version = "0.1.0", .tools = &.{"gate"}, .id = "GHSA-1", .severity = "high", .summary = "A parser overflows", .patched = "0.1.1", .url = "https://example.org/1" }));
+    , try worded(a, .{ .kind = .advisory, .name = "c", .version = "0.1.0", .tools = &.{"gate"}, .id = "GHSA-1", .cve = "CVE-2026-0001", .severity = "high", .summary = "A parser overflows", .patched = "0.1.1", .url = "https://example.org/1" }));
     try std.testing.expectEqualStrings(
         \\c 0.1.0: GHSA-2 (unrated) Another
         \\    its affected versions, "1.x", are no range bay can read: whether they hold 0.1.0 is for you to say
@@ -424,12 +429,13 @@ test "GitHub's advisory listing is read, unknown fields left" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const body =
-        \\[{"ghsa_id":"GHSA-xxxx-yyyy-zzzz","summary":"A parser overflows","severity":"high","state":"published",
+        \\[{"ghsa_id":"GHSA-xxxx-yyyy-zzzz","cve_id":"CVE-2026-0001","summary":"A parser overflows","severity":"high","state":"published",
         \\  "html_url":"https://github.com/o/r/security/advisories/GHSA-xxxx-yyyy-zzzz","cwe_ids":["CWE-787"],
         \\  "vulnerabilities":[{"package":{"ecosystem":"other","name":"r"},"vulnerable_version_range":"< 0.4.1","patched_versions":"0.4.1"}]}]
     ;
     const advisories = try github.readAdvisories(arena.allocator(), body);
     try std.testing.expectEqual(1, advisories.len);
+    try std.testing.expectEqualStrings("CVE-2026-0001", advisories[0].cve_id.?);
     try std.testing.expect(try affected(advisories[0].vulnerabilities[0].vulnerable_version_range, try std.SemanticVersion.parse("0.4.0")));
     try std.testing.expect(!try affected(advisories[0].vulnerabilities[0].vulnerable_version_range, try std.SemanticVersion.parse("0.4.1")));
 }

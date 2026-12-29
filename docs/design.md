@@ -183,7 +183,7 @@ One field of the manifest says what the package lets in, each part checked by th
 - `licenses` is held by `bay licenses`, which then fails naming what is not allowed. An expression is allowed as SPDX
   reads it (`src/spdx.zig`): one side of an `OR`, both of an `AND`. A package whose licence bay cannot read is allowed by
   name, with a reason, never by the lack of a finding.
-- `advisories` accepts one for this package, with why and until when, both required: past its day `bay audit` fails on it
+- `advisories` accepts one for this package, by either of its names (the GHSA's or the CVE's: they are one fault), with why and until when, both required: past its day `bay audit` fails on it
   again and says the acceptance ended. An accepted one is still said, and one that accepts nothing is named, so it can
   be removed.
 

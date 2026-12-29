@@ -69,7 +69,7 @@ pub const Unlicensed = struct {
 
 /// An advisory the package takes as it is: `.{ .id = "GHSA-…", .reason = "…", .until = "2027-03-01" }`.
 pub const Accepted = struct {
-    /// The advisory's id, as its publisher gives it.
+    /// The advisory's id, as its publisher gives it, or the CVE's it is.
     id: []const u8,
     /// Why it does no harm here.
     reason: []const u8,

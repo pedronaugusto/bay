@@ -150,6 +150,8 @@ pub const Audit = struct {
         tools: []const []const u8 = &.{},
         /// An advisory's id, as its publisher gives it.
         id: ?[]const u8 = null,
+        /// The same advisory's id in the CVE list.
+        cve: ?[]const u8 = null,
         severity: ?[]const u8 = null,
         /// What is wrong, in a sentence.
         summary: []const u8,
