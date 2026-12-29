@@ -181,8 +181,8 @@ One field of the manifest says what the package lets in, each part checked by th
   `https://github.com/owner-two`; a URL that could be read two ways (a `..`, an encoded separator, two `@`) is covered by
   none (`src/prefix.zig`). A mirror changes nothing here: the URL pinned is what is asked about.
 - `licenses` is held by `bay licenses`, which then fails naming what is not allowed. An expression is allowed as SPDX
-  reads it (`src/spdx.zig`): one side of an `OR`, both of an `AND`. A package whose licence bay cannot read is allowed by name, with a
-  reason, never by the lack of a finding.
+  reads it (`src/spdx.zig`): one side of an `OR`, both of an `AND`. A package whose licence bay cannot read is allowed by
+  name, with a reason, never by the lack of a finding.
 - `advisories` accepts one for this package, with why and until when, both required: past its day `bay audit` fails on it
   again and says the acceptance ended. An accepted one is still said, and one that accepts nothing is named, so it can
   be removed.
@@ -215,7 +215,8 @@ bay can fill every field it writes: SPDX asks for the moment and a unique addres
 differ, and for a download location in a grammar a Zig URL has no exact form in. The document has no serial number and no
 timestamp, both optional, so one graph gives the same bytes tomorrow. Zig's package hash is no algorithm the format names,
 so it is the property `bay:zig:hash`; a prebuilt's SHA-256 is a `hashes` entry. A licence bay read is an SPDX expression;
-one it could not is left out, never guessed.
+one it could not is left out, never guessed. A package two graphs build with others below it has one entry, with all it is
+built with in either; one from a directory is named by its path from the package, so no machine's own path is in it.
 
 ## Seeing and checking
 

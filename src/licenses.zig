@@ -154,7 +154,7 @@ pub fn read(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool) ![
         };
         const stated = if (listed.prebuilt) |fields| try prebuiltLicense(io, a, directory, fields.license) else try licenseOf(io, a, directory);
         const named = listed.named;
-        package.* = .{ .name = named.name, .version = named.version, .tag = named.tag, .prebuilt = named.prebuilt, .license = stated.license, .unread = stated.unread, .url = named.url, .hash = named.hash, .path = named.path };
+        package.* = .{ .name = named.name, .version = named.version, .tag = named.tag, .prebuilt = named.prebuilt, .license = stated.license, .unread = stated.unread, .sha256 = if (listed.prebuilt) |fields| try a.print("{x}", .{&fields.sha256}) else null, .url = named.url, .hash = named.hash, .path = named.path };
     }
     return packages;
 }

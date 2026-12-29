@@ -18,6 +18,7 @@
   --exclude <name> <command>` in all but those. A name no member has is refused before any runs.
 - `bay exec <url or directory> [arguments]` builds a package's program and runs it, installing nothing. A release is built
   once and kept until `bay clean --global`.
+- `bay sbom [--dev]` writes what a build contains as a software bill of materials, CycloneDX 1.6 in JSON.
 - `.policy`'s `.sources` names the only places a package may be pinned from, direct or a dependency's; any other is refused
   before it is fetched.
 - `.policy`'s `.licenses` names the licenses `bay licenses` takes, and it exits non-zero naming each package under another.
@@ -29,8 +30,8 @@
 
 ### Changed
 
-- `clean` and `exec` are commands of bay's: a step of either name in a package's build is run with `bay build <step>` or
-  `bay dev <step>`.
+- `clean`, `exec` and `sbom` are commands of bay's: a step of one of those names in a package's build is run with
+  `bay build <step>` or `bay dev <step>`.
 - `bay vendor` brings a package with no manifest itself, where Zig fetched it and waited for good on a connection gone
   silent.
 - A dependency's `.hash` is one Zig writes: at most 110 characters of letters, digits, `-`, `_`, `+` and `.`. Its name and

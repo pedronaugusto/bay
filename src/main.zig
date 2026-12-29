@@ -36,6 +36,7 @@ const takes = @import("takes.zig");
 const document = @import("document.zig");
 const clean = @import("clean.zig");
 const policy = @import("policy.zig");
+const sbom = @import("sbom.zig");
 const exec = @import("exec.zig");
 const ensign = @import("ensign");
 
@@ -60,6 +61,7 @@ pub const Cli = struct {
         tree: Tree,
         outdated,
         licenses: Developed,
+        sbom: Developed,
         audit: Audit,
         vendor: Vendor,
         list,
@@ -102,6 +104,7 @@ pub const Cli = struct {
             .update = .{ .help = "Pin what each recorded ref names now: a branch at its head, a release tag at the newest release on its line" },
             .upgrade = .{ .help = "Pin each at the newest release tag of its repository, across lines, whether it was pinned at a tag or a commit" },
             .licenses = .{ .help = "Each package a build contains, with the license it states" },
+            .sbom = .{ .help = "What a build contains as a software bill of materials: CycloneDX 1.6, in JSON" },
             .locate = .{ .help = "The package's directory, or with --dev its development build's root, which a configured development build's paths are relative to" },
             .tidy = .{ .help = "Pin each package at the version selection picks: the highest any manifest in the graph asks for (Go's MVS); in a workspace, each member at its release" },
             .outdated = .{ .help = "Packages the builds use, and tools, with a newer release, or at a version their newest release retracts" },
@@ -455,7 +458,8 @@ fn asksNetwork(command: std.meta.Child(@FieldType(Cli, "command"))) ?[]const u8 
 /// whole; null for one that has.
 fn undocumented(command: std.meta.Child(@FieldType(Cli, "command"))) ?[]const u8 {
     return switch (command) {
-        .list, .outdated, .licenses => null,
+        // A bill of materials is JSON already.
+        .list, .outdated, .licenses, .sbom => null,
         .tree => |args| if (args.why != null) "tree --why" else if (args.duplicates) "tree --duplicates" else null,
         .audit => |args| if (args.command == null) null else "audit releases",
         .step => |args| args.name,
@@ -532,6 +536,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         .tree => |args| treeCommand(env, args),
         .outdated => outdatedCommand(env),
         .licenses => |args| licensesCommand(env, args.dev),
+        .sbom => |args| sbomCommand(env, args.dev),
         .vendor => |args| vendorCommand(env, args.all_hosts),
         .audit => auditCommand(env), // `bay audit releases` was answered above
         .fetch => fetchAll(env),
@@ -818,6 +823,13 @@ fn treeCommand(env: Env, args: Tree) !u8 {
 fn licensesCommand(env: Env, dev: bool) !u8 {
     var builds = try graphsHere(env, try manifest.parse(env.a, try env.readManifest()));
     return if (try licenses.list(builds.own, try builds.tools(if (dev) .development else .package), dev, env.how)) 0 else 1;
+}
+
+/// `bay sbom [--dev]`.
+fn sbomCommand(env: Env, dev: bool) !u8 {
+    var builds = try graphsHere(env, try manifest.parse(env.a, try env.readManifest()));
+    try sbom.write(builds.own, try builds.tools(if (dev) .development else .package), dev);
+    return 0;
 }
 
 /// The turn of the one command at a time that writes a package's pins, held from before it reads
@@ -1769,6 +1781,7 @@ test {
     _ = document;
     _ = clean;
     _ = exec;
+    _ = sbom;
     _ = policy;
     _ = @import("prefix.zig");
     _ = @import("spdx.zig");

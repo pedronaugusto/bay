@@ -121,6 +121,8 @@ pub const Licenses = struct {
         allowed: ?bool = null,
         /// Why it is taken though bay read no licence of it, or not all, as the policy says.
         reason: ?[]const u8 = null,
+        /// The digest of a prebuilt's archive, as its pin has it.
+        sha256: ?[]const u8 = null,
         url: ?[]const u8 = null,
         hash: ?[]const u8 = null,
         path: ?[]const u8 = null,

@@ -654,6 +654,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay pin [--dry-run] <dependency> <version>` | Move the package onto the release of a dependency or a tool: pinned, named in the CHANGELOG, committed, checked and pushed; released when `[Unreleased]` held entries before, unless GitHub's runs prove its releases: `bay release` follows once theirs are green |
 | `bay locate [--dev]` | The package's directory, or its development build's root |
 | `bay fetch` | Fetch what both builds take on this host, lazy dependencies their configuration asks for included, and the packages the tools are built from |
+| `bay sbom [--dev]` | What a build contains as a software bill of materials, CycloneDX 1.6 in JSON; `--dev` adds what its development uses, marked `excluded` |
 | `bay clean [--global] [--zig] [--dry-run]` | Remove what bay can make or fetch again, each thing named with its size: the package's `.zig-cache/bay`; or, with `--global`, the caches bay keeps for every package, and with `--zig`, the Zigs it installed that nothing here names |
 | `bay install [--prefix <dir>] [--name <name>] [--force] [<url or dir>]` | Build a package's programs (ReleaseSafe) into `<dir>/bin`, `~/.local/bin` by default; with no source, the package here |
 | `bay install --list` | What bay installed, and from where |
@@ -688,6 +689,11 @@ something else; a field added raises nothing, so a reader passes over names it d
 is left out. The fields are listed, with what each means, in [`src/document.zig`](src/document.zig). In a workspace,
 `bay --workspace --json <command>` writes a line for each member, as each ends. The exit code is the command's own, and
 `bay audit` writes its document when it fails on a finding too; a command that could not finish writes none.
+
+`bay sbom` writes a document of another form, [CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/), with or without
+`--json`: each package that `bay licenses` lists, with its version, its license where bay reads an SPDX expression, a
+prebuilt's SHA-256, where it is had, what it is built with, and Zig's hash as the property `bay:zig:hash`. It holds no time
+and no serial number, so the same graph gives the same bytes.
 
 ## Manifest fields
 

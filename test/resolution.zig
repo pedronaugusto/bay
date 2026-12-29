@@ -245,6 +245,13 @@ test "a package's policy refuses a pin from another source and a license it does
     const close = std.mem.findLast(u8, bare, "}").?; // safe: the fixture's manifest ends in a brace
     const there = try Fixture.fileUrl(f.a, f.root);
     const Case = struct { policy: []const u8, command: []const u8, ok: bool, says: []const u8 = "" };
+    // The same graph as a bill of materials: one line, whatever is allowed.
+    const bill = try f.bay("app", &.{"sbom"});
+    try std.testing.expect(succeeded(bill));
+    try std.testing.expect(std.mem.startsWith(u8, bill.stdout, "{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.6\",\"version\":1,"));
+    try std.testing.expect(std.mem.find(u8, bill.stdout, "\"licenses\":[{\"expression\":\"MIT OR GPL-3.0-only\"}]") != null);
+    try std.testing.expect(std.mem.find(u8, bill.stdout, "{\"ref\":\".\",\"dependsOn\":[\"a-0.1.0-") != null);
+    try std.testing.expectEqualStrings(bill.stdout, (try f.bay("app", &.{ "--json", "sbom" })).stdout);
     for ([_]Case{
         .{ .policy = try f.a.print(".sources = .{{ \"{s}\" }}", .{there}), .command = "tree", .ok = true },
         // c is a's alone, and refused all the same, though Zig has it here.
