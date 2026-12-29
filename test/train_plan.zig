@@ -11,7 +11,6 @@ const release_world = @import("release_world.zig");
 const World = release_world.World;
 const contains = release_world.contains;
 const expectContains = release_world.expectContains;
-const expectLacks = release_world.expectLacks;
 const tool_build = release_world.tool_build;
 const toolGenerator = release_world.toolGenerator;
 
@@ -410,10 +409,10 @@ test "a train's dry run is refused while a train runs in the workspace, whose co
     {
         // The lock a running train holds (`src/lock.zig`): named by its workspace file.
         var digest: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(try std.fs.path.join(w.f.a, &.{ w.f.root, "bay.work" }), &digest, .{});
+        std.crypto.hash.sha2.Sha256.hash(try std.Io.Dir.path.join(w.f.a, &.{ w.f.root, "bay.work" }), &digest, .{});
         const locks = try w.f.dataDir(&.{"locks"});
         try w.f.tmp.dir.createDirPath(w.f.io, locks);
-        const running = try w.f.tmp.dir.createFile(w.f.io, try std.fs.path.join(w.f.a, &.{ locks, try w.f.a.print("train-{x}.lock", .{digest[0..12]}) }), .{ .lock = .exclusive });
+        const running = try w.f.tmp.dir.createFile(w.f.io, try std.Io.Dir.path.join(w.f.a, &.{ locks, try w.f.a.print("train-{x}.lock", .{digest[0..12]}) }), .{ .lock = .exclusive });
         defer running.close(w.f.io);
         const second = try w.f.bay(".", dry);
         try std.testing.expect(refused(second));

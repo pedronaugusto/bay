@@ -1,9 +1,10 @@
 {
   "profile": "strict",
+  "paths": ["test"],
   "rules": [
     {"id": "A004", "level": "gate"}
   ],
-  "test_support": ["src/packages_fixture.zig"],
+  "test_support": ["src/packages_fixture.zig", "test/**"],
   "seams": [
     {
       "file": "src/intake.zig",

@@ -57,7 +57,7 @@ test "a release cuts the section, gates that commit, and pushes the branch and i
     const installs = try w.f.a.print("bay install {s}#v0.1.0\nbay install {s}#v0.1.0\n", .{ try w.installUrl("lib"), try w.installUrl("other") });
     for (pages ++ [_][]const u8{"examples/README.md"}) |page| try w.f.write("lib", page, installs);
     // Nor is a link one: what it leads to is not the page's alone.
-    const linked = @import("builtin").os.tag != .windows;
+    const linked = @import("builtin").target.os.tag != .windows;
     if (linked) try w.f.tmp.dir.symLink(w.f.io, "../examples/README.md", "lib/docs/linked.md", .{});
     try w.change("lib", "### Fixed\n\n- A fix.\n");
     // Released from a branch named other than the one it moves on the remote.
@@ -486,7 +486,7 @@ test "a package on GitHub with a workflow of its own and no ci/plan.json is gate
     try w.git("p", &.{ "add", "." });
     try w.git("p", &.{ "commit", "--quiet", "-m", "A workflow of its own" });
     const home = try w.path("ssh-home");
-    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "p.git" }) });
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.Io.Dir.path.join(a, &.{ home, "o", "p.git" }) });
     try w.f.env.put("SSH_HOME", home);
     try w.git("p", &.{ "remote", "set-url", "origin", "git@github.com:o/p.git" });
     try w.git("p", &.{ "push", "--quiet", "--set-upstream", "origin", "main", "--tags" });
@@ -744,7 +744,7 @@ test "a release on GitHub is published with its section as notes and the dist st
     try w.git("p", &.{ "commit", "--quiet", "-am", "A dist step" });
     // Its remote named as GitHub names it; the ssh stand-in reaches it under its home.
     const home = try w.path("ssh-home");
-    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "p.git" }) });
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.Io.Dir.path.join(a, &.{ home, "o", "p.git" }) });
     try w.f.env.put("SSH_HOME", home);
     try w.git("p", &.{ "remote", "set-url", "origin", "git@github.com:o/p.git" });
     try w.git("p", &.{ "push", "--quiet", "--set-upstream", "origin", "main", "--tags" });
@@ -814,7 +814,7 @@ test "a release's GitHub Release is finished at its tag wherever the default bra
     try w.f.write("p", "build.zig", dist_build);
     try w.git("p", &.{ "commit", "--quiet", "-am", "A dist step" });
     const home = try w.path("ssh-home");
-    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "p.git" }) });
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.Io.Dir.path.join(a, &.{ home, "o", "p.git" }) });
     try w.f.env.put("SSH_HOME", home);
     try w.git("p", &.{ "remote", "set-url", "origin", "git@github.com:o/p.git" });
     try w.git("p", &.{ "push", "--quiet", "--set-upstream", "origin", "main", "--tags" });
@@ -876,7 +876,7 @@ test "a release on GitHub is proved by every job of its release tier green on th
     defer w.deinit();
     try w.package("h", "1.0.0", "");
     const bare = try onGitHub(&w, "h");
-    const main_ref = try std.fs.path.join(a, &.{ bare, "refs", "heads", "main" });
+    const main_ref = try std.Io.Dir.path.join(a, &.{ bare, "refs", "heads", "main" });
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     // The change landed on main, as every change lands before a release: its runs are there.
@@ -1006,7 +1006,7 @@ test "a release on GitHub carries each release-<file> its proving runs offer, as
     defer w.deinit();
     try w.package("h", "1.0.0", "");
     const bare = try onGitHub(&w, "h");
-    const main_ref = try std.fs.path.join(a, &.{ bare, "refs", "heads", "main" });
+    const main_ref = try std.Io.Dir.path.join(a, &.{ bare, "refs", "heads", "main" });
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     try w.change("h", "### Added\n\n- A step.\n");
@@ -1081,7 +1081,7 @@ test "a release leaves off the site.json that names the version before, naming b
         defer w.deinit();
         try w.package("h", "1.0.0", "");
         const bare = try onGitHub(&w, "h");
-        const main_ref = try std.fs.path.join(a, &.{ bare, "refs", "heads", "main" });
+        const main_ref = try std.Io.Dir.path.join(a, &.{ bare, "refs", "heads", "main" });
         var fake: FakeGitHub = try .init(w.f.io);
         defer fake.server.deinit(w.f.io);
         try w.change("h", "### Added\n\n- A step.\n");
@@ -1134,7 +1134,7 @@ test "a release on GitHub carries a release-<file> its proving run lists past th
     defer w.deinit();
     try w.package("h", "1.0.0", "");
     const bare = try onGitHub(&w, "h");
-    const main_ref = try std.fs.path.join(a, &.{ bare, "refs", "heads", "main" });
+    const main_ref = try std.Io.Dir.path.join(a, &.{ bare, "refs", "heads", "main" });
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     try w.change("h", "### Added\n\n- A step.\n");
@@ -1193,7 +1193,7 @@ test "bay audit releases names each tag since the first proved release that bay 
     try w.git("h", &.{ "add", "." });
     try w.git("h", &.{ "commit", "--quiet", "-m", "Run preflight's tiers" });
     const home = try w.path("ssh-home");
-    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "h.git" }) });
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.Io.Dir.path.join(a, &.{ home, "o", "h.git" }) });
     try w.f.env.put("SSH_HOME", home);
     try w.git("h", &.{ "remote", "set-url", "origin", "git@github.com:o/h.git" });
     const runs = "https://github.com/o/h/actions/runs/";
@@ -1260,7 +1260,7 @@ test "bay audit releases names each tag since the first proved release that bay 
 
     // A repository whose tags all came before the rule passes, with nothing asked of GitHub.
     try w.package("old", "0.1.0", "");
-    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "old.git" }) });
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.Io.Dir.path.join(a, &.{ home, "o", "old.git" }) });
     try w.git("old", &.{ "remote", "set-url", "origin", "git@github.com:o/old.git" });
     try w.git("old", &.{ "push", "--quiet", "origin", "main", "--tags" });
     const before = try fake.bay(&w, "old", &.{ "audit", "releases" }, "t", &.{});
@@ -1316,7 +1316,7 @@ test "bay audit releases names once the tags cut from a head that holds no ci/pl
     defer w.deinit();
     try w.package("h", "1.0.0", "");
     const home = try w.path("ssh-home");
-    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.fs.path.join(a, &.{ home, "o", "h.git" }) });
+    try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", try std.Io.Dir.path.join(a, &.{ home, "o", "h.git" }) });
     try w.f.env.put("SSH_HOME", home);
     try w.git("h", &.{ "remote", "set-url", "origin", "git@github.com:o/h.git" });
     // v1.1.0 and v1.2.0, each cut from a head with no plan, v1.2.0 naming a red run and one of
@@ -1479,7 +1479,7 @@ test "a dry run makes the release commit in a copy at its version and builds it,
     try w.git("lib", &.{ "push", "--quiet", "origin", "main" });
     try w.change("lib", "### Fixed\n\n- A fix.\n");
     const start = try w.head("lib");
-    const candidate = try std.fs.path.join(w.f.a, &.{ "lib", ".zig-cache", "bay", "release-candidate" });
+    const candidate = try std.Io.Dir.path.join(w.f.a, &.{ "lib", ".zig-cache", "bay", "release-candidate" });
 
     // Alone, and as a train's car: refused in the plan, before any commit, with Zig's words.
     const alone = try w.releaseIn("lib", &.{"--dry-run"});

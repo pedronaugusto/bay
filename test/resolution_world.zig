@@ -44,7 +44,7 @@ pub fn writeImage(f: *Fixture, path: []const u8) !void {
 pub fn imageWithoutLink(f: *Fixture) ![]const u8 {
     try f.tmp.dir.createDirPath(f.io, "image/etc");
     try f.write("image", "etc/os-release", "NAME=image\n");
-    const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "image" }) }, .environ_map = &f.env });
+    const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.Io.Dir.path.join(f.a, &.{ f.root, "image" }) }, .environ_map = &f.env });
     try std.testing.expect(succeeded(hashed));
     const hash = std.mem.trim(u8, hashed.stdout, "\r\n");
     try std.testing.expect(std.mem.startsWith(u8, hash, "N-V-"));
@@ -63,7 +63,7 @@ pub fn developedWithImage(f: *Fixture, image_hash: []const u8) ![]const u8 {
     const t_build = try f.tmp.dir.readFileAlloc(f.io, "t/build.zig", f.a, .limited(1 << 20));
     const t_close = std.mem.findLast(u8, t_build, "}").?; // safe: the fixture's build function ends in a brace
     try f.write("t", "build.zig", try f.a.print("{s}    if (b.option(bool, \"image\", \"Build the machine image\") orelse false) _ = b.lazyDependency(\"image\", .{{}});\n}}\n", .{t_build[0..t_close]}));
-    const t_hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "t" }) }, .environ_map = &f.env });
+    const t_hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.Io.Dir.path.join(f.a, &.{ f.root, "t" }) }, .environ_map = &f.env });
     try std.testing.expect(succeeded(t_hashed));
     const t_hash = std.mem.trim(u8, t_hashed.stdout, "\r\n");
     // `t` as a forge serves it: its files under one directory, which Zig's hash leaves out.
@@ -73,19 +73,19 @@ pub fn developedWithImage(f: *Fixture, image_hash: []const u8) ![]const u8 {
     var t_archive: std.tar.Writer = .{ .underlying_writer = &t_writer.interface };
     try t_archive.setRoot("t");
     for ([_][]const u8{ "build.zig", "build.zig.zon", "src/root.zig", "image.tar" }) |name|
-        try t_archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ "t", name }), f.a, .limited(1 << 16)), .{});
+        try t_archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.Io.Dir.path.join(f.a, &.{ "t", name }), f.a, .limited(1 << 16)), .{});
     try t_archive.finishPedantically();
     try t_writer.interface.flush();
     t_file.close(f.io);
-    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    const packages = try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
     for ([_][]const u8{ image_hash, t_hash }) |hash| {
-        try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
-        try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+        try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, hash }));
+        try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
     }
     try f.application("app", "", &.{}, "pub fn main() void {}");
     const manifest = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 20));
     const close = std.mem.findLast(u8, manifest, "}").?; // safe: the fixture's manifest ends in a brace
-    const t_pin = try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" })), t_hash });
+    const t_pin = try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ try Fixture.fileUrl(f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "t.tar" })), t_hash });
     try f.write("app", "build.zig.zon", try f.a.print("{s}, .dev_dependencies = .{{ {s} }} }}\n", .{ std.mem.trimEnd(u8, manifest[0..close], " "), t_pin }));
     const build = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig", f.a, .limited(1 << 20));
     try f.write("app", "build.zig", try f.a.print("{s}pub fn dev(b: *std.Build, tools: type) void {{\n    _ = tools;\n    _ = b.dependency(\"t\", .{{}});\n    _ = b.step(\"tool\", \"\");\n}}\n", .{build}));
@@ -112,10 +112,10 @@ pub fn gitRepository(f: *Fixture) !Repository {
         try std.testing.expect(succeeded(try f.run("lib", argv)));
     // The same tree with no repository: what Zig hashes from a fetch over https.
     try f.package("plain", "lib", "0.1.0", "", &.{}, "pub const version = \"0.1.0\";");
-    const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
+    const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.Io.Dir.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
     try std.testing.expect(std.mem.startsWith(u8, expected, "lib-0.1.0-"));
     try f.application("app", "", &.{"lib"}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"lib {s}\\n\", .{@import(\"lib\").version}); }");
-    const url = try f.a.print("git+file://{s}{s}", .{ if (f.root[0] == '/') "" else "/", try std.mem.replaceOwned(u8, f.a, try std.fs.path.join(f.a, &.{ f.root, "lib" }), "\\", "/") });
+    const url = try f.a.print("git+file://{s}{s}", .{ if (f.root[0] == '/') "" else "/", try std.mem.replaceOwned(u8, f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "lib" }), "\\", "/") });
     try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#v0.1.0", .{url}) })));
     return .{ .url = url, .expected = expected };
 }
@@ -138,7 +138,7 @@ pub fn releaseLib(f: *Fixture, versions: []const []const u8, retracting: ?[]cons
 }
 
 pub fn gitUrl(f: *Fixture, dir: []const u8) ![]const u8 {
-    return f.a.print("git+file://{s}{s}", .{ if (f.root[0] == '/') "" else "/", try std.mem.replaceOwned(u8, f.a, try std.fs.path.join(f.a, &.{ f.root, dir }), "\\", "/") });
+    return f.a.print("git+file://{s}{s}", .{ if (f.root[0] == '/') "" else "/", try std.mem.replaceOwned(u8, f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, dir }), "\\", "/") });
 }
 
 /// `version` of the package `name` committed and tagged in the git repository `dir`.
@@ -160,7 +160,7 @@ pub fn pair(f: *Fixture) !void {
 }
 
 pub fn manifestOf(f: *Fixture, dir: []const u8) ![]const u8 {
-    return f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ dir, "build.zig.zon" }), f.a, .limited(1 << 16));
+    return f.tmp.dir.readFileAlloc(f.io, try std.Io.Dir.path.join(f.a, &.{ dir, "build.zig.zon" }), f.a, .limited(1 << 16));
 }
 
 /// What the package's `dev` calls: a step that runs the tool's program, added by the tool's own
@@ -194,7 +194,7 @@ pub fn develop(f: *Fixture, dir: []const u8, lists: []const u8, dev: []const u8)
     const manifest = try manifestOf(f, dir);
     const close = std.mem.findLast(u8, manifest, "}").?; // safe: the fixture's manifest ends in a brace
     try f.write(dir, "build.zig.zon", try f.a.print("{s}, {s} }}\n", .{ std.mem.trimEnd(u8, manifest[0..close], " "), lists }));
-    const build = try f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ dir, "build.zig" }), f.a, .limited(1 << 20));
+    const build = try f.tmp.dir.readFileAlloc(f.io, try std.Io.Dir.path.join(f.a, &.{ dir, "build.zig" }), f.a, .limited(1 << 20));
     try f.write(dir, "build.zig", try f.a.print("{s}pub fn dev(b: *std.Build, tools: type) void {{\n{s}}}\n", .{ build, dev }));
 }
 

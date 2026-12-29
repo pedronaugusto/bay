@@ -49,11 +49,11 @@ test "a member whose pins are behind builds from a copy with them rewritten, and
     // files as they are (a build reading them meanwhile, as a step that runs bay again in the
     // package does, reads the same files), and a changed tree is copied again.
     const copy = copy: {
-        const forks = try std.fs.path.join(f.a, &.{ f.root, "app", ".zig-cache", "bay", "forks" });
+        const forks = try std.Io.Dir.path.join(f.a, &.{ f.root, "app", ".zig-cache", "bay", "forks" });
         var dir = try Io.Dir.cwd().openDir(f.io, forks, .{ .iterate = true });
         defer dir.close(f.io);
         var entries = dir.iterate();
-        while (try entries.next(f.io)) |entry| if (entry.kind == .directory and std.mem.startsWith(u8, entry.name, "a-working-")) break :copy try std.fs.path.join(f.a, &.{ forks, entry.name, "build.zig" });
+        while (try entries.next(f.io)) |entry| if (entry.kind == .directory and std.mem.startsWith(u8, entry.name, "a-working-")) break :copy try std.Io.Dir.path.join(f.a, &.{ forks, entry.name, "build.zig" });
         return error.TestUnexpectedResult;
     };
     const first = try Io.Dir.cwd().statFile(f.io, copy, .{});
@@ -112,7 +112,7 @@ test "bays run at once in one package each build, the forks made once between th
     // a's pins are behind, so each build needs a's working tree copied with them rewritten.
     try f.write(".", "bay.work", ".{ .members = .{ \"app\", \"a\" } }\n");
     const script = try f.tmp.dir.readFileAlloc(f.io, "a/build.zig", f.a, .limited(1 << 16));
-    const app = try std.fs.path.join(f.a, &.{ f.root, "app" });
+    const app = try std.Io.Dir.path.join(f.a, &.{ f.root, "app" });
     // preflight's option builds run side by side in one package, each a bay: a changed tree
     // (a fork to copy again) each round, met by every bay at once.
     for (0..4) |round| {

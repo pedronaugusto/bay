@@ -37,9 +37,9 @@ test "an SSH remote as git names it, scp's host:path or ssh://, is fetched over 
     defer f.deinit();
     try tagRelease(&f, "lib", "lib", "0.1.0", "");
     try f.package("plain", "lib", "0.1.0", "", &.{}, "");
-    const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
+    const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.Io.Dir.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
     // The tests' ssh reaches the repository by its path from the root: `/C:/x` on Windows.
-    const path = try std.mem.replaceOwned(u8, f.a, try std.fs.path.join(f.a, &.{ f.root, "lib" }), "\\", "/");
+    const path = try std.mem.replaceOwned(u8, f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "lib" }), "\\", "/");
     const rooted = if (path[0] == '/') path else try f.a.print("/{s}", .{path});
     for ([_][]const u8{ "scp", "ssh" }, [_][]const u8{ try f.a.print("git@example.org:{s}", .{rooted}), try f.a.print("ssh://git@example.org{s}", .{rooted}) }) |app, where| {
         try f.application(app, "", &.{"lib"}, "pub fn main() void {}");
@@ -57,11 +57,11 @@ test "a GitHub repository added by its SSH remote as git names it is fetched ove
     defer f.deinit();
     try tagRelease(&f, "lib", "lib", "0.1.0", "");
     try f.package("plain", "lib", "0.1.0", "", &.{}, "");
-    const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
+    const expected = std.mem.trim(u8, (try f.run(".", &.{ options.zig, "fetch", try std.Io.Dir.path.join(f.a, &.{ f.root, "plain" }) })).stdout, "\r\n");
     const commit = std.mem.trim(u8, (try f.run("lib", &.{ "git", "rev-parse", "HEAD" })).stdout, "\r\n");
     // GitHub as the tests' ssh serves it: o/lib under its home.
-    const home = try std.fs.path.join(f.a, &.{ f.root, "ssh-home" });
-    try std.testing.expect(succeeded(try f.run(".", &.{ "git", "clone", "--quiet", "--bare", try std.fs.path.join(f.a, &.{ f.root, "lib" }), try std.fs.path.join(f.a, &.{ home, "o", "lib" }) })));
+    const home = try std.Io.Dir.path.join(f.a, &.{ f.root, "ssh-home" });
+    try std.testing.expect(succeeded(try f.run(".", &.{ "git", "clone", "--quiet", "--bare", try std.Io.Dir.path.join(f.a, &.{ f.root, "lib" }), try std.Io.Dir.path.join(f.a, &.{ home, "o", "lib" }) })));
     try f.env.put("SSH_HOME", home);
     // At a commit, in scp's form; at its newest release, by ssh://.
     for ([_][]const u8{ "scp", "ssh" }, [_][]const u8{ try f.a.print("git@github.com:o/lib#{s}", .{commit}), "ssh://git@github.com/o/lib" }, [_][]const u8{ try f.a.print("\"git+https://github.com/o/lib#{s}\"", .{commit}), try f.a.print("\"git+https://github.com/o/lib?ref=v0.1.0#{s}\"", .{commit}) }) |app, where, url| {
@@ -223,7 +223,7 @@ test "a repository whose newest release cannot be fetched is not added at its de
     // The tag v0.1.1 is listed and its files are gone; the default branch, at 0.1.0, is whole.
     const tree = std.mem.trim(u8, (try f.run("lib", &.{ "git", "rev-parse", "v0.1.1^{tree}" })).stdout, "\r\n");
     try std.testing.expect(succeeded(try f.run("lib", &.{ "git", "reset", "--quiet", "--hard", "v0.1.0" })));
-    try f.tmp.dir.deleteFile(f.io, try std.fs.path.join(f.a, &.{ "lib", ".git", "objects", tree[0..2], tree[2..] }));
+    try f.tmp.dir.deleteFile(f.io, try std.Io.Dir.path.join(f.a, &.{ "lib", ".git", "objects", tree[0..2], tree[2..] }));
     const before = try manifestOf(&f, "app");
     const unread = try f.bay("app", &.{ "add", "--name", "again", repository.url });
     try std.testing.expect(refused(unread));
@@ -343,7 +343,7 @@ test "two commands that write pins in one package at once take turns, and both p
     try pair(&f);
     try tagRelease(&f, "z", "z", "0.1.0", "");
     try f.application("app", "", &.{}, "pub fn main() void {}");
-    const app = try std.fs.path.join(f.a, &.{ f.root, "app" });
+    const app = try std.Io.Dir.path.join(f.a, &.{ f.root, "app" });
     var added: [2]std.process.Child = undefined;
     for (&added, [_][]const u8{ "x", "z" }) |*child, name| child.* = try std.process.spawn(f.io, .{
         .argv = &.{ f.bay_path, "add", try f.a.print("{s}#v0.1.0", .{try gitUrl(&f, name)}) },
@@ -430,18 +430,18 @@ test "a package fetched with git is fetched again when Zig's copy of it is gone"
     defer f.deinit();
     const repository = try gitRepository(&f);
     const hash = repository.expected;
-    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    const packages = try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
     // With the package gone from Zig's cache, a step fetches it with git again:
     // bay resolves and fetches before Zig lists the steps.
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
     try f.tmp.dir.deleteTree(f.io, "app/.zig-cache");
     try f.tmp.dir.deleteTree(f.io, "app/zig-pkg");
     try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"run"})).stderr, "lib 0.1.0") != null);
     // Zig's copies gone and bay's own kept, as a CI that caches only .zig-cache has it:
     // bay puts the package back where Zig looks.
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
     try f.tmp.dir.deleteTree(f.io, "app/zig-pkg");
     try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{ "build", "run" })).stderr, "lib 0.1.0") != null);
 }

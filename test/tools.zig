@@ -45,9 +45,9 @@ fn hashOf(pin: []const u8) []const u8 {
 /// Takes what `pin`, an entry of a manifest, names out of Zig's cache.
 fn uncached(f: *Fixture, pin: []const u8) !void {
     const hash = hashOf(pin);
-    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" }); // safe: the fixture sets it
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    const packages = try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" }); // safe: the fixture sets it
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
 }
 
 test "a package and its tool hold two lines of one library" {
@@ -277,7 +277,7 @@ test "bay tree shows each tool's graph apart, its --why and --duplicates answere
 
     try std.testing.expect(succeeded(try f.bay("app", &.{"fetch"})));
     for ([_][]const u8{ pin, try f.pin("a", "a"), try f.pin("b", "b"), try f.pin("c", "c2") }) |entry| {
-        try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", hashOf(entry) }), .{});
+        try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "app", "zig-pkg", hashOf(entry) }), .{});
     }
 }
 

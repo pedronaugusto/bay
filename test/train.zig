@@ -532,7 +532,7 @@ test "a train run again from another shell, its TERM another, builds no release 
 fn trainRoutes(a: std.mem.Allocator, repository: []const u8, first: u64, ran: [3]release_world.Ran, base: []const u8) ![]const FakeGitHub.Route {
     const at = try a.print("/repos/o/{s}", .{repository});
     const listed = try a.print("{{\"workflow_runs\":[{{\"id\":{d},\"head_sha\":\"{{head}}\",\"status\":\"queued\",\"created_at\":\"2999-01-01T00:00:00Z\",\"html_url\":\"https://github.com/o/{s}/actions/runs/{d}\"}}]}}", .{ first + 10, repository, first + 10 });
-    const main = try std.fs.path.join(a, &.{ std.fs.path.dirname(std.fs.path.dirname(std.fs.path.dirname(base).?).?).?, "refs", "heads", "main" });
+    const main = try std.Io.Dir.path.join(a, &.{ std.Io.Dir.path.dirname(std.Io.Dir.path.dirname(std.Io.Dir.path.dirname(base).?).?).?, "refs", "heads", "main" });
     const Reply = FakeGitHub.Reply;
     const warming = try a.dupe(FakeGitHub.Route, &.{
         // The account's other runs, read before a run with macOS jobs goes where the account's
@@ -587,8 +587,8 @@ test "a train releases each member on the green runs of the head it is cut from;
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     const routes = try std.mem.concat(a, FakeGitHub.Route, &.{
-        try trainRoutes(a, "core", 11, .{ .{ .ended = "success" }, .{ .ended = "failure" }, .{ .ended = "failure" } }, try std.fs.path.join(a, &.{ home, "o", "core.git", "refs", "heads", "main" })),
-        try trainRoutes(a, "b", 21, green, try std.fs.path.join(a, &.{ home, "o", "b.git", "refs", "heads", "main" })),
+        try trainRoutes(a, "core", 11, .{ .{ .ended = "success" }, .{ .ended = "failure" }, .{ .ended = "failure" } }, try std.Io.Dir.path.join(a, &.{ home, "o", "core.git", "refs", "heads", "main" })),
+        try trainRoutes(a, "b", 21, green, try std.Io.Dir.path.join(a, &.{ home, "o", "b.git", "refs", "heads", "main" })),
     });
     // The dry run refuses core as the run does, and dispatches and releases nothing.
     const dry = try fake.routed(&w, ".", &.{ "--workspace", "release", "--dry-run" }, "t", routes);
@@ -652,8 +652,8 @@ test "a train's member moves its pin of a batch member from the head that member
     try w.f.write(".", "bay.work", ".{ .members = .{ \"core\", \"b\" } }\n");
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
-    const core_main = try std.fs.path.join(a, &.{ bare_core, "refs", "heads", "main" });
-    const b_main = try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "main" });
+    const core_main = try std.Io.Dir.path.join(a, &.{ bare_core, "refs", "heads", "main" });
+    const b_main = try std.Io.Dir.path.join(a, &.{ bare_b, "refs", "heads", "main" });
 
     // b pins core at a commit before core's base: b's runs ran with other code of core than its
     // release. The dry run says so, moving nothing.
@@ -775,8 +775,8 @@ test "one train releases a member and another whose landed head pins it at the c
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     const routes = try std.mem.concat(a, FakeGitHub.Route, &.{
-        try trainRoutes(a, "core", 11, green, try std.fs.path.join(a, &.{ bare_core, "refs", "heads", "main" })),
-        try trainRoutes(a, "b", 21, green, try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "main" })),
+        try trainRoutes(a, "core", 11, green, try std.Io.Dir.path.join(a, &.{ bare_core, "refs", "heads", "main" })),
+        try trainRoutes(a, "b", 21, green, try std.Io.Dir.path.join(a, &.{ bare_b, "refs", "heads", "main" })),
     });
     // The plan takes the pin as the train moves it; the run releases both.
     const dry = try fake.routed(&w, ".", &.{ "--workspace", "release", "--dry-run" }, "t", routes);
@@ -981,8 +981,8 @@ test "a train held with --no-push asks GitHub nothing, and the train that lands 
     var fake: FakeGitHub = try .init(w.f.io);
     defer fake.server.deinit(w.f.io);
     const landed = try fake.routed(&w, ".", &.{ "--workspace", "release" }, "t", try std.mem.concat(a, FakeGitHub.Route, &.{
-        try trainRoutes(a, "core", 11, green, try std.fs.path.join(a, &.{ bare_core, "refs", "heads", "main" })),
-        try trainRoutes(a, "b", 21, green, try std.fs.path.join(a, &.{ bare_b, "refs", "heads", "main" })),
+        try trainRoutes(a, "core", 11, green, try std.Io.Dir.path.join(a, &.{ bare_core, "refs", "heads", "main" })),
+        try trainRoutes(a, "b", 21, green, try std.Io.Dir.path.join(a, &.{ bare_b, "refs", "heads", "main" })),
     }));
     if (!succeeded(landed)) std.debug.print("the train refused:\n{s}\n", .{landed.stderr});
     try std.testing.expect(succeeded(landed));

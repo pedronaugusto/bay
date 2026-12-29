@@ -26,7 +26,7 @@ pub const gate_program =
     \\    const now = std.Io.Clock.real.now(io).toNanoseconds();
     \\    var n: usize = 0;
     \\    const file = while (true) : (n += 1) {
-    \\        break std.Io.Dir.cwd().createFile(io, try std.fmt.allocPrint(a, "{s}/{s}-{d}-{d}", .{ log, sha, now, n }), .{ .exclusive = true }) catch |err| switch (err) {
+    \\        break std.Io.Dir.cwd().createFile(io, try a.print("{s}/{s}-{d}-{d}", .{ log, sha, now, n }), .{ .exclusive = true }) catch |err| switch (err) {
     \\            error.PathAlreadyExists => continue,
     \\            else => |e| return e,
     \\        };
@@ -74,7 +74,7 @@ pub const World = struct {
         // A release's gate builds with the Zig the manifest names, never `ZIG`.
         try w.f.installZig();
         try w.f.tmp.dir.createDirPath(w.f.io, "gates");
-        try w.f.env.put("GATE_LOG", try std.fs.path.join(a, &.{ w.f.root, "gates" }));
+        try w.f.env.put("GATE_LOG", try std.Io.Dir.path.join(a, &.{ w.f.root, "gates" }));
         return w;
     }
 
@@ -83,7 +83,7 @@ pub const World = struct {
     }
 
     pub fn path(w: *World, dir: []const u8) ![]const u8 {
-        return std.fs.path.join(w.f.a, &.{ w.f.root, dir });
+        return std.Io.Dir.path.join(w.f.a, &.{ w.f.root, dir });
     }
 
     /// The remote of the package in `dir` as git reaches it over SSH.
@@ -115,7 +115,7 @@ pub const World = struct {
     }
 
     pub fn read(w: *World, dir: []const u8, name: []const u8) ![]const u8 {
-        return w.f.tmp.dir.readFileAlloc(w.f.io, try std.fs.path.join(w.f.a, &.{ dir, name }), w.f.a, .limited(1 << 20));
+        return w.f.tmp.dir.readFileAlloc(w.f.io, try std.Io.Dir.path.join(w.f.a, &.{ dir, name }), w.f.a, .limited(1 << 20));
     }
 
     /// A package `name` at `version`, released and tagged, its remote a bare
@@ -667,7 +667,7 @@ pub fn onGitHub(w: *World, dir: []const u8) ![]const u8 {
     try w.git(dir, &.{ "add", "." });
     try w.git(dir, &.{ "commit", "--quiet", "-m", "Plan the runs on GitHub" });
     const home = try w.path("ssh-home");
-    const bare = try std.fs.path.join(a, &.{ home, "o", try a.print("{s}.git", .{dir}) });
+    const bare = try std.Io.Dir.path.join(a, &.{ home, "o", try a.print("{s}.git", .{dir}) });
     try w.git(".", &.{ "init", "--quiet", "--bare", "--initial-branch=main", bare });
     try w.f.env.put("SSH_HOME", home);
     try w.f.env.put("BAY_POLL_SECONDS", "0");

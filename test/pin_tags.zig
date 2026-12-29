@@ -198,7 +198,7 @@ test "an audit reads the newest release of a package pinned by a GitHub archive 
     for ([_][]const u8{ "lib", "blob" }, [_][]const u8{ archive, elsewhere }) |name, url| {
         try w.f.package(name, name, "0.1.0", "", &.{}, "");
         const pin = try w.f.pin(name, name);
-        const at = try fixture.Fixture.fileUrl(a, try std.fs.path.join(a, &.{ w.f.root, name }));
+        const at = try fixture.Fixture.fileUrl(a, try std.Io.Dir.path.join(a, &.{ w.f.root, name }));
         try pins.appendSlice(a, try std.mem.replaceOwned(u8, a, pin, at, url));
     }
     try w.f.application("app", pins.items, &.{}, "pub fn main() void {}");

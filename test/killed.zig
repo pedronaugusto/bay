@@ -7,7 +7,7 @@ pub fn main(init: std.process.Init) !u8 {
     const a = init.arena.allocator();
     const args = try init.minimal.args.toSlice(a);
     if (args.len > 1 and std.mem.eql(u8, args[1], "build")) {
-        if (@import("builtin").os.tag == .windows) return 3;
+        if (@import("builtin").target.os.tag == .windows) return 3;
         try std.posix.raise(.KILL);
     }
     const zig = init.environ_map.get("KILLED_ZIG") orelse return error.NoZig;

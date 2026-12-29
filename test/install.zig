@@ -35,9 +35,9 @@ test "an install builds what the package ships, whatever its development pins" {
     const close = std.mem.findLast(u8, manifest, "}").?; // safe: the fixture's manifest ends in a brace
     try f.write("app", "build.zig.zon", try f.a.print("{s}, .dev_dependencies = .{{ {s} {s} }} }}\n", .{ std.mem.trimEnd(u8, manifest[0..close], " "), try f.pin("three", "c3"), try f.pin("four", "c4") }));
     try std.testing.expect(refused(try f.bay("app", &.{"tidy"})));
-    const installed = try f.bay("app", &.{ "install", "--prefix", try std.fs.path.join(f.a, &.{ f.root, "prefix" }) });
+    const installed = try f.bay("app", &.{ "install", "--prefix", try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" }) });
     try std.testing.expect(succeeded(installed));
-    try f.tmp.dir.access(f.io, if (@import("builtin").os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app", .{});
+    try f.tmp.dir.access(f.io, if (@import("builtin").target.os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app", .{});
 }
 
 test "an install of a name recorded under another prefix is refused, naming that install, unless --force moves it" {
@@ -46,25 +46,25 @@ test "an install of a name recorded under another prefix is refused, naming that
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
     try f.application("app", "", &.{}, "pub fn main() void {}");
-    const program = if (@import("builtin").os.tag == .windows) "bin/app.exe" else "bin/app";
-    const first = try std.fs.path.join(f.a, &.{ f.root, "first" });
-    const second = try std.fs.path.join(f.a, &.{ f.root, "second" });
+    const program = if (@import("builtin").target.os.tag == .windows) "bin/app.exe" else "bin/app";
+    const first = try std.Io.Dir.path.join(f.a, &.{ f.root, "first" });
+    const second = try std.Io.Dir.path.join(f.a, &.{ f.root, "second" });
     try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", first })));
     // The same name under another prefix: the install under the first stays, its program too.
     const moved = try f.bay("app", &.{ "install", "--prefix", second });
     try std.testing.expect(refused(moved));
     try std.testing.expect(std.mem.find(u8, moved.stderr, try f.a.print("app is installed under {s}", .{first})) != null);
     try std.testing.expect(std.mem.find(u8, moved.stderr, "--force moves it here") != null);
-    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "first", program }), .{});
-    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "second", program }), .{}));
+    try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "first", program }), .{});
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "second", program }), .{}));
     // Beside it under another name, both stay.
     try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", second, "--name", "app_second" })));
-    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "first", program }), .{});
+    try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "first", program }), .{});
     // --force moves the install: the first prefix's program goes, the record names the second.
     try std.testing.expect(succeeded(try f.bay("app", &.{ "uninstall", "app_second" })));
     try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", second, "--force" })));
-    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "first", program }), .{}));
-    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "second", program }), .{});
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "first", program }), .{}));
+    try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "second", program }), .{});
 }
 
 test "bay clean empties the package's cache or the machine's, and leaves the installs, the Zig in use and the manifest" {
@@ -88,7 +88,7 @@ test "bay clean empties the package's cache or the machine's, and leaves the ins
     try std.testing.expectEqualStrings(before, try manifestOf(&f, "app"));
     // It builds again, and an install outlives the caches it was built in.
     try std.testing.expect(succeeded(try f.bay("app", &.{"build"})));
-    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", try std.fs.path.join(f.a, &.{ f.root, "prefix" }) })));
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" }) })));
     try f.write(try f.dataDir(&.{"history"}), "x.git/HEAD", "ref: refs/heads/main\n");
     try f.write(try f.dataDir(&.{"zig"}), "0.17.0/zig", "");
     const kept = try f.dataDir(&.{ "zig", @import("builtin").zig_version_string });
@@ -96,13 +96,13 @@ test "bay clean empties the package's cache or the machine's, and leaves the ins
     try std.testing.expect(succeeded(try f.bay(".", &.{ "clean", "--global", "--zig" })));
     try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try f.dataDir(&.{ "history", "x.git" }), .{}));
     try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try f.dataDir(&.{ "zig", "0.17.0" }), .{}));
-    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ kept, "mark" }), .{});
-    const program = if (@import("builtin").os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app";
+    try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ kept, "mark" }), .{});
+    const program = if (@import("builtin").target.os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app";
     try f.tmp.dir.access(f.io, program, .{});
     try std.testing.expect(std.mem.find(u8, (try f.bay(".", &.{ "install", "--list" })).stdout, "app") != null);
     // Outside a package there is nothing of a package's to clean. The fixture's own folder is in
     // this package's, whose cache a clean run there would empty: asked from the disk's root.
-    const top = if (@import("builtin").os.tag == .windows) f.root[0.."C:\\".len] else "/";
+    const top = if (@import("builtin").target.os.tag == .windows) f.root[0.."C:\\".len] else "/";
     const nowhere = try std.process.run(f.a, f.io, .{ .argv = &.{ f.bay_path, "clean" }, .cwd = .{ .path = top }, .environ_map = &f.env });
     try std.testing.expect(refused(nowhere));
     try std.testing.expect(std.mem.find(u8, nowhere.stderr, "no build.zig.zon here") != null);
@@ -125,7 +125,7 @@ test "bay exec runs a package's program with its arguments and its exit code, bu
     for ([_][]const []const u8{ &.{ "git", "init", "--quiet", "--initial-branch=main" }, &.{ "git", "add", "." }, &.{ "git", "commit", "--quiet", "-m", "0.1.0" }, &.{ "git", "tag", "v0.1.0" } }) |argv|
         try std.testing.expect(succeeded(try f.run("app", argv)));
     const programs = try f.dataDir(&.{"programs"});
-    for ([_][]const u8{ try std.fs.path.join(f.a, &.{ f.root, "app" }), try gitUrl(&f, "app"), try gitUrl(&f, "app") }, 0..) |source, round| {
+    for ([_][]const u8{ try std.Io.Dir.path.join(f.a, &.{ f.root, "app" }), try gitUrl(&f, "app"), try gitUrl(&f, "app") }, 0..) |source, round| {
         // Kept from the first run of the release: a mark left in it is there after the second.
         const ran = try f.bay(".", &.{ "exec", source, "--flag", "a b" });
         try std.testing.expectEqual(7, ran.term.exited);
@@ -157,7 +157,7 @@ test "an update of an install replaces no file bay did not install" {
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
     try f.application("app", "", &.{}, "pub fn main() void {}");
-    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
+    const prefix = try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" });
     try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix })));
     // The person's own file, where the package's next build installs one of its own.
     try f.write("prefix/bin", "second", "the person's own");
@@ -185,7 +185,7 @@ test "an install made at a release is updated to the newest release on its line"
     _ = try git(&f, "app", &.{ "init", "--quiet", "--initial-branch=main" });
     _ = try commitAll(&f, "app", "0.1.0", "v0.1.0");
     const url = try gitUrl(&f, "app");
-    try std.testing.expect(succeeded(try f.bay(".", &.{ "install", "--prefix", try std.fs.path.join(f.a, &.{ f.root, "prefix" }), try f.a.print("{s}#v0.1.0", .{url}) })));
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "install", "--prefix", try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" }), try f.a.print("{s}#v0.1.0", .{url}) })));
     // A fix on the line, and a new line after it, which an update does not take.
     var previous: []const u8 = "0.1.0";
     for ([_][]const u8{ "0.1.1", "0.2.0" }) |version| {
@@ -203,8 +203,8 @@ test "an install of a directory builds with the packages its paths name, as they
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
-    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
-    const program = try std.fs.path.join(f.a, &.{ prefix, "bin", if (@import("builtin").os.tag == .windows) "app.exe" else "app" });
+    const prefix = try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" });
+    const program = try std.Io.Dir.path.join(f.a, &.{ prefix, "bin", if (@import("builtin").target.os.tag == .windows) "app.exe" else "app" });
     const says = "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"lib is {s}\\n\", .{@import(\"lib\").version}); }";
     try f.package("lib", "lib", "0.1.0", "", &.{}, "pub const version = \"the first\";");
     // lib installs a file of its own, so it can be installed under its name before app is.
@@ -234,8 +234,8 @@ test "an install that stops part way is recorded with every file it was to put i
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
-    const program = if (@import("builtin").os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app";
-    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
+    const program = if (@import("builtin").target.os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app";
+    const prefix = try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" });
     try f.application("app", "", &.{}, "pub fn main() void {}");
     const build = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig", f.a, .limited(1 << 20));
     try f.write("app", "build.zig", try std.mem.replaceOwned(u8, f.a, build, "    b.installArtifact(exe);\n", "    b.installArtifact(exe);\n    b.installFile(\"src/main.zig\", \"share/notes\");\n"));
@@ -282,11 +282,11 @@ test "a workspace's members installed at once are each recorded, and each uninst
         try f.write(name, "src/main.zig", "pub fn main() void {}");
     }
     try f.write(".", "bay.work", ".{ .members = .{ \"one\", \"two\" } }\n");
-    const installed = try f.bay(".", &.{ "--workspace", "--jobs", "2", "install", "--prefix", try std.fs.path.join(f.a, &.{ f.root, "prefix" }) });
+    const installed = try f.bay(".", &.{ "--workspace", "--jobs", "2", "install", "--prefix", try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" }) });
     if (!succeeded(installed)) std.debug.print("bay said:\n{s}\n", .{installed.stderr});
     try std.testing.expect(succeeded(installed));
     const listed = try f.bay(".", &.{ "install", "--list" });
-    const suffix = if (@import("builtin").os.tag == .windows) ".exe" else "";
+    const suffix = if (@import("builtin").target.os.tag == .windows) ".exe" else "";
     for (names) |name| try std.testing.expect(std.mem.find(u8, listed.stdout, try f.a.print("{s}  ", .{name})) != null);
     for (names) |name| {
         const program = try f.a.print("prefix/bin/{s}{s}", .{ name, suffix });
@@ -297,7 +297,7 @@ test "a workspace's members installed at once are each recorded, and each uninst
 }
 
 test "an install puts a library's versioned names, links to it, beside it, and an uninstall removes them" {
-    const os = @import("builtin").os.tag;
+    const os = @import("builtin").target.os.tag;
     if (os == .windows) return error.SkipZigTest; // a library's versioned names are no links there
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -322,7 +322,7 @@ test "an install puts a library's versioned names, links to it, beside it, and a
     const whole = if (mac) "libversioned.1.2.3.dylib" else "libversioned.so.1.2.3";
     const major = if (mac) "libversioned.1.dylib" else "libversioned.so.1";
     const plain = if (mac) "libversioned.dylib" else "libversioned.so";
-    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
+    const prefix = try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" });
     // Installed again over itself: what it put in place is its own to replace.
     for (0..2) |_| {
         const installed = try f.bay("versioned", &.{ "install", "--prefix", prefix });
@@ -337,7 +337,7 @@ test "an install puts a library's versioned names, links to it, beside it, and a
     }
     try std.testing.expect(succeeded(try f.bay(".", &.{ "uninstall", "versioned" })));
     for ([_][]const u8{ whole, major, plain }) |name|
-        try std.testing.expectError(error.FileNotFound, f.tmp.dir.statFile(f.io, try std.fs.path.join(f.a, &.{ "prefix", "lib", name }), .{ .follow_symlinks = false }));
+        try std.testing.expectError(error.FileNotFound, f.tmp.dir.statFile(f.io, try std.Io.Dir.path.join(f.a, &.{ "prefix", "lib", name }), .{ .follow_symlinks = false }));
 }
 
 test "an install from a repository's URL builds its newest release, as add pins it" {
@@ -351,7 +351,7 @@ test "an install from a repository's URL builds its newest release, as add pins 
         try std.testing.expect(succeeded(try f.run("app", argv)));
     try f.write("app", "src/main.zig", "pub fn main() void {} // unreleased");
     try std.testing.expect(succeeded(try f.run("app", &.{ "git", "commit", "--quiet", "-am", "After the release" })));
-    const installed = try f.bay(".", &.{ "install", "--prefix", try std.fs.path.join(f.a, &.{ f.root, "prefix" }), try gitUrl(&f, "app") });
+    const installed = try f.bay(".", &.{ "install", "--prefix", try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" }), try gitUrl(&f, "app") });
     try std.testing.expect(succeeded(installed));
     const listed = try f.bay(".", &.{ "install", "--list" });
     try std.testing.expect(succeeded(listed));
@@ -379,10 +379,10 @@ test "an install replaces a program that is running, and names what still runs f
         \\
     ;
     try f.application("app", "", &.{}, waits);
-    const prefix = try std.fs.path.join(f.a, &.{ f.root, "prefix" });
+    const prefix = try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" });
     try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", prefix })));
-    const windows = @import("builtin").os.tag == .windows;
-    const program = try std.fs.path.join(f.a, &.{ prefix, "bin", if (windows) "app.exe" else "app" });
+    const windows = @import("builtin").target.os.tag == .windows;
+    const program = try std.Io.Dir.path.join(f.a, &.{ prefix, "bin", if (windows) "app.exe" else "app" });
     var first = try std.process.spawn(f.io, .{ .argv = &.{program}, .stdin = .pipe });
     defer {
         if (first.stdin) |stdin| stdin.close(f.io);
@@ -518,7 +518,7 @@ test "a development build that fetches lazy packages while it configures builds 
     // Zig's cache without the lazy package: the build fetches it and configures again.
     const hash = lazy_pin[std.mem.find(u8, lazy_pin, "lazy-0.1.0-").?..std.mem.findScalarPos(u8, lazy_pin, std.mem.find(u8, lazy_pin, "lazy-0.1.0-").?, '"').?];
     const deeper_hash = deeper_pin[std.mem.find(u8, deeper_pin, "deeper-0.1.0-").?..std.mem.findScalarPos(u8, deeper_pin, std.mem.find(u8, deeper_pin, "deeper-0.1.0-").?, '"').?];
-    for ([_][]const u8{ hash, deeper_hash }) |each| try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", each }));
+    for ([_][]const u8{ hash, deeper_hash }) |each| try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", each }));
     const checked = try f.bay("work", &.{ "dev", "check" });
     if (!succeeded(checked)) std.debug.print("{s}\n", .{checked.stderr});
     try std.testing.expect(succeeded(checked));
@@ -550,8 +550,8 @@ test "commit pins of one package are ordered by its history: a fix's commit and 
     // And the chain from the root that reaches each.
     try std.testing.expect(std.mem.find(u8, diverged.stderr, "reached by app 0.1.0 (at ") != null);
     // The root's directory as the system spells it: `\` before `app` on Windows.
-    try std.testing.expect(std.mem.find(u8, diverged.stderr, std.fs.path.sep_str ++ "app) > clearance 0.1.0") != null);
-    try std.testing.expect(std.mem.find(u8, diverged.stderr, std.fs.path.sep_str ++ "app) > uplink 0.1.0") != null);
+    try std.testing.expect(std.mem.find(u8, diverged.stderr, std.Io.Dir.path.sep_str ++ "app) > clearance 0.1.0") != null);
+    try std.testing.expect(std.mem.find(u8, diverged.stderr, std.Io.Dir.path.sep_str ++ "app) > uplink 0.1.0") != null);
     // strict contains both: it is selected, though its manifest says 0.23.0 as the tag's does and
     // a line above the fix's 0.22.2.
     try f.application("app", try std.mem.concat(f.a, u8, &.{ consumers, try gitPin(&f, "cloak", try f.a.print("{s}#strict", .{repository.url})) }), &.{ "clearance", "uplink" }, main);
@@ -589,7 +589,7 @@ test "two commits that say one version are no longer two contents: the newer one
 }
 
 test "a Zig killed before it exits is named with its signal, so no build fails without a sentence" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no signals
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest; // no signals
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var f: Fixture = try .init(arena.allocator());

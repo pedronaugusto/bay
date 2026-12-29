@@ -41,15 +41,15 @@ test "a vendored package resolves and builds with its packages in no cache and n
     try f.tmp.dir.deleteTree(f.io, "app/.zig-cache");
     // The cache keeps what Zig compiled, which is no package: each package vendored
     // is taken out of it, extracted or archived.
-    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    const packages = try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
     var vendored = try f.tmp.dir.openDir(f.io, "app/zig-pkg", .{ .iterate = true });
     defer vendored.close(f.io);
     var count: usize = 0;
     var entries = vendored.iterate();
     while (try entries.next(f.io)) |entry| {
         count += 1;
-        try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, entry.name }));
-        try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{entry.name}) }));
+        try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, entry.name }));
+        try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{entry.name}) }));
     }
     try std.testing.expect(count >= 3);
     // No remote: the fixtures' URLs are files that are no longer there.
@@ -95,7 +95,7 @@ test "a package archived under one top directory, with a package nested by path,
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
     const hash = try underOneTop(&f, "\"\"");
-    const pin = try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" })), hash });
+    const pin = try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ try Fixture.fileUrl(f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "t.tar" })), hash });
     try f.application("app", pin, &.{"t"}, t_main);
     const built = try f.bay("app", &.{ "build", "run" });
     try std.testing.expect(succeeded(built));
@@ -118,17 +118,17 @@ fn underOneTop(f: *Fixture, paths: []const u8) ![]const u8 {
     var archive: std.tar.Writer = .{ .underlying_writer = &file_writer.interface };
     try archive.setRoot("t-1.0");
     for (t_files) |name| {
-        try archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ "t-1.0", name }), f.a, .limited(1 << 16)), .{});
+        try archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.Io.Dir.path.join(f.a, &.{ "t-1.0", name }), f.a, .limited(1 << 16)), .{});
     }
     try archive.finishPedantically();
     try file_writer.interface.flush();
     archive_file.close(f.io);
-    const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "t-1.0" }) }, .environ_map = &f.env });
+    const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.Io.Dir.path.join(f.a, &.{ f.root, "t-1.0" }) }, .environ_map = &f.env });
     try std.testing.expect(succeeded(hashed));
     const hash = std.mem.trim(u8, hashed.stdout, "\r\n");
-    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    const packages = try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
     return hash;
 }
 
@@ -142,7 +142,7 @@ test "bay add of an archive under one top directory keeps it in Zig's store as Z
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
     const hash = try underOneTop(&f, "\"\"");
-    const url = try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" }));
+    const url = try Fixture.fileUrl(f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "t.tar" }));
     try f.application("app", "", &.{}, "pub fn main() void {}");
     const added = try f.bay("app", &.{ "add", url });
     try std.testing.expect(succeeded(added));
@@ -165,7 +165,7 @@ test "an entry in Zig's store whose content is not its name is named where bay r
     const hash = try underOneTop(&f, "\"\"");
     // The entry `zig fetch` of t.tar keeps: the files under `<hash>/t-1.0/`, one directory
     // deeper than the hash's.
-    const entry = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", try f.a.print("{s}.tar.gz", .{hash}) });
+    const entry = try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", try f.a.print("{s}.tar.gz", .{hash}) });
     {
         var file = try Io.Dir.cwd().createFile(f.io, entry, .{});
         defer file.close(f.io);
@@ -174,12 +174,12 @@ test "an entry in Zig's store whose content is not its name is named where bay r
         const window = try f.a.alloc(u8, std.compress.flate.max_window_len);
         var compress: std.compress.flate.Compress = try .init(&file_writer.interface, window, .gzip, .default);
         var archive: std.tar.Writer = .{ .underlying_writer = &compress.writer, .prefix = try f.a.print("{s}/t-1.0", .{hash}) };
-        for (t_files) |name| try archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.fs.path.join(f.a, &.{ "t-1.0", name }), f.a, .limited(1 << 16)), .{});
+        for (t_files) |name| try archive.writeFileBytes(name, try f.tmp.dir.readFileAlloc(f.io, try std.Io.Dir.path.join(f.a, &.{ "t-1.0", name }), f.a, .limited(1 << 16)), .{});
         try compress.finish();
         try file_writer.interface.flush();
     }
     try f.tmp.dir.deleteFile(f.io, "t.tar");
-    const url = try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" }));
+    const url = try Fixture.fileUrl(f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "t.tar" }));
     try f.application("app", try f.a.print(".t = .{{ .url = \"{s}\", .hash = \"{s}\" }},", .{ url, hash }), &.{"t"}, t_main);
     const built = try f.bay("app", &.{ "build", "run" });
     try std.testing.expect(!succeeded(built));
@@ -200,14 +200,14 @@ test "a lazy pin with no manifest is not fetched to resolve, as it pins nothing 
     // could build nothing that reached it.
     try f.tmp.dir.createDirPath(f.io, "image/etc");
     try f.write("image", "etc/os-release", "NAME=image\n");
-    const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "image" }) }, .environ_map = &f.env });
+    const hashed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.Io.Dir.path.join(f.a, &.{ f.root, "image" }) }, .environ_map = &f.env });
     try std.testing.expect(succeeded(hashed));
     const hash = std.mem.trim(u8, hashed.stdout, "\r\n");
     try std.testing.expect(std.mem.startsWith(u8, hash, "N-V-"));
-    const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, hash }));
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
-    const pin = try f.a.print(".image = .{{ .url = \"{s}\", .hash = \"{s}\", .lazy = true }},", .{ try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "image.tar.gz" })), hash });
+    const packages = try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, hash }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{hash}) }));
+    const pin = try f.a.print(".image = .{{ .url = \"{s}\", .hash = \"{s}\", .lazy = true }},", .{ try Fixture.fileUrl(f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "image.tar.gz" })), hash });
     try f.application("app", pin, &.{}, "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"built without the image\\n\", .{}); }");
     const built = try f.bay("app", &.{ "build", "run" });
     if (!succeeded(built)) std.debug.print("{s}\n", .{built.stderr});
@@ -232,7 +232,7 @@ test "an upstream with no manifest is known by its key and tag: outdated compare
     try f.tmp.dir.createDirPath(f.io, "blob");
     try f.write("blob", "data.txt", "blob\n");
     try f.application("app", try f.pin("blob", "blob"), &.{}, "pub fn main() void {}");
-    const url = try f.a.print("git+file://{s}{s}", .{ if (f.root[0] == '/') "" else "/", try std.mem.replaceOwned(u8, f.a, try std.fs.path.join(f.a, &.{ f.root, "headers" }), "\\", "/") });
+    const url = try f.a.print("git+file://{s}{s}", .{ if (f.root[0] == '/') "" else "/", try std.mem.replaceOwned(u8, f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "headers" }), "\\", "/") });
     try std.testing.expect(succeeded(try f.bay("app", &.{ "add", "--name", "headers", try f.a.print("{s}#v1.0.0", .{url}) })));
     // A release after it, and a pre-release, which is none.
     for ([_][]const u8{ "v1.1.0", "v1.2.0-rc1" }) |tag| {
@@ -277,8 +277,8 @@ test "a dependency's lazy pin with no manifest is never fetched: the development
     try std.testing.expect(succeeded(try f.bay("app", &.{"fetch"})));
     try std.testing.expect(succeeded(try f.bay("app", &.{"vendor"})));
     // What the builds take is vendored, `t` among it; the image they never ask for is not.
-    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", t_hash }), .{});
-    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{}));
+    try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "app", "zig-pkg", t_hash }), .{});
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{}));
 }
 
 test "bay vendor --all-hosts vendors what a build on any host may ask for, or refuses by name a link this account may not make" {
@@ -290,7 +290,7 @@ test "bay vendor --all-hosts vendors what a build on any host may ask for, or re
     // holds it; where it cannot, nothing can unpack the image here, and its pin is one
     // no fetch satisfies.
     try writeImage(&f, "image.tar");
-    const probed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(f.a, &.{ f.root, "image.tar" }) }, .environ_map = &f.env });
+    const probed = try std.process.run(f.a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.Io.Dir.path.join(f.a, &.{ f.root, "image.tar" }) }, .environ_map = &f.env });
     const links = succeeded(probed);
     if (!links) try std.testing.expect(std.mem.find(u8, probed.stderr, "unable to create symlink from 'bin/sh' to 'busybox': PermissionDenied") != null);
     const image_hash = if (links) std.mem.trim(u8, probed.stdout, "\r\n") else try imageWithoutLink(&f);
@@ -299,13 +299,13 @@ test "bay vendor --all-hosts vendors what a build on any host may ask for, or re
     const this_host = try f.bay("app", &.{"vendor"});
     if (!succeeded(this_host)) std.debug.print("{s}\n", .{this_host.stderr});
     try std.testing.expect(succeeded(this_host));
-    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", t_hash }), .{});
-    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{}));
+    try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "app", "zig-pkg", t_hash }), .{});
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{}));
     const all_hosts = try f.bay("app", &.{ "vendor", "--all-hosts" });
     if (links) {
         if (!succeeded(all_hosts)) std.debug.print("{s}\n", .{all_hosts.stderr});
         try std.testing.expect(succeeded(all_hosts));
-        try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{});
+        try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ "app", "zig-pkg", image_hash }), .{});
     } else {
         // Refused by the package's name and the link's, with the right it needs, and not
         // buried under Zig's note for every link.
@@ -377,11 +377,11 @@ test "a package is named as the real Zig names it, whatever form its manifest wr
     for (hashed_manifests, 0..) |case, index| {
         const dir = try f.a.print("hashed-{d}", .{index});
         for (hashed_tree) |path| {
-            try f.tmp.dir.createDirPath(f.io, try std.fs.path.join(f.a, &.{ dir, std.fs.path.dirnamePosix(path) orelse "" }));
+            try f.tmp.dir.createDirPath(f.io, try std.Io.Dir.path.join(f.a, &.{ dir, std.Io.Dir.path.dirnamePosix(path) orelse "" }));
             try f.write(dir, path, path);
         }
         try f.write(dir, "build.zig.zon", try f.a.print(".{{ .name = .demo, .fingerprint = 0x{x}, {s} }}\n", .{ fixture.fingerprint("demo"), case[1] }));
-        const root = try std.fs.path.join(f.a, &.{ f.root, dir });
+        const root = try std.Io.Dir.path.join(f.a, &.{ f.root, dir });
         const fetched = try f.run(".", &.{ options.zig, "fetch", root });
         errdefer std.debug.print("{s}\n{s}", .{ case[0], fetched.stderr });
         try std.testing.expect(succeeded(fetched));
@@ -399,7 +399,7 @@ test "bay add keeps every file a package's paths name with a trailing slash, und
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
     const hash = try underOneTop(&f, "\"src/\", \"sub/\", \"./build.zig\", \"build.zig.zon\"");
-    const url = try Fixture.fileUrl(f.a, try std.fs.path.join(f.a, &.{ f.root, "t.tar" }));
+    const url = try Fixture.fileUrl(f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "t.tar" }));
     try f.application("app", "", &.{}, "pub fn main() void {}");
     const added = try f.bay("app", &.{ "add", url });
     errdefer std.debug.print("{s}", .{added.stderr});
@@ -407,7 +407,7 @@ test "bay add keeps every file a package's paths name with a trailing slash, und
     try std.testing.expect(std.mem.find(u8, try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 16)), hash) != null);
     // The entry holds each file the archive held, read as Zig reads it, and is its name.
     {
-        var entry = try Io.Dir.cwd().openFile(f.io, try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", try f.a.print("{s}.tar.gz", .{hash}) }), .{});
+        var entry = try Io.Dir.cwd().openFile(f.io, try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p", try f.a.print("{s}.tar.gz", .{hash}) }), .{});
         defer entry.close(f.io);
         var buffer: [4096]u8 = undefined;
         var reader = entry.reader(f.io, &buffer);
@@ -415,8 +415,8 @@ test "bay add keeps every file a package's paths name with a trailing slash, und
         var out = try f.tmp.dir.createDirPathOpen(f.io, "entry", .{});
         defer out.close(f.io);
         try std.tar.extract(f.io, out, &gunzip.reader, .{});
-        for (t_files) |name| try out.access(f.io, try std.fs.path.join(f.a, &.{ hash, name }), .{});
-        try std.testing.expect(try zig_store.holds(f.io, f.a, try std.fs.path.join(f.a, &.{ f.root, "entry", hash }), hash));
+        for (t_files) |name| try out.access(f.io, try std.Io.Dir.path.join(f.a, &.{ hash, name }), .{});
+        try std.testing.expect(try zig_store.holds(f.io, f.a, try std.Io.Dir.path.join(f.a, &.{ f.root, "entry", hash }), hash));
     }
     // The archive gone, bay and Zig's build read that entry.
     try f.tmp.dir.deleteFile(f.io, "t.tar");
@@ -525,7 +525,7 @@ const GitServer = struct {
         }
         const listing = request.head.method == .GET;
         const target = request.head.target[1..];
-        const repository = try std.fs.path.join(a, &.{ s.f.root, target[0 .. std.mem.findScalar(u8, target, '/') orelse target.len] });
+        const repository = try std.Io.Dir.path.join(a, &.{ s.f.root, target[0 .. std.mem.findScalar(u8, target, '/') orelse target.len] });
         if (!listing) _ = (if (git) &s.git else &s.others).fetchAdd(1, .monotonic);
         var environ = try s.f.env.clone(a);
         _ = environ.swapRemove("GIT_PROTOCOL");
@@ -577,18 +577,18 @@ const lib_main = "const std = @import(\"std\"); pub fn main() void { std.debug.p
 
 /// Zig's cache with no package in it, and `dir` with none unpacked.
 fn forget(f: *Fixture, dir: []const u8) !void {
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" }));
-    for ([_][]const u8{ "zig-pkg", ".zig-cache" }) |name| try f.tmp.dir.deleteTree(f.io, try std.fs.path.join(f.a, &.{ dir, name }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" }));
+    for ([_][]const u8{ "zig-pkg", ".zig-cache" }) |name| try f.tmp.dir.deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ dir, name }));
 }
 
 /// A PATH with no git on it. On a Mac it leads to the two programs Zig asks for the system's SDK:
 /// where it finds none, Zig compiles for another target, its own Maker first.
 fn gitless(f: *Fixture) ![]const u8 {
     try f.tmp.dir.createDirPath(f.io, "gitless");
-    if (@import("builtin").os.tag == .macos) for ([_][]const u8{ "xcode-select", "xcrun" }) |name| {
-        try f.tmp.dir.symLink(f.io, try std.fs.path.join(f.a, &.{ "/usr/bin", name }), try std.fs.path.join(f.a, &.{ "gitless", name }), .{});
+    if (@import("builtin").target.os.tag == .macos) for ([_][]const u8{ "xcode-select", "xcrun" }) |name| {
+        try f.tmp.dir.symLink(f.io, try std.Io.Dir.path.join(f.a, &.{ "/usr/bin", name }), try std.Io.Dir.path.join(f.a, &.{ "gitless", name }), .{});
     };
-    return std.fs.path.join(f.a, &.{ f.root, "gitless" });
+    return std.Io.Dir.path.join(f.a, &.{ f.root, "gitless" });
 }
 
 /// The fixture reaching its loopback server from Zig too, whose fetch goes around no proxy.
@@ -656,7 +656,7 @@ test "a pin at a commit over http is fetched with git, its files as git stores t
     server.others.store(0, .monotonic);
     server.git.store(0, .monotonic);
     try forget(&f, "app");
-    const without = try std.process.run(f.a, f.io, .{ .argv = &.{ f.bay_path, "build", "run" }, .cwd = .{ .path = try std.fs.path.join(f.a, &.{ f.root, "app" }) }, .environ_map = &bare });
+    const without = try std.process.run(f.a, f.io, .{ .argv = &.{ f.bay_path, "build", "run" }, .cwd = .{ .path = try std.Io.Dir.path.join(f.a, &.{ f.root, "app" }) }, .environ_map = &bare });
     try std.testing.expect(succeeded(without));
     try std.testing.expect(std.mem.find(u8, without.stderr, "lib 1.0.0") != null);
     try std.testing.expect(server.others.load(.monotonic) != 0);

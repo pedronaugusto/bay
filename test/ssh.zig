@@ -22,14 +22,14 @@ pub fn main(init: std.process.Init) !u8 {
         const text = try std.Io.Dir.cwd().readFileAlloc(init.io, counter, a, .limited(64));
         const left = try std.fmt.parseUnsigned(u32, std.mem.trim(u8, text, " \r\n"), 10);
         if (left > 0) {
-            try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = counter, .data = try std.fmt.allocPrint(a, "{d}\n", .{left - 1}) });
-            try std.Io.File.stderr().writeStreamingAll(init.io, try std.fmt.allocPrint(a, "ssh: connect to host {s} port 22: Connection refused\n", .{args[args.len - 2]}));
+            try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = counter, .data = try a.print("{d}\n", .{left - 1}) });
+            try std.Io.File.stderr().writeStreamingAll(init.io, try a.print("ssh: connect to host {s} port 22: Connection refused\n", .{args[args.len - 2]}));
             return 255;
         }
     }
     const denied = if (init.environ_map.get("SSH_DENIED")) |file| std.mem.trim(u8, try std.Io.Dir.cwd().readFileAlloc(init.io, file, a, .limited(64)), " \r\n") else "";
     if (std.mem.eql(u8, denied, "now")) {
-        try std.Io.File.stderr().writeStreamingAll(init.io, try std.fmt.allocPrint(a, "{s}: Permission denied (publickey).\n", .{args[args.len - 2]}));
+        try std.Io.File.stderr().writeStreamingAll(init.io, try a.print("{s}: Permission denied (publickey).\n", .{args[args.len - 2]}));
         return 255;
     }
     const command = args[args.len - 1];
@@ -57,8 +57,8 @@ pub fn main(init: std.process.Init) !u8 {
     const host = args[args.len - 2];
     const github = std.mem.eql(u8, host[if (std.mem.findScalar(u8, host, '@')) |at| at + 1 else 0..], "github.com");
     if (github and init.environ_map.get("SSH_HOME") != null) directory = std.mem.trimStart(u8, directory, "/");
-    if (!std.fs.path.isAbsolute(directory)) if (init.environ_map.get("SSH_HOME")) |home| {
-        directory = try std.fs.path.join(a, &.{ home, directory });
+    if (!std.Io.Dir.path.isAbsolute(directory)) if (init.environ_map.get("SSH_HOME")) |home| {
+        directory = try std.Io.Dir.path.join(a, &.{ home, directory });
     };
     var child = try std.process.spawn(init.io, .{ .argv = &.{ "git", program["git-".len..], directory }, .environ_map = init.environ_map });
     const code = switch (try child.wait(init.io)) {

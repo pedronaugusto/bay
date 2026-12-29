@@ -8,8 +8,8 @@ const windows = std.os.windows;
 
 /// Links the folder at `link` to the folder at `target`, both absolute paths.
 pub fn folder(io: Io, target: []const u8, link: []const u8) !void {
-    std.debug.assert(std.fs.path.isAbsolute(target) and std.fs.path.isAbsolute(link));
-    if (builtin.os.tag != .windows) return Io.Dir.cwd().symLink(io, target, link, .{ .is_directory = true });
+    std.debug.assert(std.Io.Dir.path.isAbsolute(target) and std.Io.Dir.path.isAbsolute(link));
+    if (builtin.target.os.tag != .windows) return Io.Dir.cwd().symLink(io, target, link, .{ .is_directory = true });
     try junction(io, target, link);
 }
 
@@ -103,13 +103,13 @@ test "a folder linked is read back as a link to its target, and deleting the lin
     try tmp.dir.writeFile(io, .{ .sub_path = "real/inner", .data = "inner" });
     const where = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(where);
-    const target = try std.fs.path.join(a, &.{ where, "real" });
+    const target = try std.Io.Dir.path.join(a, &.{ where, "real" });
     defer a.free(target);
-    const link = try std.fs.path.join(a, &.{ where, "link" });
+    const link = try std.Io.Dir.path.join(a, &.{ where, "link" });
     defer a.free(link);
     try folder(io, target, link);
     try std.testing.expectEqual(.sym_link, (try tmp.dir.statFile(io, "link", .{ .follow_symlinks = false })).kind);
-    var read: [std.fs.max_path_bytes]u8 = undefined;
+    var read: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try std.testing.expectEqualStrings(target, read[0..try tmp.dir.readLink(io, "link", &read)]);
     const through = try tmp.dir.readFileAlloc(io, "link/inner", a, .limited(64));
     defer a.free(through);

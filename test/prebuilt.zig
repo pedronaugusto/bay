@@ -88,10 +88,10 @@ const Published = struct {
         Sha256.hash(archive, &sha256, .{});
         const tree = try a.print("{s}-tree", .{top});
         for (files) |file| {
-            try f.tmp.dir.createDirPath(f.io, try std.fs.path.join(a, &.{ tree, std.fs.path.dirname(file.path) orelse "." }));
+            try f.tmp.dir.createDirPath(f.io, try std.Io.Dir.path.join(a, &.{ tree, std.Io.Dir.path.dirname(file.path) orelse "." }));
             try f.write(tree, file.path, file.body);
         }
-        const hashed = try std.process.run(a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.fs.path.join(a, &.{ f.root, tree }) }, .environ_map = &f.env });
+        const hashed = try std.process.run(a, f.io, .{ .argv = &.{ options.zig, "fetch", try std.Io.Dir.path.join(a, &.{ f.root, tree }) }, .environ_map = &f.env });
         try std.testing.expect(succeeded(hashed));
         const published: Published = .{ .archive = archive, .sha256 = sha256, .hash = std.mem.trim(u8, hashed.stdout, "\r\n") };
         try published.uncached(f);
@@ -100,9 +100,9 @@ const Published = struct {
 
     /// Zig's copy of the tree gone from its cache.
     fn uncached(published: Published, f: *Fixture) !void {
-        const packages = try std.fs.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
-        try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, published.hash }));
-        try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{published.hash}) }));
+        const packages = try std.Io.Dir.path.join(f.a, &.{ f.env.get("ZIG_GLOBAL_CACHE_DIR").?, "p" });
+        try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, published.hash }));
+        try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, try f.a.print("{s}.tar.gz", .{published.hash}) }));
     }
 
     /// Whether bay keeps the archive in its data directory: it was brought.
@@ -120,7 +120,7 @@ const Published = struct {
 
 /// A package `dir` whose build is `build` and whose program prints `@import("data").text`.
 fn consumer(f: *Fixture, dir: []const u8, dependencies: []const u8, build: []const u8) !void {
-    try f.tmp.dir.createDirPath(f.io, try std.fs.path.join(f.a, &.{ dir, "src" }));
+    try f.tmp.dir.createDirPath(f.io, try std.Io.Dir.path.join(f.a, &.{ dir, "src" }));
     try f.write(dir, "build.zig.zon", try f.a.print(".{{ .name = .{s}, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{ {s} }} }}\n", .{ dir, fixture.fingerprint(dir), dependencies }));
     try f.write(dir, "build.zig", build);
     try f.write(dir, "src/main.zig", "const std = @import(\"std\"); pub fn main() void { std.debug.print(\"{s}\\n\", .{@import(\"data\").text}); }");
@@ -182,7 +182,7 @@ test "a prebuilt pin is brought by bay fetch, checked by its digest and its publ
     // the build takes it from there and downloads nothing.
     // The build unpacked it there already, as Zig 0.17 unpacks what a build takes, and Zig and
     // bay keep it: all gone first, so vendoring brings it.
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(a, &.{ f.root, "app", "zig-pkg" }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(a, &.{ f.root, "app", "zig-pkg" }));
     try layers.uncached(&f);
     try Io.Dir.cwd().deleteTree(f.io, try f.dataDirPath(&.{"prebuilt"}));
     const vendored = try f.bay("app", &.{"vendor"});
@@ -397,7 +397,7 @@ test "bay add pins a prebuilt as it is served once its publisher vouches for it,
     var server = try f.io.concurrent(serve, .{ f.io, &listener, &served });
     defer server.cancel(f.io) catch {};
     try consumer(&f, "app", "", build_from_layers);
-    const manifest_path = try std.fs.path.join(a, &.{ "app", "build.zig.zon" });
+    const manifest_path = try std.Io.Dir.path.join(a, &.{ "app", "build.zig.zon" });
     const url = try a.print("bay+{s}/layers-1.tar.gz", .{origin});
 
     // Another key's signature: refused, the manifest as it was.
@@ -469,7 +469,7 @@ test "bay update moves a prebuilt to another URL as bay add checks it; bay outda
     defer server.cancel(f.io) catch {};
     const publisher = try a.print(".{{ .minisign = \"{s}\" }}", .{try signer.publicKey(a)});
     try consumer(&f, "app", try one.pin(&f, "layers", try a.print("{s}/layers-1.tar.gz", .{origin}), publisher, false), build_from_layers);
-    const manifest_path = try std.fs.path.join(a, &.{ "app", "build.zig.zon" });
+    const manifest_path = try std.Io.Dir.path.join(a, &.{ "app", "build.zig.zon" });
     const before = try f.tmp.dir.readFileAlloc(f.io, manifest_path, a, .limited(1 << 16));
 
     // Named alone, a prebuilt has nothing to follow: it stays, and bay says how it moves.
@@ -567,7 +567,7 @@ test "a prebuilt whose publisher signs with OpenPGP is pinned by the key file it
     try f.tmp.dir.createDirPath(f.io, "app/keys");
     try f.write("app", "keys/publisher.gpg", &publisher.key());
     try f.write(".", "outside.gpg", &publisher.key());
-    const manifest_path = try std.fs.path.join(a, &.{ "app", "build.zig.zon" });
+    const manifest_path = try std.Io.Dir.path.join(a, &.{ "app", "build.zig.zon" });
     const before = try f.tmp.dir.readFileAlloc(f.io, manifest_path, a, .limited(1 << 16));
 
     // A key from outside the package: a dependency's pin is checked with the key its package ships.
@@ -591,7 +591,7 @@ test "a prebuilt whose publisher signs with OpenPGP is pinned by the key file it
 
     // Gone from the package's zig-pkg, Zig's cache and bay's, it is downloaded and checked
     // again by the key file the pin names, read from the package's directory.
-    try Io.Dir.cwd().deleteTree(f.io, try std.fs.path.join(a, &.{ f.root, "app", "zig-pkg" }));
+    try Io.Dir.cwd().deleteTree(f.io, try std.Io.Dir.path.join(a, &.{ f.root, "app", "zig-pkg" }));
     try layers.uncached(&f);
     try Io.Dir.cwd().deleteTree(f.io, try f.dataDirPath(&.{"prebuilt"}));
     const ran = try f.bay("app", &.{ "build", "run" });
