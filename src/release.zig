@@ -1561,7 +1561,16 @@ fn releaseNotes(a: std.mem.Allocator, notes: []const u8, runs: []const []const u
 /// `text`'s length as GitHub counts a body's characters, never fewer: UTF-16 code units (a
 /// character past the Basic Multilingual Plane is two), or its bytes where it is no UTF-8.
 fn characters(text: []const u8) usize {
+    if (!std.unicode.utf8ValidateSlice(text)) return text.len;
     return std.unicode.calcUtf16LeLen(text) catch text.len;
+}
+
+test "a text's length is its UTF-16 units, and its bytes where a character of it is cut or is no character" {
+    try std.testing.expectEqual(0, characters(""));
+    try std.testing.expectEqual(3, characters("a\u{e9}\u{20ac}"));
+    try std.testing.expectEqual(3, characters("a\u{1f600}"));
+    // Each cut at the end, inside a character of two, three and four bytes.
+    for ([_][]const u8{ "a\xc3", "a\xe2\x82", "a\xf0\x9f\x98", "\xf0", "\xff", "\xed\xa0\x80" }) |cut| try std.testing.expectEqual(cut.len, characters(cut));
 }
 
 test "a release's notes past what a GitHub Release holds are one line linking its section at the tag, the runs after it; notes that fit are whole" {
