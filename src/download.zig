@@ -856,8 +856,11 @@ pub const Loopback = struct {
     /// Takes one connection, reads its request to its blank line, so the close after the answer
     /// resets nothing, and sends `response` as it is written: a thread's work beside the request.
     pub fn answer(s: *Loopback, io: Io, response: []const u8) void {
-        // glint-ignore: Z026 -- the request may be given up before its answer is through, and the test looks at the request
-        s.answered(io, response) catch {};
+        s.answered(io, response) catch |err| switch (err) {
+            // The request was given up before its answer was through: the test looks at the request.
+            error.ConnectionAborted, error.ReadFailed, error.EndOfStream, error.WriteFailed => {},
+            else => aegis.assert.never("a server that listens on the loopback takes a connection"),
+        };
     }
 
     fn answered(s: *Loopback, io: Io, response: []const u8) !void {

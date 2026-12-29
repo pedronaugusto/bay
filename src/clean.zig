@@ -133,8 +133,11 @@ fn unused(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map,
     var old: std.ArrayList([]const u8) = .empty;
     for (try entriesOf(io, a, toolchains)) |name| {
         if (named(kept, name)) continue;
-        // glint-ignore: Z026 -- what is no version is not a Zig of bay's, and stays
-        _ = std.SemanticVersion.parse(std.mem.cutSuffix(u8, name, ".partial") orelse name) catch continue;
+        const installed = if (std.SemanticVersion.parse(std.mem.cutSuffix(u8, name, ".partial") orelse name)) |_| true else |err| switch (err) {
+            // Not a Zig of bay's: it stays.
+            error.InvalidVersion, error.Overflow => false,
+        };
+        if (!installed) continue;
         const path = try std.Io.Dir.path.join(a, &.{ toolchains, name });
         // The one named by hand for every build.
         if (std.mem.startsWith(u8, zig, path) and zig.len > path.len and std.Io.Dir.path.isSep(zig[path.len])) continue;

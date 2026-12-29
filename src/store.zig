@@ -146,8 +146,13 @@ pub const Store = struct {
         @memset(outcomes, true);
         var fan: Fan = .{ .store = store, .remotes = together.items, .outcomes = outcomes };
         var group: Io.Group = .init;
-        // glint-ignore: Z026 -- what no task of its own takes is this one's to do, below
-        for (1..@min(together.items.len, at_once)) |worker| group.concurrent(store.io, Fan.work, .{ &fan, worker }) catch break;
+        for (1..@min(together.items.len, at_once)) |worker| {
+            const begun = if (group.concurrent(store.io, Fan.work, .{ &fan, worker })) true else |err| switch (err) {
+                // What no task of its own takes is this one's to do, below.
+                error.ConcurrencyUnavailable => false,
+            };
+            if (!begun) break;
+        }
         fan.work(0);
         try group.await(store.io);
         for (outcomes) |outcome| _ = try outcome;
