@@ -659,6 +659,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay install --list` | What bay installed, and from where |
 | `bay install --update [name...]` | Reinstall each from its recorded branch, or at the newest release on its tag's line |
 | `bay uninstall <name>` | Remove exactly what its install put in place |
+| `bay exec [--program <name>] <url or dir> [argument]...` | Build a package's program (ReleaseSafe) and run it here with the arguments, installing nothing; a release already built runs at once |
 | `bay completions <shell>` | The completion script for bash, zsh, fish or PowerShell |
 | `bay man [command]` | A manual page, bay's own or a command's, for `man -l -`; `--directory DIR` writes every page (`bay.1`, `bay-add.1`, ...) for a man path |
 
@@ -740,6 +741,12 @@ the one recorded is refused, naming that install, unless `--force` moves it (its
 there removed); `--name` records another beside it. `--update` builds a directory or a
 branch again as it stands, and an install made at a release at the newest one on its
 line; one made at an exact commit stays. Installed programs run without bay.
+
+`bay exec https://github.com/owner/tool --help` runs a package's program without an install: the source is what
+`bay install` takes, all after it is the program's, and the exit code is the program's too. The build is kept by the
+package's hash and the Zig that built it, so the same release is built once; a directory is built each time. A package
+with several programs runs the one named as the package, or the one `--program` names. `bay clean --global` removes what
+is kept.
 
 ## How it works
 

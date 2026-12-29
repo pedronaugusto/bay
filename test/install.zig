@@ -104,6 +104,49 @@ test "bay clean empties the package's cache or the machine's, and leaves the ins
     try std.testing.expect(refused(try f.bay(".", &.{"clean"})));
 }
 
+test "bay exec runs a package's program with its arguments and its exit code, building a release once, and installs nothing" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const says =
+        \\const std = @import("std");
+        \\pub fn main(init: std.process.Init) !u8 {
+        \\    const args = try init.minimal.args.toSlice(init.arena.allocator());
+        \\    for (args[1..]) |arg| std.debug.print("[{s}]", .{arg});
+        \\    return 7;
+        \\}
+    ;
+    try f.application("app", "", &.{}, says);
+    for ([_][]const []const u8{ &.{ "git", "init", "--quiet", "--initial-branch=main" }, &.{ "git", "add", "." }, &.{ "git", "commit", "--quiet", "-m", "0.1.0" }, &.{ "git", "tag", "v0.1.0" } }) |argv|
+        try std.testing.expect(succeeded(try f.run("app", argv)));
+    const programs = try f.dataDir(&.{"programs"});
+    for ([_][]const u8{ try std.fs.path.join(f.a, &.{ f.root, "app" }), try gitUrl(&f, "app"), try gitUrl(&f, "app") }, 0..) |source, round| {
+        // Kept from the first run of the release: a mark left in it is there after the second.
+        const ran = try f.bay(".", &.{ "exec", source, "--flag", "a b" });
+        try std.testing.expectEqual(7, ran.term.exited);
+        try std.testing.expect(std.mem.endsWith(u8, ran.stderr, "[--flag][a b]"));
+        var dir = try f.tmp.dir.openDir(f.io, programs, .{ .iterate = true });
+        defer dir.close(f.io);
+        var count: usize = 0;
+        var marked: usize = 0;
+        var entries = dir.iterate();
+        while (try entries.next(f.io)) |entry| {
+            count += 1;
+            const mark = try f.a.print("{s}/mark", .{entry.name});
+            if (dir.access(f.io, mark, .{})) |_| marked += 1 else |_| try dir.writeFile(f.io, .{ .sub_path = mark, .data = "" });
+        }
+        // The directory's and the release's, each its own; the third run built neither.
+        try std.testing.expectEqual(@min(round + 1, 2), count);
+        try std.testing.expectEqual(round, marked);
+    }
+    const listed = try f.bay(".", &.{ "install", "--list" });
+    try std.testing.expect(std.mem.find(u8, listed.stderr, "nothing installed") != null);
+    const none = try f.bay(".", &.{ "exec", "--program", "other", "app" });
+    try std.testing.expect(refused(none));
+    try std.testing.expect(std.mem.find(u8, none.stderr, "app installs no program named other; it has app") != null);
+}
+
 test "an update of an install replaces no file bay did not install" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

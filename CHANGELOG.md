@@ -16,6 +16,8 @@
   installs, a release waiting for its push and Zig's own cache stay.
 - `bay --package <name> <command>`, `-p`, runs a command in the members of the workspace it names, and `bay --workspace
   --exclude <name> <command>` in all but those. A name no member has is refused before any runs.
+- `bay exec <url or directory> [arguments]` builds a package's program and runs it, installing nothing. A release is built
+  once and kept until `bay clean --global`.
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
 - A git bay runs against a remote is no longer waited for in silence: after ten seconds, and each minute from then on,
@@ -23,8 +25,8 @@
 
 ### Changed
 
-- `clean` is a command of bay's: a step of that name in a package's build is run with `bay build clean` or
-  `bay dev clean`.
+- `clean` and `exec` are commands of bay's: a step of either name in a package's build is run with `bay build <step>` or
+  `bay dev <step>`.
 - `bay vendor` brings a package with no manifest itself, where Zig fetched it and waited for good on a connection gone
   silent.
 - A dependency's `.hash` is one Zig writes: at most 110 characters of letters, digits, `-`, `_`, `+` and `.`. Its name and

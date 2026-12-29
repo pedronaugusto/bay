@@ -199,7 +199,55 @@ fn pathOutside(c: Context, source: []const u8, dependency: manifest.Dependency) 
 
 /// Which revision of a URL an install takes: the one it names, or, for an update, the newest
 /// release on the line of the release it names, as `bay update` moves a pin.
-const Take = enum { as_given, on_its_line };
+pub const Take = enum { as_given, on_its_line };
+
+/// A package to build a program from: where its files are, the name its manifest or the person
+/// gives it, the source as an install records it, and the hash of one that was fetched.
+pub const Sourced = struct { directory: []const u8, name: []const u8, recorded: []const u8, hash: ?[]const u8 = null };
+
+/// The package at `source`, a URL (`take` says at which revision) or a directory, fetched where
+/// it is a URL; null once what kept it from being fetched is said.
+pub fn sourced(c: Context, source: []const u8, take: Take, given_name: ?[]const u8) !?Sourced {
+    var found: Sourced = if (std.mem.find(u8, source, "://") == null) here: {
+        const directory = try Io.Dir.cwd().realPathFileAlloc(c.io, source, c.a);
+        break :here .{ .directory = directory, .name = "", .recorded = directory };
+    } else fetched: {
+        // As `bay add` keeps them: packages unpacked under the store's place, fetches in a
+        // scratch beside them, which each fetch empties.
+        const place = try std.Io.Dir.path.join(c.a, &.{ try dirs.data(c.io, c.a, c.environ), "fetch" });
+        const packages = try store.Store.init(c.io, c.a, c.environ, c.zig, place, null);
+        const scratch = try std.Io.Dir.path.join(c.a, &.{ place, root.directory, "add" });
+        var held = try lock.wait(c.io, c.a, c.environ, .install_fetch, place, poll);
+        defer held.release(c.io);
+        // A repository's URL is taken at its newest release, as `bay add` pins it.
+        const url = switch (take) {
+            .as_given => try published.fetchable(c.io, c.a, c.zig, packages, scratch, source),
+            .on_its_line => try published.releaseOnLine(c.io, c.a, c.zig, packages, scratch, source),
+        };
+        const dependency = try fetch.fetch(c.io, c.a, c.environ, c.zig, scratch, url, given_name) orelse return null;
+        const remote = dependency.source.remote; // safe: what is fetched is pinned by its hash
+        break :fetched .{ .directory = try packages.directoryOf(.{ .url = remote.url, .hash = remote.hash }), .name = "", .recorded = remote.url, .hash = remote.hash };
+    };
+    const text = (intake.readFile(c.io, Io.Dir.cwd(), try std.Io.Dir.path.join(c.a, &.{ found.directory, "build.zig.zon" }), c.a, .fromRaw(1 << 20)) catch
+        try say.fail(c.io, "{s} has no build.zig.zon", .{source})).readForParse();
+    found.name = given_name orelse (try manifest.parse(c.a, try c.a.dupeSentinel(u8, text, 0))).name;
+    // The name names directories bay writes and deletes: it must be a Zig identifier, as a manifest's is.
+    if (!identifier(found.name)) try say.fail(c.io, "{s} is not a package name: letters, digits and _, not starting with a digit", .{found.name});
+    return found;
+}
+
+/// Builds the package in `directory` as its author does, from a copy made at `work`, so that no
+/// package cache of Zig's is written to, into `stage`; `cache` is the build's own. Each is made
+/// new but the cache. The build's exit code.
+pub fn build(c: Context, directory: []const u8, work: []const u8, stage: []const u8, cache: []const u8) !u8 {
+    try Io.Dir.cwd().deleteTree(c.io, work);
+    try Io.Dir.cwd().deleteTree(c.io, stage);
+    try resolve.copyTree(c.io, c.a, directory, work);
+    const argv = try buildCommand(c, directory, work, stage, cache);
+    var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work }, .environ_map = c.environ }) catch |err|
+        try say.fail(c.io, "could not run {s}: {t}", .{ argv[0], err });
+    return say.exited(c.io, argv[0], try child.wait(c.io));
+}
 
 /// Installs one package from `source`, a URL (`take` says at which revision) or a directory,
 /// replacing an earlier install of the same name. What it records is absolute, so an
@@ -209,47 +257,17 @@ const Take = enum { as_given, on_its_line };
 /// adds to what the others recorded meanwhile.
 fn one(c: Context, source: []const u8, take: Take, given_prefix: []const u8, given_name: ?[]const u8, force: bool) !u8 {
     const data = try dirs.data(c.io, c.a, c.environ);
-    var recorded = source;
     const prefix = try std.Io.Dir.path.resolveAlloc(c.a, &.{ try Io.Dir.cwd().realPathFileAlloc(c.io, ".", c.a), given_prefix });
-    const package_dir = if (std.mem.find(u8, source, "://") == null) recorded: {
-        recorded = try Io.Dir.cwd().realPathFileAlloc(c.io, source, c.a);
-        break :recorded recorded;
-    } else directory: {
-        // As `bay add` keeps them: packages unpacked under the store's place, fetches in a
-        // scratch beside them, which each fetch empties.
-        const place = try std.Io.Dir.path.join(c.a, &.{ data, "fetch" });
-        const packages = try store.Store.init(c.io, c.a, c.environ, c.zig, place, null);
-        const scratch = try std.Io.Dir.path.join(c.a, &.{ place, root.directory, "add" });
-        var held = try lock.wait(c.io, c.a, c.environ, .install_fetch, place, poll);
-        defer held.release(c.io);
-        // A repository's URL is installed at its newest release, as `bay add` pins it.
-        const url = switch (take) {
-            .as_given => try published.fetchable(c.io, c.a, c.zig, packages, scratch, source),
-            .on_its_line => try published.releaseOnLine(c.io, c.a, c.zig, packages, scratch, source),
-        };
-        const dependency = try fetch.fetch(c.io, c.a, c.environ, c.zig, scratch, url, given_name) orelse return 1;
-        recorded = dependency.source.remote.url;
-        break :directory try packages.directoryOf(.{ .url = dependency.source.remote.url, .hash = dependency.source.remote.hash });
-    };
-    const package_text = (intake.readFile(c.io, Io.Dir.cwd(), try std.Io.Dir.path.join(c.a, &.{ package_dir, "build.zig.zon" }), c.a, .fromRaw(1 << 20)) catch
-        try say.fail(c.io, "{s} has no build.zig.zon", .{source})).readForParse();
-    const name = given_name orelse (try manifest.parse(c.a, try c.a.dupeSentinel(u8, package_text, 0))).name;
-    // The name names directories bay writes and deletes: it must be a Zig identifier, as a manifest's is.
-    if (!identifier(name)) try say.fail(c.io, "{s} is not a package name: letters, digits and _, not starting with a digit", .{name});
+    const found = try sourced(c, source, take, given_name) orelse return 1;
+    const name = found.name;
+    const recorded = found.recorded;
     // Refused before anything is built, and again below by what is recorded then.
     if (!force) try refuseMove(c, (try load(c)).items, name, prefix);
-    // The build runs in a copy, so Zig's package cache is never written to.
     const work = try std.Io.Dir.path.join(c.a, &.{ data, "work", name });
     var building = try lock.wait(c.io, c.a, c.environ, .install, work, poll);
     defer building.release(c.io);
     const stage = try std.Io.Dir.path.join(c.a, &.{ data, "stage", name });
-    try Io.Dir.cwd().deleteTree(c.io, work);
-    try Io.Dir.cwd().deleteTree(c.io, stage);
-    try resolve.copyTree(c.io, c.a, package_dir, work);
-    const argv = try buildCommand(c, package_dir, work, stage, try std.Io.Dir.path.join(c.a, &.{ data, "cache", name }));
-    var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work }, .environ_map = c.environ }) catch |err|
-        try say.fail(c.io, "could not run {s}: {t}", .{ argv[0], err });
-    const code = try say.exited(c.io, argv[0], try child.wait(c.io));
+    const code = try build(c, found.directory, work, stage, try std.Io.Dir.path.join(c.a, &.{ data, "cache", name }));
     if (code != 0) return code;
     const tree = try listTree(c, stage);
     const files = try tree.paths(c.a);
@@ -366,7 +384,7 @@ test "a file one install takes from another is in the one's record alone, and an
 }
 
 /// How often an install looks again whether the one it waits for is done.
-const poll: Io.Duration = aegis.units.Duration(.millisecond, u32).fromRaw(100).toIoDuration();
+pub const poll: Io.Duration = aegis.units.Duration(.millisecond, u32).fromRaw(100).toIoDuration();
 
 /// The list of what is installed, held from its reading to its writing, and while the files it
 /// names change: whoever holds it is the only one to change either.

@@ -13,9 +13,9 @@ const toolchain = @import("toolchain.zig");
 const workspace = @import("workspace.zig");
 
 /// The caches of bay's data directory, each by its folder there: the commits and tags read of
-/// packages, archives and roots of prebuilts, the signature check's build, and what installs
-/// fetch and build in.
-const caches = [_][]const u8{ "history", "tags", "prebuilt", "tools", "fetch", "work", "stage", "cache" };
+/// packages, archives and roots of prebuilts, the signature check's build, what installs fetch and
+/// build in, and the programs `bay exec` built.
+const caches = [_][]const u8{ "history", "tags", "prebuilt", "tools", "fetch", "work", "stage", "cache", "programs" };
 
 pub const Options = struct {
     global: bool = false,

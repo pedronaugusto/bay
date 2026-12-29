@@ -35,6 +35,7 @@ const network = @import("network.zig");
 const takes = @import("takes.zig");
 const document = @import("document.zig");
 const clean = @import("clean.zig");
+const exec = @import("exec.zig");
 const ensign = @import("ensign");
 
 /// bay's command line: what each command takes, its help and completions,
@@ -68,6 +69,7 @@ pub const Cli = struct {
         init,
         install: install.Args,
         uninstall: install.Uninstall,
+        exec: exec.Args,
         release: Release,
         pin: Pin,
         version,
@@ -501,14 +503,15 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         .man => |args| return manual(io, a, args),
         .clean => |args| return clean.command(io, a, environ, try packageHere(io, a), .{ .global = args.global, .zig = args.zig, .dry_run = args.dry_run }),
         // Global: anywhere, as cargo install is.
-        .install, .uninstall => {
+        .install, .uninstall, .exec => {
             const here = try packageHere(io, a);
             const zig = if (here) |package| try toolchain.forPackage(io, a, environ, package) else try toolchain.unpinned(io, a, environ);
             const context: install.Context = .{ .io = io, .a = a, .zig = zig, .environ = environ, .package = here };
             return switch (command) {
                 .install => |args| install.command(context, args),
                 .uninstall => |args| install.uninstall(context, args.name),
-                else => unreachable, // unreachable: the outer arm took only these two
+                .exec => |args| exec.command(context, args),
+                else => unreachable, // unreachable: the outer arm took only these
             };
         },
         // Read from git and GitHub alone: no Zig is installed for it.
@@ -535,7 +538,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         .dev => |args| zigBuild(env, .development, &.{}, args.args),
         .fix => |args| fix(env, args.args),
         .step => |args| step(env, args.name, args.args),
-        .init, .new, .install, .uninstall, .man, .clean, .version, .completions, .release, .pin => unreachable, // unreachable: answered above
+        .init, .new, .install, .uninstall, .exec, .man, .clean, .version, .completions, .release, .pin => unreachable, // unreachable: answered above
     };
 }
 
@@ -1658,6 +1661,7 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
         .{ .given = &.{ "remove", "shakedown" }, .member = &.{ "remove", "shakedown" } },
         .{ .given = &.{ "remove", "--tool", "gate" }, .member = &.{ "remove", "--tool", "gate" } },
         .{ .given = &.{ "install", "--update" }, .member = &.{ "install", "--update" } },
+        .{ .given = &.{ "exec", "--program", "x", "../gate", "--flag", "--json" }, .member = &.{ "exec", "--program=x", "../gate", "--", "--flag", "--json" } },
         .{ .given = &.{"audit"}, .member = &.{"audit"} },
         .{ .given = &.{ "--workspace", "audit", "releases" }, .member = &.{ "audit", "releases" } },
         .{ .given = &.{ "pin", "--dry-run", "dep", "1.2.0" }, .member = &.{ "pin", "--dry-run", "dep", "1.2.0" } },
@@ -1761,6 +1765,7 @@ test {
     _ = takes;
     _ = document;
     _ = clean;
+    _ = exec;
     _ = @import("policy.zig");
     _ = @import("download.zig");
     _ = @import("proxy.zig");
