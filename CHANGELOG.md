@@ -38,6 +38,8 @@
 
 - `clean`, `exec` and `sbom` are commands of bay's: a step of one of those names in a package's build is run with
   `bay build <step>` or `bay dev <step>`.
+- A URL in what bay writes to stderr, and in what it passes on from the programs it runs, is written without the user and
+  password before its host.
 - `bay vendor` brings a package with no manifest itself, each try of it bounded as bay's other requests are.
 - A dependency's `.hash` is one Zig writes: at most 110 characters of letters, digits, `-`, `_`, `+` and `.`. Its name and
   its `.path`, a member of `bay.work`, a file of a git package or a prebuilt archive, and a package's own name are ones
