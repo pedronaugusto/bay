@@ -252,7 +252,7 @@ pub const Store = struct {
         // manifest bay does not read.
         if (!unnamed(remote.hash) and try store.search(remote.hash) == null) {
             try Io.Dir.cwd().createDirPath(store.io, store.unpacked);
-            try Io.Dir.cwd().rename(files, Io.Dir.cwd(), try std.Io.Dir.path.join(store.a, &.{ store.unpacked, remote.hash }), store.io);
+            try dirs.settle(store.io, files, try std.Io.Dir.path.join(store.a, &.{ store.unpacked, remote.hash }));
         }
         try Io.Dir.cwd().deleteTree(store.io, scratch);
         return true;
@@ -366,7 +366,7 @@ pub const Store = struct {
         const held = zig_store.hashTree(io, store.a, root) catch |err| try say.fail(io, "{s} holds no package Zig can hash ({t}): remove it, and bay fetches the pin again", .{ archive_path, err });
         if (!std.mem.eql(u8, held.hash, hash)) try say.fail(io, "{s} holds a package whose content hashes to {s}, not {s}, its name: every build that reads it refuses the pin. Remove it, and bay fetches the pin again", .{ archive_path, held.hash, hash });
         try tree.markExecutables(io, store.a, root);
-        try Io.Dir.cwd().rename(root, Io.Dir.cwd(), destination, io);
+        try dirs.settle(io, root, destination);
         if (root.len != partial.len) try Io.Dir.cwd().deleteTree(io, partial);
         return destination;
     }

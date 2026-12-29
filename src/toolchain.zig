@@ -210,9 +210,8 @@ fn install(io: Io, a: std.mem.Allocator, client: *download.Client, version: []co
     try unpack(io, a, archive, tree);
     const root = try std.Io.Dir.path.join(a, &.{ tree, try onlyDirectory(io, a, tree, file) });
     if (!try exists(io, try std.Io.Dir.path.join(a, &.{ root, executable }))) try say.fail(io, "{s} holds no {s}", .{ file, executable });
-    Io.Dir.rename(.cwd(), root, .cwd(), home, io) catch |err| switch (err) {
-        // Windows answers AccessDenied where POSIX answers DirNotEmpty.
-        error.DirNotEmpty, error.AccessDenied => if (try exists(io, home))
+    dirs.settle(io, root, home) catch |err| switch (err) {
+        error.DirNotEmpty => if (try exists(io, home))
             try say.fail(io, "{s} is in the way: it is not a whole Zig {s}; remove it", .{ home, version })
         else
             return err,

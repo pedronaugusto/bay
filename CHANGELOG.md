@@ -54,6 +54,8 @@
   build does.
 - A package with a link whose target holds a name longer than a file system's names may be is unpacked and copied with
   that link as it is, one to nothing.
+- On Windows a package, a toolchain or a build just written is given its place once a scanner lets its files go, within
+  two seconds.
 - A prebuilt archive with a name Windows reads as a device is refused for all of them: `CONIN$`, `CONOUT$`, `COM0`,
   `LPT0`, the ports by a superscript digit, and any with spaces before its extension (`NUL .txt`) among them.
 

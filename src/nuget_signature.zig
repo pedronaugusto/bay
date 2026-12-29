@@ -224,7 +224,7 @@ fn buildInto(c: Context, prefix: []const u8, source: []const u8, zig: []const u8
         try say.relay(io, built.stderr.readForParse());
         try say.fail(io, "cloak's {s} did not build in {s}", .{ tool_name, source });
     }
-    try Io.Dir.rename(.cwd(), try std.Io.Dir.path.join(a, &.{ prefix, "bin", tool_name ++ program_ending }), .cwd(), tool, io);
+    try dirs.settle(io, try std.Io.Dir.path.join(a, &.{ prefix, "bin", tool_name ++ program_ending }), tool);
     return tool;
 }
 

@@ -2,7 +2,16 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
+const airlock = @import("airlock");
 const say = @import("say.zig");
+
+/// Gives what bay has just written at `from` the name `to`. Windows lets no name go while a
+/// scanner holds a file under it, and a new one is scanned: the move is tried again for a while.
+/// Nothing is synced: what is lost with the machine is fetched or built again.
+pub fn settle(io: Io, from: []const u8, to: []const u8) Io.Dir.RenameError!void {
+    const options: airlock.RenameOptions = .{};
+    return airlock.renameUnsynced(io, .cwd(), from, .cwd(), to, options.busy_deadline);
+}
 
 /// bay's data directory, for its install records, build copies and Zig
 /// toolchains: `$XDG_DATA_HOME/bay` (`xdg`), else `~/.local/share/bay`, or

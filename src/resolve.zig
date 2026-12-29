@@ -11,6 +11,7 @@
 //! each by name and fingerprint.
 const std = @import("std");
 const airlock = @import("airlock");
+const dirs = @import("dirs.zig");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const manifest = @import("manifest.zig");
@@ -560,7 +561,7 @@ fn materialize(input: Input, source: []const u8, directory: []const u8, rewrites
         try Io.Dir.cwd().writeFile(input.io, .{ .sub_path = manifest_path, .data = text });
     }
     try Io.Dir.cwd().deleteTree(input.io, directory);
-    try Io.Dir.cwd().rename(partial, Io.Dir.cwd(), directory, input.io);
+    try dirs.settle(input.io, partial, directory);
 }
 
 /// Copies a package's files from `from` to `to`, leaving out what building and

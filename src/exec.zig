@@ -73,7 +73,7 @@ fn build(c: install.Context, data: []const u8, key: []const u8, found: install.S
         else => try say.fail(c.io, "could not replace {s}, which a run of it may hold: {t}", .{ kept, err }),
     };
     try Io.Dir.cwd().createDirPath(c.io, std.Io.Dir.path.dirname(kept).?); // safe: `kept` is in bay's data directory
-    try Io.Dir.rename(.cwd(), stage, .cwd(), kept, c.io);
+    try dirs.settle(c.io, stage, kept);
     return 0;
 }
 
