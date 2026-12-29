@@ -654,6 +654,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay pin [--dry-run] <dependency> <version>` | Move the package onto the release of a dependency or a tool: pinned, named in the CHANGELOG, committed, checked and pushed; released when `[Unreleased]` held entries before, unless GitHub's runs prove its releases: `bay release` follows once theirs are green |
 | `bay locate [--dev]` | The package's directory, or its development build's root |
 | `bay fetch` | Fetch what both builds take on this host, lazy dependencies their configuration asks for included, and the packages the tools are built from |
+| `bay clean [--global] [--zig] [--dry-run]` | Remove what bay can make or fetch again, each thing named with its size: the package's `.zig-cache/bay`; or, with `--global`, the caches bay keeps for every package, and with `--zig`, the Zigs it installed that nothing here names |
 | `bay install [--prefix <dir>] [--name <name>] [--force] [<url or dir>]` | Build a package's programs (ReleaseSafe) into `<dir>/bin`, `~/.local/bin` by default; with no source, the package here |
 | `bay install --list` | What bay installed, and from where |
 | `bay install --update [name...]` | Reinstall each from its recorded branch, or at the newest release on its tag's line |

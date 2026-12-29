@@ -11,6 +11,9 @@
 - `.policy` in a package's build.zig.zon says what it lets in. Its `.advisories` are those `bay audit` lets pass, each with a
   reason and the last day it holds. With its `.release_age`, in days, no younger release is chosen by `add`, `update`,
   `upgrade` or `outdated`.
+- `bay clean` removes the package's `.zig-cache/bay` and says how much it was. `--global` empties the caches bay keeps for
+  every package, `--zig` removes the Zigs it installed that nothing here names, `--dry-run` only counts. The list of
+  installs, a release waiting for its push and Zig's own cache stay.
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
 - A git bay runs against a remote is no longer waited for in silence: after ten seconds, and each minute from then on,
@@ -18,6 +21,8 @@
 
 ### Changed
 
+- `clean` is a command of bay's: a step of that name in a package's build is run with `bay build clean` or
+  `bay dev clean`.
 - `bay vendor` brings a package with no manifest itself, where Zig fetched it and waited for good on a connection gone
   silent.
 - A dependency's `.hash` is one Zig writes: at most 110 characters of letters, digits, `-`, `_`, `+` and `.`. Its name and

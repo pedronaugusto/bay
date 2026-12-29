@@ -153,8 +153,9 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   installed and nothing recorded. What it built is kept by what it was built from (a package's hash, the program's Zig),
   so the same release runs again without a build, until `bay clean --global`. A directory is built each time, as it may
   have changed.
-- `bay clean` removes what bay can make again and says how much it was: the package's `.zig-cache/bay`; with `--global`
-  the caches of bay's data directory; with `--zig` each installed Zig but the one the package names. Never a record of
+- `bay clean` removes what bay can make again and says how much it was: the package's `.zig-cache/bay`; with `--global`,
+  in its place, the caches of bay's data directory; with `--zig` each installed Zig but those the package, its workspace
+  and bay itself name. The locks in them stay, as another bay may hold one. Never a record of
   an install, a release waiting for its push, a manifest, `zig-pkg` or Zig's own cache.
 
 ## What a package allows: `.policy`

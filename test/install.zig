@@ -67,6 +67,43 @@ test "an install of a name recorded under another prefix is refused, naming that
     try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ "second", program }), .{});
 }
 
+test "bay clean empties the package's cache or the machine's, and leaves the installs, the Zig in use and the manifest" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.package("lib", "lib", "0.1.0", "", &.{}, "");
+    try f.application("app", try f.pin("lib", "lib"), &.{}, "pub fn main() void {}");
+    try std.testing.expect(succeeded(try f.bay("app", &.{"build"})));
+    const before = try manifestOf(&f, "app");
+    try f.write("app", ".zig-cache/bay/left/file", "0123456789");
+    const counted = try f.bay("app", &.{ "clean", "--dry-run" });
+    try std.testing.expect(succeeded(counted));
+    try std.testing.expect(std.mem.find(u8, counted.stderr, "would be removed") != null);
+    try f.tmp.dir.access(f.io, "app/.zig-cache/bay/left/file", .{});
+    const cleaned = try f.bay("app", &.{"clean"});
+    try std.testing.expect(succeeded(cleaned));
+    try std.testing.expect(std.mem.find(u8, cleaned.stdout, ".zig-cache") != null);
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, "app/.zig-cache/bay/left", .{}));
+    try std.testing.expectEqualStrings(before, try manifestOf(&f, "app"));
+    // It builds again, and an install outlives the caches it was built in.
+    try std.testing.expect(succeeded(try f.bay("app", &.{"build"})));
+    try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", try std.fs.path.join(f.a, &.{ f.root, "prefix" }) })));
+    try f.write(try f.dataDir(&.{"history"}), "x.git/HEAD", "ref: refs/heads/main\n");
+    try f.write(try f.dataDir(&.{ "zig", "0.17.0" }), "zig", "");
+    const kept = try f.dataDir(&.{ "zig", @import("builtin").zig_version_string });
+    try f.write(kept, "mark", "");
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "clean", "--global", "--zig" })));
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try f.dataDir(&.{ "history", "x.git" }), .{}));
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try f.dataDir(&.{ "zig", "0.17.0" }), .{}));
+    try f.tmp.dir.access(f.io, try std.fs.path.join(f.a, &.{ kept, "mark" }), .{});
+    const program = if (@import("builtin").os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app";
+    try f.tmp.dir.access(f.io, program, .{});
+    try std.testing.expect(std.mem.find(u8, (try f.bay(".", &.{ "install", "--list" })).stdout, "app") != null);
+    // Outside a package there is nothing of a package's to clean.
+    try std.testing.expect(refused(try f.bay(".", &.{"clean"})));
+}
+
 test "an update of an install replaces no file bay did not install" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

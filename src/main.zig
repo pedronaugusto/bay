@@ -34,6 +34,7 @@ const intake = @import("intake.zig");
 const network = @import("network.zig");
 const takes = @import("takes.zig");
 const document = @import("document.zig");
+const clean = @import("clean.zig");
 const ensign = @import("ensign");
 
 /// bay's command line: what each command takes, its help and completions,
@@ -60,6 +61,7 @@ pub const Cli = struct {
         list,
         locate: Developed,
         fetch,
+        clean: Clean,
         new: New,
         init,
         install: install.Args,
@@ -97,6 +99,7 @@ pub const Cli = struct {
             .vendor = .{ .help = "Every package the graph and each tool's read and the builds take on this host, into zig-pkg, for building offline; with --all-hosts, every package any host's build may ask for" },
             .list = .{ .help = "Every list, with its pins" },
             .fetch = .{ .help = "Fetch what both builds take on this host: their dependencies, the lazy ones their configuration asks for, and the packages the tools are built from" },
+            .clean = .{ .help = "Remove what bay can make or fetch again, and say how much it was: here, the package's .zig-cache/bay" },
             .init = .{ .help = "Make the package here one bay develops, adding only what is missing; zig init first where there is no package" },
             .version = .{ .help = "The version of bay" },
             .fix = .{ .help = "Rewrite the sources as the build's `fix` step does (preflight's: glint's fixes, the Zig release's deprecations among them), again until a pass changes nothing; the arguments go to zig build" },
@@ -266,6 +269,17 @@ const Tree = struct {
 const Vendor = struct {
     all_hosts: bool = false,
     pub const spec: ensign.Spec(@This()) = .{ .options = .{ .all_hosts = .{ .help = "Every package any host's build may ask for, lazy ones included, so every host builds from the bundle" } } };
+};
+
+const Clean = struct {
+    global: bool = false,
+    zig: bool = false,
+    dry_run: bool = false,
+    pub const spec: ensign.Spec(@This()) = .{ .options = .{
+        .global = .{ .help = "Not the package's, but the caches bay keeps for every package: histories, prebuilts, what installs are built in" },
+        .zig = .{ .help = "The Zigs bay installed that neither this package, its workspace nor bay itself names; one another package names is installed again when it builds" },
+        .dry_run = .{ .help = "Say what would be removed; remove nothing" },
+    } };
 };
 
 /// A command that can look at the development build too.
@@ -465,6 +479,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         .init => return initCommand(io, a, try toolchain.unpinned(io, a, environ)),
         .new => |n| return newCommand(io, a, try toolchain.unpinned(io, a, environ), n.name),
         .man => |args| return manual(io, a, args),
+        .clean => |args| return clean.command(io, a, environ, try packageHere(io, a), .{ .global = args.global, .zig = args.zig, .dry_run = args.dry_run }),
         // Global: anywhere, as cargo install is.
         .install, .uninstall => {
             const here = try packageHere(io, a);
@@ -500,7 +515,7 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         .dev => |args| zigBuild(env, .development, &.{}, args.args),
         .fix => |args| fix(env, args.args),
         .step => |args| step(env, args.name, args.args),
-        .init, .new, .install, .uninstall, .man, .version, .completions, .release, .pin => unreachable, // unreachable: answered above
+        .init, .new, .install, .uninstall, .man, .clean, .version, .completions, .release, .pin => unreachable, // unreachable: answered above
     };
 }
 
@@ -1720,6 +1735,7 @@ test {
     _ = network;
     _ = takes;
     _ = document;
+    _ = clean;
     _ = @import("policy.zig");
     _ = @import("download.zig");
     _ = @import("proxy.zig");

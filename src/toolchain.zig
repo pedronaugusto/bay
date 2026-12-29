@@ -36,6 +36,12 @@ const oldest: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 0 };
 /// ziglang.org on first use; else `unpinned`.
 pub fn forPackage(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, package: []const u8) ![]const u8 {
     if (environ.get("ZIG")) |zig| return zig;
+    const version = try versionFor(io, a, package) orelse return unpinned(io, a, environ);
+    return path(io, a, environ, version);
+}
+
+/// The version of Zig the manifest in `package` names, one bay builds with; null where it names none.
+pub fn versionFor(io: Io, a: std.mem.Allocator, package: []const u8) !?[]const u8 {
     const manifest_path = try std.Io.Dir.path.join(a, &.{ package, "build.zig.zon" });
     const text = (try intake.readFile(io, Io.Dir.cwd(), manifest_path, a, .fromRaw(1 << 20))).readForParse();
     const parsed = manifest.parse(a, try a.dupeSentinel(u8, text, 0)) catch |err| switch (err) {
@@ -43,11 +49,11 @@ pub fn forPackage(io: Io, a: std.mem.Allocator, environ: *const std.process.Envi
         error.AbsolutePath, error.NamedTwice => |refused| try say.fail(io, "{s}: {s}", .{ manifest_path, manifest.why(refused) }),
         error.OutOfMemory => |e| return e,
     };
-    const version = parsed.zig_version orelse parsed.minimum_zig_version orelse return unpinned(io, a, environ);
+    const version = parsed.zig_version orelse parsed.minimum_zig_version orelse return null;
     // bay resolves through what Zig 0.17 added: --fork, archived packages, the project's zig-pkg.
     const named = std.SemanticVersion.parse(version) catch try say.fail(io, "{s}: {s} is not a Zig version", .{ manifest_path, version });
     if (named.order(oldest) == .lt) try say.fail(io, "{s} names Zig {s}; bay builds with Zig {f} or newer: raise .minimum_zig_version", .{ manifest_path, version, oldest });
-    return path(io, a, environ, version);
+    return version;
 }
 
 /// The Zig for what names none, such as a package not made yet: `ZIG` when
