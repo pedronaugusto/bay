@@ -635,6 +635,30 @@ pub fn copyPaths(io: Io, a: std.mem.Allocator, from: []const u8, to: []const u8,
     }
 }
 
+test "a link to a name longer than any, or to nothing, is copied as the link it is" {
+    // Not every account may make a link on Windows.
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "from/folder");
+    const past: [256]u8 = @splat('n');
+    const links = [_][2][]const u8{ .{ "long", &past }, .{ "under", "folder/" ++ &past ++ "/x" }, .{ "none", "missing" }, .{ "there", "folder" } };
+    for (links) |link| try tmp.dir.symLink(io, link[1], try a.print("from/{s}", .{link[0]}), .{});
+    const where = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try copyTree(io, a, try std.Io.Dir.path.join(a, &.{ where, "from" }), try std.Io.Dir.path.join(a, &.{ where, "to" }));
+    var copy = try tmp.dir.openDir(io, "to", .{});
+    defer copy.close(io);
+    for (links) |link| {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        try std.testing.expectEqualStrings(link[1], buffer[0..try intake.readLink(copy, io, link[0], &buffer)]);
+        try std.testing.expectEqual(std.mem.eql(u8, link[0], "there"), try tree.leadsToDirectory(io, copy, link[0]));
+    }
+}
+
 test "a copy of the paths git lists holds those that are there, a folder it lists whole, and nothing else" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

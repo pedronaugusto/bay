@@ -350,7 +350,7 @@ test "a folder that is a link is found on a path" {
     try std.testing.expect(!try throughLink(io, tmp.dir, "missing/inner"));
 }
 
-test "a link to a name longer than any is kept as one to nothing, as a tree is written and as it is copied" {
+test "a link to a name longer than any is written as one to nothing" {
     // Not every account may make a link on Windows.
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const io = std.testing.io;
@@ -370,14 +370,9 @@ test "a link to a name longer than any is kept as one to nothing, as a tree is w
     try writeLinks(io, from, links.items);
     try std.testing.expect(!try throughLink(io, from, "folder/" ++ &past));
 
-    const where = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const to = try std.Io.Dir.path.join(a, &.{ where, "to" });
-    try @import("resolve.zig").copyTree(io, a, try std.Io.Dir.path.join(a, &.{ where, "from" }), to);
-    var copy = try Io.Dir.cwd().openDir(io, to, .{});
-    defer copy.close(io);
     for (links.items) |link| {
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-        try std.testing.expectEqualStrings(link.target.text, buffer[0..try intake.readLink(copy, io, link.path, &buffer)]);
-        try std.testing.expectEqual(std.mem.eql(u8, link.path, "there"), try leadsToDirectory(io, copy, link.path));
+        try std.testing.expectEqualStrings(link.target.text, buffer[0..try intake.readLink(from, io, link.path, &buffer)]);
+        try std.testing.expectEqual(std.mem.eql(u8, link.path, "there"), try leadsToDirectory(io, from, link.path));
     }
 }

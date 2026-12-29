@@ -3,6 +3,7 @@
   "rules": [
     {"id": "A004", "level": "gate"}
   ],
+  "test_support": ["src/packages_fixture.zig"],
   "seams": [
     {
       "file": "src/intake.zig",
