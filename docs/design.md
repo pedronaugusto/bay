@@ -132,6 +132,89 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
 - `bay update` follows a recorded ref: a branch to its head, a release tag to the newest release on its line; a new
   line is `bay add` at its tag.
 
+## The command line
+
+- What holds for a whole run is an option before the command, one spelling over all of them, never a flag a command has
+  of its own: `--locked` (no manifest changes), `--offline` (no network is reached), `--json` (the result as one
+  document), and which members it runs in, `--workspace`, `--package NAME`, `--exclude NAME`. `--locked`, `--offline`
+  and `--json` are taken after the command too. A command one of them has no meaning for refuses it by name before it
+  does anything, so an option is never silently nothing.
+- **Members are chosen, then ordered.** `--package` names some and implies the workspace; `--workspace` with `--exclude`
+  takes all but some. The order is the workspace's, less the members left out: one chosen runs without waiting for one
+  that was not. A name no member has is refused before any runs. A release takes no choice, as which members it releases
+  is what changed since their last.
+- **`--json` writes one document, on one line of stdout,** and every note stays on stderr. Each has `form`, a number
+  raised when a field is removed or changes meaning (a new field raises nothing), `command`, and the `package` it is of.
+  In a workspace each member writes its own line, so the whole is JSON Lines, in the order the members ended. A command
+  that fails before its result writes no document. One computation feeds the text and the document (`src/document.zig`
+  has every type), so they cannot disagree. `list`, `tree`, `outdated`, `licenses` and `audit` have one; `bay sbom` is a
+  document already, in another's form.
+- `bay exec <source> [args]` builds a program as `bay install` does and runs it from bay's data directory, with nothing
+  installed and nothing recorded. What it built is kept by what it was built from (a package's hash, the program's Zig),
+  so the same release runs again without a build, until `bay clean --global`. A directory is built each time, as it may
+  have changed.
+- `bay clean` removes what bay can make again and says how much it was: the package's `.zig-cache/bay`; with `--global`
+  the caches of bay's data directory; with `--zig` each installed Zig but the one the package names. Never a record of
+  an install, a release waiting for its push, a manifest, `zig-pkg` or Zig's own cache.
+
+## What a package allows: `.policy`
+
+One field of the manifest says what the package lets in, each part checked by the command whose subject it is:
+
+    .policy = .{
+        .release_age = 7,
+        .sources = .{ "https://github.com/owner", "https://codeberg.org/owner/repo" },
+        .licenses = .{ "MIT", "Apache-2.0 WITH LLVM-exception" },
+        .unlicensed = .{ .{ .package = "table", .reason = "public domain, says its README" } },
+        .advisories = .{ .{ .id = "GHSA-xxxx-xxxx-xxxx", .reason = "bay never parses XML", .until = "2027-03-01" } },
+    }
+
+- It is the root's alone, as `.overrides` is: a dependency's policy is its own development's. Zig ignores it. A name in
+  it bay does not know is refused, as a misspelt limit would limit nothing.
+- `release_age`, in days, leaves out of every choice bay makes (`add` of a repository, `update`, `upgrade`, `outdated`)
+  a release whose tag is younger. The age is the tag's own date, or the commit's for a light tag, as git records it: a
+  date its author writes, so it holds against haste and not against a forger. A tag named by hand is taken as named, and
+  what a manifest pins already is selected as ever.
+- `sources` is held where a package is loaded, before a byte of it is fetched, whether or not it is here already, so the
+  answer is no accident of a cache. An entry covers a URL at a whole step of its path: `https://github.com/owner` is not
+  `https://github.com/owner-two`. A mirror changes nothing here: the URL pinned is what is asked about.
+- `licenses` is held by `bay licenses`, which then fails naming what is not allowed. An expression is allowed as SPDX
+  reads it: one side of an `OR`, both of an `AND`. A package whose licence bay cannot read is allowed by name, with a
+  reason, never by the lack of a finding.
+- `advisories` accepts one for this package, with why and until when, both required: past its day `bay audit` fails on it
+  again and says the acceptance ended. An accepted one is still said, and one that accepts nothing is named, so it can
+  be removed.
+
+## Reaching a network
+
+`src/network.zig` is the one place that says how bay reaches one, for its own requests, the gits it runs and what it
+hands Zig: whether at all, for how long, from where and as whom. Its settings are the environment's, as `BAY_JOBS` is,
+since they are a machine's and no package's; children inherit them, so a member's bay and a step that runs bay keep to
+them.
+
+- **Whether** (`--offline`, `BAY_OFFLINE`): a request, or a git that would read a remote, is refused by what it was for,
+  at once. Zig has no such switch: where bay reaches a network differently than Zig would, the build is configured first
+  with proxies nothing listens at in Zig's environment, bay brings what Zig then says it lacks (or, offline, names it),
+  and the build itself runs in the environment it was given, needing nothing.
+- **For how long** (`BAY_NETWORK_TIMEOUT`, seconds, 900): what one request, or one git, may take in all; a silence is
+  given up at 60 s, or at the whole bound where that is less. A git that is still waiting after 10 s says for which
+  remote and until when, and again each minute, since git says nothing itself.
+- **From where** (`BAY_MIRROR`, `<prefix>=<prefix>` pairs parted by spaces): a URL under the first is asked for under the
+  second. The pin, its hash, its digest and its publisher's signature are what they were, and held as ever.
+- **As whom** (`BAY_TOKEN_<HOST>`, the host's dots as `_` and its hyphens as `__`): one host's token, `user:password` for
+  Basic or a bearer token as it is. It goes to that host over https, in a header: never in a URL, an argument, a message,
+  a file or a cache's name. A redirect leaves it behind, wherever it leads, so a git given one follows none. Zig is never
+  given one: bay brings what needs it. Plain http to the loopback is the one exception, for a server on the same machine.
+
+## An SBOM: `bay sbom`
+
+`bay sbom [--dev]` writes CycloneDX 1.6 as JSON, of what `bay licenses [--dev]` lists. CycloneDX rather than SPDX 2.3, as
+bay can fill every field it writes: SPDX asks for the moment and a unique address of the document, which make two runs
+differ, and for a download location in a grammar a Zig URL has no exact form in. The document has no serial number and no
+timestamp, both optional, so one graph gives the same bytes tomorrow. Zig's package hash is no algorithm the format names,
+so it is the property `bay:zig:hash`; a prebuilt's SHA-256 is a `hashes` entry. A licence bay read is an SPDX expression;
+one it could not is left out, never guessed.
+
 ## Seeing and checking
 
 `bay tree` (`--why`, `--duplicates`), the package's graph and then each tool's; `--locked` refuses to change a manifest
