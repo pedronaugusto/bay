@@ -715,7 +715,7 @@ fn built(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, bef
     // The lazy packages the build asks for are known only once it is listed with the same arguments.
     if ((try bringTaken(builds, where)).count() != 0) _ = try listingOf(env, parsed, builds, where, before, after);
     const argv = try buildArgv(env, parsed, builds, where, before, after);
-    var child = std.process.spawn(env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = env.environ }) catch |err|
+    var child = std.process.spawn(env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = try network.withoutTokens(env.a, env.environ) }) catch |err|
         try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
     return say.exited(env.io, env.zig, try child.wait(env.io));
 }

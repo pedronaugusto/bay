@@ -20,6 +20,10 @@ pub const offline_variable = "BAY_OFFLINE";
 /// `https://github.com=https://mirror.example.org/github`. The first that covers a URL is taken.
 pub const mirror_variable = "BAY_MIRROR";
 
+/// What the variable that holds one host's token starts with: `BAY_TOKEN_GIT_EXAMPLE_ORG` is
+/// git.example.org's (`tokenName`).
+pub const token_prefix = "BAY_TOKEN_";
+
 /// The bound where `timeout_variable` sets none: an archive of hundreds of megabytes over a slow
 /// link, and no longer. A connection gone silent ends in no error of its own, and what waits on
 /// it would wait for good.
@@ -40,6 +44,9 @@ pub const Settings = struct {
     offline: bool = false,
     /// The pairs of `mirror_variable`, each one bay can use.
     mirror: []const u8 = "",
+    /// The environment that holds a token; null where none does. A token is read where it is sent,
+    /// and kept nowhere else.
+    tokens: ?*const std.process.Environ.Map = null,
 
     /// What `environ` sets; a value bay cannot use is said, by its variable, and refused.
     pub fn read(io: Io, environ: *const std.process.Environ.Map) say.Failure!Settings {
@@ -50,6 +57,12 @@ pub const Settings = struct {
         const seconds = environ.get(timeout_variable) orelse "";
         if (seconds.len != 0) settings.timeout = timeoutOf(seconds) orelse
             try say.fail(io, "{s} is the seconds one request or one git may take, from 1 to {d}, and not {s}", .{ timeout_variable, most_seconds, seconds });
+        // Only the variable is named: what is wrong with a token is no reason to print it.
+        for (environ.keys(), environ.values()) |name, token| if (isToken(name) and token.len != 0) {
+            for (token) |byte| if (byte <= ' ' or byte >= 0x7f)
+                try say.fail(io, "{s} holds a space or a byte that is not printable ASCII, which no token has", .{name});
+            settings.tokens = environ;
+        };
         settings.mirror = environ.get(mirror_variable) orelse "";
         var given = settings.pairs();
         var number: usize = 1;
@@ -99,32 +112,128 @@ pub const Settings = struct {
         return url;
     }
 
+    /// What bay says it is to the host of `url`, where it is asked (`place`): the value of an
+    /// `Authorization` header, of that host's token. Null where the host has none, and for a URL
+    /// whose request others could read: only https is asked as anyone, and http on this machine
+    /// alone. It is for the request to `url` and no other: not for one a redirect leads to.
+    pub fn authorization(settings: Settings, a: std.mem.Allocator, url: []const u8) error{OutOfMemory}!?[]const u8 {
+        const environ = settings.tokens orelse return null;
+        const parts = prefix.Parts.of(prefix.bare(url)) orelse return null;
+        const port: u16 = if (std.ascii.eqlIgnoreCase(parts.scheme, "https")) 443 else if (std.ascii.eqlIgnoreCase(parts.scheme, "http") and onLoopback(parts.host)) 80 else return null;
+        const token = environ.get(try tokenName(a, parts.host, port) orelse return null) orelse return null;
+        if (token.len == 0) return null;
+        // No bearer token has a colon in it (RFC 6750), and Basic's user and password are parted by one.
+        if (std.mem.findScalar(u8, token, ':') == null) return try a.print("Bearer {s}", .{token});
+        const encoder = std.base64.standard.Encoder;
+        const encoded = try a.alloc(u8, encoder.calcSize(token.len));
+        return try a.print("Basic {s}", .{encoder.encode(encoded, token)});
+    }
+
     /// Refuses to leave `url`, which bay could not bring itself, to Zig's own fetch where that
-    /// would ask another host than bay does.
+    /// would ask another host than bay does, or ask as no one.
     pub fn leave(settings: Settings, io: Io, a: std.mem.Allocator, url: []const u8) !void {
         const placed = try settings.place(a, url);
-        if (std.mem.eql(u8, placed, url)) return;
+        if (std.mem.eql(u8, placed, url)) {
+            if (try settings.authorization(a, url) == null) return;
+            try say.fail(io, "{s} could not be brought with its host's token, and Zig, which is given none, is not left to fetch it; bay brings a repository with git, at a tag, a branch or a commit after #", .{url});
+        }
         try say.fail(io, "{s} could not be brought from {s}, where {s} has it asked for, and Zig, which knows no mirror, is not left to fetch it; bay brings a repository with git, at a tag, a branch or a commit after #", .{ url, placed, mirror_variable });
+    }
+
+    /// What is said after why bay could not bring `url` itself: that Zig fetches it, unless it is
+    /// not left to (`leave`), which says so next.
+    pub fn next(settings: Settings, a: std.mem.Allocator, url: []const u8) error{OutOfMemory}![]const u8 {
+        const zigs = std.mem.eql(u8, try settings.place(a, url), url) and try settings.authorization(a, url) == null;
+        return if (zigs) "; Zig fetches it" else "";
     }
 
     /// Whether bay reaches a network otherwise than Zig would, so that Zig is to fetch nothing
     /// itself: bay brings what a build takes, or says what is not here.
     pub fn apart(settings: Settings) bool {
-        return settings.offline or settings.mirror.len != 0;
+        return settings.offline or settings.mirror.len != 0 or settings.tokens != null;
     }
 
-    /// The environment of a Zig that only configures or unpacks: `environ`, and where bay
-    /// reaches a network otherwise (`apart`) with proxies at which nothing listens. Zig 0.17 has
-    /// no way to be told to fetch nothing, and reaches no host but through the proxy it is given.
+    /// The environment of a Zig that only configures or unpacks: `environ` without tokens
+    /// (`withoutTokens`), and where bay reaches a network otherwise (`apart`) with proxies at which
+    /// nothing listens. Zig 0.17 has no way to be told to fetch nothing, and reaches no host but
+    /// through the proxy it is given.
     pub fn forZig(settings: Settings, a: std.mem.Allocator, environ: *const std.process.Environ.Map) error{OutOfMemory}!*const std.process.Environ.Map {
         if (!settings.apart()) return environ;
         const closed = try a.create(std.process.Environ.Map);
-        closed.* = try environ.clone(a);
+        closed.* = try (try withoutTokens(a, environ)).clone(a);
         for ([_][]const u8{ "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY" }) |name| try closed.put(name, nowhere);
         for ([_][]const u8{ "no_proxy", "NO_PROXY" }) |name| _ = closed.swapRemove(name);
         return closed;
     }
+
+    /// The environment of a Zig a package is left to (`leave`), which fetches what that package
+    /// depends on along with it. A host with a token refuses that Zig, which bay then says; a
+    /// host a mirror stands for would answer it, so with a mirror it reaches none, as offline.
+    pub fn forFetch(settings: Settings, a: std.mem.Allocator, environ: *const std.process.Environ.Map) error{OutOfMemory}!*const std.process.Environ.Map {
+        return if (settings.offline or settings.mirror.len != 0) settings.forZig(a, environ) else withoutTokens(a, environ);
+    }
 };
+
+/// `environ` for a program that is no bay: a build runs what its packages wrote, and a token is for
+/// a host and none of them.
+pub fn withoutTokens(a: std.mem.Allocator, environ: *const std.process.Environ.Map) error{OutOfMemory}!*const std.process.Environ.Map {
+    for (environ.keys()) |name| {
+        if (isToken(name)) break;
+    } else return environ;
+    const plain = try a.create(std.process.Environ.Map);
+    plain.* = try environ.clone(a);
+    for (environ.keys()) |name| if (isToken(name)) {
+        _ = plain.swapRemove(name);
+    };
+    return plain;
+}
+
+/// Whether the variable `name` holds a token; in any case, as Windows has one.
+fn isToken(name: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(name, token_prefix);
+}
+
+/// The variable of the token of `host`, as a URL writes it, `port` being its scheme's own: a dot is
+/// `_`, a hyphen `__`, and a port that is another follows after `_`, so git.example-two.org:8443 is
+/// `BAY_TOKEN_GIT_EXAMPLE__TWO_ORG_8443`. Null for a host two of which could have one name: one with
+/// a hyphen at a label's end, an empty label or another character, or whose last label is a number
+/// and which is no IPv4 address. An IPv6 address has none.
+fn tokenName(a: std.mem.Allocator, host: []const u8, port: u16) error{OutOfMemory}!?[]const u8 {
+    const colon = std.mem.findScalar(u8, host, ':') orelse host.len;
+    var name: std.ArrayList(u8) = .empty;
+    try name.appendSlice(a, token_prefix);
+    var labels = std.mem.splitScalar(u8, host[0..colon], '.');
+    var count: usize = 0;
+    var numbers: usize = 0;
+    var last_is_number = false;
+    while (labels.next()) |label| : (count += 1) {
+        if (label.len == 0 or label[0] == '-' or label[label.len - 1] == '-') return null;
+        if (count != 0) try name.append(a, '_');
+        last_is_number = true;
+        for (label) |byte| {
+            if (byte == '-') try name.appendSlice(a, "__") else if (std.ascii.isAlphanumeric(byte)) try name.append(a, std.ascii.toUpper(byte)) else return null;
+            if (!std.ascii.isDigit(byte)) last_is_number = false;
+        }
+        if (last_is_number) numbers += 1;
+    }
+    if (last_is_number and (count != 4 or numbers != 4)) return null;
+    if (colon == host.len) return name.items;
+    const digits = host[colon + 1 ..];
+    if (digits.len == 0) return null;
+    for (digits) |byte| if (!std.ascii.isDigit(byte)) return null;
+    const own = std.fmt.parseUnsigned(u16, digits, 10) catch return null;
+    if (own != port) try name.appendSlice(a, try a.print("_{d}", .{own}));
+    return name.items;
+}
+
+/// Whether `host`, as a URL writes it, is this machine: by an address, or by the one name that is
+/// never looked up elsewhere.
+fn onLoopback(host: []const u8) bool {
+    const name = host[0 .. std.mem.findScalar(u8, host, ':') orelse host.len];
+    if (std.ascii.eqlIgnoreCase(name, "localhost")) return true;
+    const address = std.Io.net.IpAddress.parse(name, 0) catch return false;
+    return address == .ip4 and address.ip4.bytes[0] == 127;
+}
 
 /// One pair of `mirror_variable`: what is under `of` is asked for under `at`.
 const Mirror = struct {
@@ -292,9 +401,86 @@ test "a URL is asked for under the first mirror that covers it, and the rest of 
         .{ "https://github.com/owner/../o/r", "https://github.com/owner/../o/r" },
     }) |case| try std.testing.expectEqualStrings(case[1], try settings.place(a, case[0]));
     try std.testing.expectError(error.Reported, settings.leave(io, a, "git+https://github.com/o/r"));
+    try std.testing.expectEqualStrings("", try settings.next(a, "git+https://github.com/o/r"));
+    try std.testing.expectEqualStrings("; Zig fetches it", try settings.next(a, "git+https://codeberg.org/o/r"));
     try settings.leave(io, a, "git+https://codeberg.org/o/r");
     for ([_][]const u8{ "https://github.com", "https://github.com=", "=https://a.org", "github.com=a.org", "https://github.com=https://me:secret@a.org", "https://github.com=file:///srv", "https://a.org=https://b.org x" }) |text| {
         try environ.put(mirror_variable, text);
+        try std.testing.expectError(error.Reported, Settings.read(io, &environ));
+    }
+}
+
+test "a token is its own host's, sent over https or on this machine, and named by a variable no other host has" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("KEPT", "1");
+    try std.testing.expect(try withoutTokens(a, &environ) == &environ);
+    try environ.put("BAY_TOKEN_GIT_EXAMPLE__TWO_ORG", "abc.DEF-1");
+    try environ.put("BAY_TOKEN_GIT_EXAMPLE__TWO_ORG_8443", "me:secret");
+    try environ.put("BAY_TOKEN_127_0_0_1", "here");
+    try environ.put("BAY_TOKEN_EMPTY_ORG", "");
+    const settings: Settings = try .read(io, &environ);
+    try std.testing.expect(settings.apart());
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "https://git.example-two.org/o/r", "Bearer abc.DEF-1" },
+        .{ "git+https://GIT.example-two.org:443/o/r?ref=v1#0", "Bearer abc.DEF-1" },
+        // RFC 7617's encoding of `me:secret`.
+        .{ "bay+https://git.example-two.org:8443/a.zip", "Basic bWU6c2VjcmV0" },
+        .{ "http://127.0.0.1:80/r", "Bearer here" },
+        .{ "http://127.0.0.1/r", "Bearer here" },
+        // Another host, another port, or a line others read.
+        .{ "https://git.example-two.org.evil.org/o/r", null },
+        .{ "https://example-two.org/o/r", null },
+        .{ "https://git.example-two.org:8444/o/r", null },
+        .{ "http://git.example-two.org/o/r", null },
+        .{ "http://127.0.0.1:8080/r", null },
+        .{ "https://git.example-two.org@evil.org/o/r", null },
+        .{ "https://evil.org\\@git.example-two.org/o/r", null },
+        .{ "https://git.example-two.org.:443/o/r", null },
+        .{ "git+ssh://git@git.example-two.org/o/r", null },
+        .{ "https://empty.org/", null },
+    }) |case| {
+        const said = try settings.authorization(a, case[0]);
+        if (case[1]) |expected| try std.testing.expectEqualStrings(expected, said.?) else try std.testing.expectEqual(null, said);
+    }
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "a-b.org", "BAY_TOKEN_A__B_ORG" },
+        .{ "localhost:8080", "BAY_TOKEN_LOCALHOST_8080" },
+        .{ "10.0.0.1:0443", "BAY_TOKEN_10_0_0_1" },
+        // Each would share its name with another host's, or is written as none may be.
+        .{ "a-.b", null },
+        .{ "a.-b", null },
+        .{ "a..b", null },
+        .{ "a_b.org", null },
+        .{ "a.8443", null },
+        .{ "10.0.0.1.8443", null },
+        .{ "a%2eb.org", null },
+        .{ "[::1]", null },
+        .{ "a.org:", null },
+        .{ "a.org:+443", null },
+        .{ "a.org:99999", null },
+    }) |case| {
+        const name = try tokenName(a, case[0], 443);
+        if (case[1]) |expected| try std.testing.expectEqualStrings(expected, name.?) else try std.testing.expectEqual(null, name);
+    }
+    // What a build runs sees none of them.
+    const plain = try withoutTokens(a, &environ);
+    try std.testing.expectEqual(1, plain.count());
+    try std.testing.expectEqualStrings("1", plain.get("KEPT").?);
+    const configuring = try settings.forZig(a, &environ);
+    try std.testing.expectEqual(null, configuring.get("BAY_TOKEN_127_0_0_1"));
+    try std.testing.expectEqualStrings(nowhere, configuring.get("https_proxy").?);
+    // Left to fetch a package of a host with no token, Zig reaches it.
+    const fetching = try settings.forFetch(a, &environ);
+    try std.testing.expectEqual(null, fetching.get("BAY_TOKEN_127_0_0_1"));
+    try std.testing.expectEqual(null, fetching.get("https_proxy"));
+    try std.testing.expectError(error.Reported, settings.leave(io, a, "https://git.example-two.org/o/r"));
+    try settings.leave(io, a, "https://example.org/o/r");
+    for ([_][]const u8{ "two words", "line\r\nx-more: 1", "caf\xc3\xa9" }) |token| {
+        try environ.put("BAY_TOKEN_EXAMPLE_ORG", token);
         try std.testing.expectError(error.Reported, Settings.read(io, &environ));
     }
 }

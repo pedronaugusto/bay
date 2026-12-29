@@ -244,7 +244,7 @@ pub const Store = struct {
             .placed => |kept| kept.tree,
             .not_here => return false,
             .declined => |why| {
-                try say.note(store.io, "{s}: {s}; Zig fetches it", .{ remote.url, why });
+                try say.note(store.io, "{s}: {s}{s}", .{ remote.url, why, try store.network.next(store.a, remote.url) });
                 return false;
             },
         };
@@ -284,7 +284,7 @@ pub const Store = struct {
         // Stopped at its deadline and tried again: Zig's fetch has no read timeout, and a
         // connection gone silent would hold the build for good.
         const tries = store.network.tries();
-        const result = intake.runTries(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .environ_map = try store.network.forZig(store.a, store.environ), .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
+        const result = intake.runTries(store.a, store.io, .{ .argv = &.{ store.zig, "build", "--fetch", "--pkg-dir", destination }, .cwd = .{ .path = scratch }, .environ_map = try store.network.forFetch(store.a, store.environ), .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
             error.Timeout => try say.fail(store.io, "{s} build --fetch of {s} did not finish within {f}, the last of {d} tries", .{ store.zig, remote.url, store.network.timeout, tries.len }),
             else => try say.fail(store.io, "could not run {s} build --fetch: {t}", .{ store.zig, err }),
         };

@@ -319,6 +319,20 @@ cache, so the pin is the hash Zig gives the same commit over https, and every bu
 the package there. `git+file://` works the same for a repository on disk. Tags,
 `update` and `outdated` read such a remote through git too.
 
+Over https, a host's token is read from the environment, where a job has its secrets. The variable is `BAY_TOKEN_` and
+the host in capitals, a dot as `_`, a hyphen as `__`, and a port that is not https's own after another `_`:
+
+```sh
+export BAY_TOKEN_GIT_EXAMPLE_ORG="$SECRET"          # https://git.example.org
+export BAY_TOKEN_MY__FORGE_ORG_8443="user:password" # https://my-forge.org:8443
+```
+
+One with a colon is a user and password, as GitHub asks of git (`x-access-token:<token>`); any other is sent as a bearer
+token. It goes with requests to that host alone, repositories, archives and prebuilts, and never over plain http, but to
+this machine. A redirect leaves it behind: bay follows one without it, and git follows none, so pin a repository at the
+URL its host answers at. bay writes it nowhere, prints it nowhere and takes it out of the environment of Zig's builds and
+of the programs it runs. Zig's own fetch has no token, so what bay cannot bring with one is refused.
+
 ## Reaching a network
 
 How bay reaches a network is a machine's affair, so it is set in the environment, and holds for
@@ -797,7 +811,8 @@ bay decides what Zig builds with, and Zig builds it. It has no registry, as a pa
 the URL it is fetched from, and no lock file, as each manifest pins what it was made with
 and selection gives one answer from those pins. It installs programs from their source,
 never a built one. What a package's CI runs is that package's: bay reads what the runs
-proved and dispatches one run after a train. It keeps no token and no key of its own.
+proved and dispatches one run after a train. It reads a token from the environment where
+a host asks for one, and keeps no token and no key of its own.
 
 ## Platforms
 

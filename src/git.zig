@@ -398,10 +398,61 @@ pub const Fetched = struct { url: []const u8, hash: []const u8 };
 const Asked = struct { url: []const u8, environ: *const std.process.Environ.Map };
 
 /// `repository`, a package's, as the machine's settings have it reached (network.zig): from the
-/// mirror that stands for it. What is recorded of it, and shown, is the repository.
+/// mirror that stands for it, and as whoever that host's token says. The token is a header set for
+/// this one URL, in the environment of this one git: in no argument, which every program on the
+/// machine may read, and in no repository's configuration. A git that carries it follows no
+/// redirect, as it would take the header along, and traces it to no one. What is recorded of the
+/// repository, and shown, is the repository.
 fn askedOf(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8) !Asked {
     const settings: network.Settings = try .read(io, environ);
-    return .{ .url = try settings.place(a, repository), .environ = environ };
+    const url = try settings.place(a, repository);
+    const authorization = try settings.authorization(a, url) orelse return .{ .url = url, .environ = environ };
+    const known = try a.create(std.process.Environ.Map);
+    known.* = try environ.clone(a);
+    try configure(a, known, &.{
+        .{ try a.print("http.{s}.extraHeader", .{url}), try a.print("Authorization: {s}", .{authorization}) },
+        .{ try a.print("http.{s}.followRedirects", .{url}), "false" },
+    });
+    try known.put("GIT_TRACE_REDACT", "1");
+    return .{ .url = url, .environ = known };
+}
+
+/// Adds `settings`, each a name of git's configuration and its value, to what `environ` gives a git:
+/// after whatever it gives already, as git takes the last.
+fn configure(a: std.mem.Allocator, environ: *std.process.Environ.Map, settings: []const [2][]const u8) !void {
+    var set: u32 = std.fmt.parseInt(u16, environ.get("GIT_CONFIG_COUNT") orelse "", 10) catch 0;
+    for (settings) |one| {
+        try environ.put(try a.print("GIT_CONFIG_KEY_{d}", .{set}), one[0]);
+        try environ.put(try a.print("GIT_CONFIG_VALUE_{d}", .{set}), one[1]);
+        set += 1;
+    }
+    try environ.put("GIT_CONFIG_COUNT", try a.print("{d}", .{set}));
+}
+
+test "a git is given its host's token for the one URL it asks, after the settings it has, and follows no redirect with it" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("GIT_CONFIG_COUNT", "1");
+    try environ.put("GIT_CONFIG_KEY_0", "a.b");
+    try environ.put("GIT_CONFIG_VALUE_0", "c");
+    const plain = try askedOf(io, a, &environ, "https://example.org/o/r");
+    try std.testing.expect(plain.environ == &environ);
+    try environ.put("BAY_TOKEN_EXAMPLE_ORG", "me:secret");
+    const known = try askedOf(io, a, &environ, "https://example.org/o/r");
+    try std.testing.expectEqualStrings("https://example.org/o/r", known.url);
+    for ([_][2][]const u8{
+        .{ "GIT_CONFIG_COUNT", "3" },
+        .{ "GIT_CONFIG_KEY_0", "a.b" },
+        .{ "GIT_CONFIG_KEY_1", "http.https://example.org/o/r.extraHeader" },
+        .{ "GIT_CONFIG_VALUE_1", "Authorization: Basic bWU6c2VjcmV0" },
+        .{ "GIT_CONFIG_KEY_2", "http.https://example.org/o/r.followRedirects" },
+        .{ "GIT_CONFIG_VALUE_2", "false" },
+        .{ "GIT_TRACE_REDACT", "1" },
+    }) |case| try std.testing.expectEqualStrings(case[1], known.environ.get(case[0]).?);
+    try std.testing.expect((try askedOf(io, a, &environ, "https://example.com/o/r")).environ == &environ);
 }
 
 /// Fetches `url` at its commit into Zig's cache through a directory under
@@ -530,19 +581,13 @@ fn present(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map
 
 /// `environ` for a git that reads a public pin over https as anyone may, as Zig's fetch does: no
 /// program is asked for a password, whatever the person's configuration names (`GIT_ASKPASS`, set
-/// and empty, stands before `core.askPass`) and none of its credential helpers (an empty
+/// and empty, stands before `core.askPass`; a token its host has is added by `askedOf`) and none of its credential helpers (an empty
 /// `credential.helper` ends the list, set after whatever the environment sets already). It gives
 /// up a silent connection, and tidies no repository, as the one it fetches into is gone at once.
 fn anyone(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !*const std.process.Environ.Map {
     const reads = try unsilent(a, environ, (try network.Settings.read(io, environ)).silence());
     try reads.put("GIT_ASKPASS", "");
-    var set: u32 = std.fmt.parseInt(u16, environ.get("GIT_CONFIG_COUNT") orelse "", 10) catch 0;
-    for ([_][2][]const u8{ .{ "credential.helper", "" }, .{ "maintenance.auto", "false" } }) |one| {
-        try reads.put(try a.print("GIT_CONFIG_KEY_{d}", .{set}), one[0]);
-        try reads.put(try a.print("GIT_CONFIG_VALUE_{d}", .{set}), one[1]);
-        set += 1;
-    }
-    try reads.put("GIT_CONFIG_COUNT", try a.print("{d}", .{set}));
+    try configure(a, reads, &.{ .{ "credential.helper", "" }, .{ "maintenance.auto", "false" } });
     return reads;
 }
 

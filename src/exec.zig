@@ -11,6 +11,7 @@ const Io = std.Io;
 const dirs = @import("dirs.zig");
 const install = @import("install.zig");
 const lock = @import("lock.zig");
+const network = @import("network.zig");
 const say = @import("say.zig");
 const toolchain = @import("toolchain.zig");
 
@@ -50,7 +51,7 @@ pub fn command(c: install.Context, args: Args) !u8 {
         }
         const program = try std.Io.Dir.path.join(a, &.{ kept, "bin", try programOf(io, a, kept, found.name, args.program) });
         const argv = try std.mem.concat(a, []const u8, &.{ &.{program}, args.args });
-        break :started std.process.spawn(io, .{ .argv = argv, .environ_map = c.environ }) catch |err|
+        break :started std.process.spawn(io, .{ .argv = argv, .environ_map = try network.withoutTokens(a, c.environ) }) catch |err|
             try say.fail(io, "could not run {s}: {t}", .{ program, err });
     };
     return say.exited(io, found.name, try child.wait(io));

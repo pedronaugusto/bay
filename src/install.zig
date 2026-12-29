@@ -13,6 +13,7 @@ const ensign = @import("ensign");
 const builtin = @import("builtin");
 const Io = std.Io;
 const manifest = @import("manifest.zig");
+const network = @import("network.zig");
 const fetch = @import("fetch.zig");
 const dirs = @import("dirs.zig");
 const lock = @import("lock.zig");
@@ -244,7 +245,7 @@ pub fn build(c: Context, directory: []const u8, work: []const u8, stage: []const
     try Io.Dir.cwd().deleteTree(c.io, stage);
     try resolve.copyTree(c.io, c.a, directory, work);
     const argv = try buildCommand(c, directory, work, stage, cache);
-    var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work }, .environ_map = c.environ }) catch |err|
+    var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work }, .environ_map = try network.withoutTokens(c.a, c.environ) }) catch |err|
         try say.fail(c.io, "could not run {s}: {t}", .{ argv[0], err });
     return say.exited(c.io, argv[0], try child.wait(c.io));
 }

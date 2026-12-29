@@ -83,6 +83,7 @@ pub fn check(c: Context, client: *download.Client, package: []const u8, url: []c
     const hex = std.fmt.bytesToHex(root.sha256, .lower);
     const result = intake.run(c.a, io, .{
         .argv = &.{ tool, "--root", root_path, "--root-sha256", &hex, package },
+        .environ_map = try network.withoutTokens(c.a, c.environ),
         .stdout_limit = .limited(4096),
         .stderr_limit = .limited(4096),
     }) catch |err| try say.fail(io, "could not run {s}: {t}", .{ tool, err });
@@ -128,7 +129,7 @@ fn fetchedByZig(io: Io, a: std.mem.Allocator, environ: *const std.process.Enviro
     try settings.reach(io, url);
     try settings.leave(io, a, url);
     const tries = settings.tries();
-    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", url }, .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, &tries) catch |err| switch (err) {
+    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", url }, .environ_map = try network.withoutTokens(a, environ), .stdout_limit = .limited(1024), .stderr_limit = .limited(16 * 1024) }, &tries) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, tries[tries.len - 1], tries.len }),
         else => try say.fail(io, "could not run {s} fetch: {t}", .{ zig, err }),
     };
@@ -215,6 +216,7 @@ fn buildInto(c: Context, prefix: []const u8, source: []const u8, zig: []const u8
     const built = intake.run(a, io, .{
         .argv = &.{ zig, "build", "--prefix", prefix, "-Doptimize=ReleaseSafe" },
         .cwd = .{ .path = source },
+        .environ_map = try network.withoutTokens(a, c.environ),
         .stdout_limit = .limited(64 * 1024),
         .stderr_limit = .limited(64 * 1024),
     }) catch |err| try say.fail(io, "could not run {s} build in {s}: {t}", .{ zig, source, err });

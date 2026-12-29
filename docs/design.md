@@ -192,7 +192,7 @@ One field of the manifest says what the package lets in, each part checked by th
 `src/network.zig` is the one place that says how bay reaches one, for its own requests, the gits it runs and what it
 hands Zig: whether at all, for how long, from where and as whom. Its settings are the environment's, as `BAY_JOBS` is,
 since they are a machine's and no package's; children inherit them, so a member's bay and a step that runs bay keep to
-them.
+them. A token alone is taken out of the environment of what is no bay: a build runs what its packages wrote.
 
 - **Whether** (`--offline`, `BAY_OFFLINE`): a request, or a git that would read a remote, is refused by what it was for,
   at once. Zig has no such switch: where bay reaches a network differently than Zig would, the build is configured first
@@ -208,7 +208,9 @@ them.
 - **As whom** (`BAY_TOKEN_<HOST>`, the host's dots as `_` and its hyphens as `__`): one host's token, `user:password` for
   Basic or a bearer token as it is. It goes to that host over https, in a header: never in a URL, an argument, a message,
   a file or a cache's name. A redirect leaves it behind, wherever it leads, so a git given one follows none. Zig is never
-  given one: bay brings what needs it. Plain http to the loopback is the one exception, for a server on the same machine.
+  given one: bay brings what needs it, or refuses. A git gets it as a header set for the one URL it asks, in its
+  environment. A host two of which could share a variable's name (a hyphen beside a dot, a number for a last label) has
+  none. Plain http to the loopback is the one exception, for a server on the same machine.
 
 ## An SBOM: `bay sbom`
 

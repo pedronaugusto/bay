@@ -438,6 +438,10 @@ const GitServer = struct {
     /// How many of the first connections are taken before any is answered: requests that must be
     /// under way at once.
     gathers: usize = 0,
+    /// The authorization a request must have, where the repositories are private; any other is
+    /// answered 401, and counted.
+    authorization: ?[]const u8 = null,
+    unauthorized: std.atomic.Value(usize) = .init(0),
     /// How many packs git asked for, and how many anyone else did: Zig's fetch, as bay itself asks
     /// for the listing alone.
     git: std.atomic.Value(usize) = .init(0),
@@ -507,9 +511,17 @@ const GitServer = struct {
         var headers = request.iterateHeaders();
         var git = false;
         var protocol: ?[]const u8 = null;
+        var admitted = s.authorization == null;
         while (headers.next()) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, "authorization")) if (s.authorization) |wanted| {
+                admitted = std.mem.eql(u8, header.value, wanted);
+            };
             if (std.ascii.eqlIgnoreCase(header.name, "user-agent")) git = std.mem.startsWith(u8, header.value, "git/");
             if (std.ascii.eqlIgnoreCase(header.name, "git-protocol")) protocol = try a.dupe(u8, header.value);
+        }
+        if (!admitted) {
+            _ = s.unauthorized.fetchAdd(1, .monotonic);
+            return request.respond("", .{ .status = .unauthorized, .keep_alive = false, .extra_headers = &.{.{ .name = "www-authenticate", .value = "Basic realm=\"private\"" }} });
         }
         const listing = request.head.method == .GET;
         const target = request.head.target[1..];
@@ -686,6 +698,67 @@ test "packages are asked of the mirror that stands for their host, pinned at the
     try std.testing.expect(refused(mismatched));
     try std.testing.expect(std.mem.find(u8, mismatched.stderr, "is not left to fetch it") != null);
     try std.testing.expectEqual(0, server.others.load(.monotonic));
+}
+
+/// Whether a file below the fixture's `dir` holds `text`.
+fn holds(f: *Fixture, dir: []const u8, text: []const u8) !bool {
+    var folder = try f.tmp.dir.openDir(f.io, dir, .{ .iterate = true });
+    defer folder.close(f.io);
+    var walker = try folder.walk(f.a);
+    defer walker.deinit();
+    while (try walker.next(f.io)) |entry| {
+        if (std.mem.find(u8, entry.path, text) != null) return true;
+        if (entry.kind != .file) continue;
+        // No file bay writes is near this long; what Zig built is.
+        const held = folder.readFileAlloc(f.io, entry.path, f.a, .limited(4 << 20)) catch |err| switch (err) {
+            error.StreamTooLong => continue,
+            else => |e| return e,
+        };
+        if (std.mem.find(u8, held, text) != null) return true;
+    }
+    return false;
+}
+
+test "a private repository over http(s) is had with its host's token, which is in no file, no message and no build" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    _ = try released(&f);
+    var server: GitServer = try .init(&f);
+    defer server.listener.deinit(f.io);
+    // `me:s3cretword`, as RFC 7617 has it encoded.
+    const encoded = "bWU6czNjcmV0d29yZA==";
+    server.authorization = "Basic " ++ encoded;
+    var serving = try f.io.concurrent(GitServer.serve, .{&server});
+    defer server.stop(&serving);
+    const variable = try f.a.print("BAY_TOKEN_127_0_0_1_{d}", .{server.listener.socket.address.getPort()});
+    const main = try f.a.print("const std = @import(\"std\"); pub fn main(init: std.process.Init) void {{ std.debug.print(\"lib {{s}}, {{s}}\\n\", .{{ @import(\"lib\").version, if (init.environ_map.get(\"{s}\") == null) \"no token\" else \"a token\" }}); }}", .{variable});
+    try f.application("app", "", &.{"lib"}, main);
+    // As no one it is refused.
+    try std.testing.expect(refused(try f.bay("app", &.{ "add", try server.url("lib") })));
+    try std.testing.expect(server.unauthorized.load(.monotonic) != 0);
+    server.unauthorized.store(0, .monotonic);
+    try f.env.put(variable, "me:s3cretword");
+    const added = try f.bay("app", &.{ "add", try server.url("lib") });
+    errdefer std.debug.print("{s}", .{added.stderr});
+    try std.testing.expect(succeeded(added));
+    try forget(&f, "app");
+    const built = try f.bay("app", &.{ "build", "run" });
+    errdefer std.debug.print("{s}", .{built.stderr});
+    try std.testing.expect(succeeded(built));
+    try std.testing.expect(std.mem.find(u8, built.stderr, "lib 1.0.0, no token") != null);
+    try std.testing.expectEqual(0, server.unauthorized.load(.monotonic));
+    // A token that is refused is not shown either, and Zig is not sent after it.
+    try f.env.put(variable, "me:wr0ngword");
+    try forget(&f, "app");
+    const wrong = try f.bay("app", &.{"build"});
+    try std.testing.expect(refused(wrong));
+    try std.testing.expectEqual(0, server.others.load(.monotonic));
+    for ([_][]const u8{ "s3cretword", "wr0ngword", encoded }) |text| {
+        for ([_]std.process.RunResult{ added, built, wrong }) |ran| for ([_][]const u8{ ran.stdout, ran.stderr }) |said| try std.testing.expect(std.mem.find(u8, said, text) == null);
+        for ([_][]const u8{ "app", try f.dataDir(&.{}) }) |dir| try std.testing.expect(!try holds(&f, dir, text));
+    }
 }
 
 test "a git server that goes silent before its answer or inside it is given up and asked again, and one that stays silent is named with the package" {

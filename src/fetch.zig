@@ -40,7 +40,7 @@ pub fn fetch(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.M
                 return .{ .name = given, .source = .{ .remote = .{ .url = named.url, .hash = hash } } };
             },
             .not_here => {},
-            .declined => |why| try say.note(io, "{s}: {s}; Zig fetches it", .{ url, why }),
+            .declined => |why| try say.note(io, "{s}: {s}{s}", .{ url, why, try (try network.Settings.read(io, environ)).next(a, url) }),
         }
         return savedByZig(io, a, environ, zig, scratch, url, name);
     }
@@ -117,7 +117,7 @@ fn savedByZig(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.
     try settings.reach(io, url);
     try settings.leave(io, a, url);
     const tries = settings.tries();
-    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = .{ .path = scratch }, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
+    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = .{ .path = scratch }, .environ_map = try network.withoutTokens(a, environ), .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, tries[tries.len - 1], tries.len }),
         else => try say.fail(io, "could not run {s}: {t}", .{ zig, err }),
     };
@@ -141,7 +141,7 @@ pub fn archived(io: Io, a: std.mem.Allocator, environ: *const std.process.Enviro
         else => |e| return e,
     };
     if (std.mem.eql(u8, kept.hash, hash)) return kept.tree;
-    try say.note(io, "{s} hashes to {s}, and it is pinned as {s}; Zig fetches it", .{ url, kept.hash, hash });
+    try say.note(io, "{s} hashes to {s}, and it is pinned as {s}{s}", .{ url, kept.hash, hash, try (try network.Settings.read(io, environ)).next(a, url) });
     return null;
 }
 

@@ -21,7 +21,7 @@ pub const Get = struct {
     answer: Wait = answer_deadline,
     silence: Wait = silence_deadline,
     /// Whether the URL is one its server made for this request alone, which is its own
-    /// authorization: asked for as it is, whatever mirror stands for its host.
+    /// authorization: asked for as it is, whatever mirror stands for its host or token it has.
     signed: bool = false,
     /// The hash of the package the body holds, which a failure names beside the URL.
     package: ?[]const u8 = null,
@@ -269,8 +269,11 @@ pub fn getFrom(client: *Client, source: anytype, sink: Sink, given: Get) !u64 {
         const url = if (given.signed) pinned else try client.network.place(client.proxied.allocator, pinned);
         defer if (url.ptr != pinned.ptr) client.proxied.allocator.free(url);
         try client.network.reach(io, url);
+        var kept: std.heap.ArenaAllocator = .init(client.proxied.allocator);
+        defer kept.deinit();
+        const authorization = if (given.signed) null else try client.network.authorization(kept.allocator(), url);
         var stopped: Stopped = .{ .reach = error.Timeout };
-        if (once(client, url, sink, options, &stopped)) |length| return length else |err| if (err != error.Stopped) return err;
+        if (once(client, url, authorization, sink, options, &stopped)) |length| return length else |err| if (err != error.Stopped) return err;
         const said: Stopped.Said = .{ .url = url, .stopped = stopped, .options = options };
         if (!stopped.passes()) try say.fail(io, "{f}", .{said});
         if (tries >= stopped.most(options.retry)) try say.fail(io, "{f}, the last of {d} tries", .{ said, tries });
@@ -323,8 +326,9 @@ const Stopped = union(enum) {
 };
 
 /// One try of `get`. `error.Stopped` is the network's, `stopped` saying where; any other failure
-/// is said already, or the sink's.
-fn once(client: *Client, url: []const u8, sink: Sink, options: Get, stopped: *Stopped) !u64 {
+/// is said already, or the sink's. `authorization` is sent to the host of `url` alone, with the
+/// first request: a redirect leaves it behind, even one to the same host.
+fn once(client: *Client, url: []const u8, authorization: ?[]const u8, sink: Sink, options: Get, stopped: *Stopped) !u64 {
     const io = client.proxied.io;
     const limit = options.limit;
     var uri = std.Uri.parse(url) catch try say.fail(io, "{s} is not a URL", .{url});
@@ -333,6 +337,7 @@ fn once(client: *Client, url: []const u8, sink: Sink, options: Get, stopped: *St
         client: *std.http.Client,
         uri: std.Uri,
         headers: []const std.http.Header,
+        authorization: ?[]const u8,
         request: std.http.Client.Request = undefined,
         response: std.http.Client.Response = undefined,
         redirect_buffer: [8 * 1024]u8 = undefined,
@@ -342,7 +347,10 @@ fn once(client: *Client, url: []const u8, sink: Sink, options: Get, stopped: *St
         fn head(ask: *@This()) anyerror!void {
             // The body is wanted as the server stores it: a signature or a digest covers those bytes.
             ask.request = try ask.client.request(.GET, ask.uri, .{
-                .headers = .{ .accept_encoding = .{ .override = "identity" } },
+                .headers = .{
+                    .accept_encoding = .{ .override = "identity" },
+                    .authorization = if (ask.authorization) |value| .{ .override = value } else .default,
+                },
                 .extra_headers = ask.headers,
                 // Each hop is asked on its own, routed again (`Client.route`).
                 .redirect_behavior = .unhandled,
@@ -359,7 +367,7 @@ fn once(client: *Client, url: []const u8, sink: Sink, options: Get, stopped: *St
     var ask: Ask = undefined;
     var hops: usize = 0;
     while (true) : (hops += 1) {
-        ask = .{ .client = client.route(uri), .uri = uri, .headers = options.headers };
+        ask = .{ .client = client.route(uri), .uri = uri, .headers = options.headers, .authorization = if (hops == 0) authorization else null };
         within(io, options.answer, Ask.head, .{&ask}) catch |err| {
             if (err == error.Canceled) return error.Canceled;
             stopped.* = switch (ask.step) {
@@ -550,6 +558,62 @@ test "a request is made of the mirror its environment names, but for an address 
     var signed = quick;
     signed.signed = true;
     try std.testing.expectError(error.Reported, getAlloc(&client, a, "http://127.0.0.1:9/far/a", signed));
+}
+
+test "a host's token goes with the first request to it, and a redirect leaves it behind, to another host and to the same" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Answers with each of `answers` in turn, and keeps whether each request had an authorization.
+    const Heads = struct {
+        server: Loopback,
+        answers: [3][]const u8,
+        said: [3]?[]const u8 = @splat(null),
+        a: std.mem.Allocator,
+
+        fn run(s: *@This()) anyerror!void {
+            for (s.answers, &s.said) |answer, *said| {
+                const stream = try s.server.server.borrowMut().accept(std.testing.io);
+                defer stream.close(std.testing.io);
+                var in: [4096]u8 = undefined;
+                var reader = intake.readerOfStream(stream, std.testing.io, &in);
+                while (true) {
+                    const line = std.mem.trimEnd(u8, try reader.interface.takeDelimiterInclusive('\n'), "\r\n");
+                    if (line.len == 0) break;
+                    if (std.ascii.startsWithIgnoreCase(line, "authorization:")) said.* = try s.a.dupe(u8, std.mem.trim(u8, line["authorization:".len..], " "));
+                }
+                var out: [256]u8 = undefined;
+                var writer = stream.writer(std.testing.io, &out);
+                try writer.interface.writeAll(answer);
+                try writer.interface.flush();
+            }
+        }
+    };
+    var kept: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer kept.deinit();
+    var heads: Heads = .{ .server = try .init(io), .answers = undefined, .a = kept.allocator() };
+    defer heads.server.deinit(io);
+    const url = try heads.server.url(a);
+    const port = url["http://127.0.0.1:".len..];
+    heads.answers = .{
+        "HTTP/1.1 302 Found\r\nlocation: /same\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        try a.print("HTTP/1.1 302 Found\r\nlocation: http://localhost:{s}/other\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", .{port}),
+        "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+    };
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put(try a.print("BAY_TOKEN_127_0_0_1_{s}", .{port}), "t0ken");
+    try environ.put(try a.print("BAY_TOKEN_LOCALHOST_{s}", .{port}), "other");
+    var client: Client = try .init(a, io, &environ);
+    defer client.deinit();
+    var serving = try io.concurrent(Heads.run, .{&heads});
+    const got = getAlloc(&client, a, try a.print("{s}/first", .{url}), .{ .limit = 16, .answer = .literal("5s"), .retry = .{ .tries = 1 } });
+    // Canceled where a request never came; what it keeps is read once it has ended.
+    serving.cancel(io) catch {};
+    try std.testing.expectEqualStrings("ok", try got);
+    try std.testing.expectEqualStrings("Bearer t0ken", heads.said[0].?);
+    try std.testing.expectEqual(null, heads.said[1]);
+    try std.testing.expectEqual(null, heads.said[2]);
 }
 
 test "a body shorter than its answer declares is refused, and one whole, chunked or ended by its connection is taken" {
