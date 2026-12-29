@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const dirs = @import("dirs.zig");
+const lock = @import("lock.zig");
 const root = @import("root.zig");
 const say = @import("say.zig");
 const toolchain = @import("toolchain.zig");
@@ -32,7 +33,7 @@ const at_work = "use.lock";
 /// The locks one run holds so that no clean removes what it uses, from before it reads any of it
 /// until it ends.
 pub const Using = struct {
-    held: [2]?Io.File = .{ null, null },
+    held: [2]?lock.Held = .{ null, null },
 
     /// Takes them, waiting for a clean that is under way. The package's is in its `.zig-cache/bay`,
     /// made for it where `how` is `.made`; `.found` leaves a tree without one as it is.
@@ -43,7 +44,7 @@ pub const Using = struct {
 
     pub fn end(using: *Using, io: Io) void {
         for (&using.held) |*held| {
-            if (held.*) |file| file.close(io);
+            if (held.*) |*one| one.release(io);
             held.* = null;
         }
     }
@@ -51,7 +52,7 @@ pub const Using = struct {
 
 /// The lock of `directory`, shared. Null where it has none and can be given none: bay keeps nothing
 /// in a directory it cannot write to, or in one that is not there.
-fn share(io: Io, a: std.mem.Allocator, directory: []const u8, make: bool) !?Io.File {
+fn share(io: Io, a: std.mem.Allocator, directory: []const u8, make: bool) !?lock.Held {
     const path = try std.Io.Dir.path.join(a, &.{ directory, at_work });
     return shared(io, directory, path, make, .now) catch |err| switch (err) {
         error.Canceled => |e| return e,
@@ -66,19 +67,20 @@ fn share(io: Io, a: std.mem.Allocator, directory: []const u8, make: bool) !?Io.F
     };
 }
 
-fn shared(io: Io, directory: []const u8, path: []const u8, make: bool, when: enum { now, wait }) (Io.File.OpenError || Io.Dir.CreateDirPathError)!Io.File {
+fn shared(io: Io, directory: []const u8, path: []const u8, make: bool, when: enum { now, wait }) (Io.File.OpenError || Io.Dir.CreateDirPathError)!lock.Held {
     if (make) try Io.Dir.cwd().createDirPath(io, directory);
-    return Io.Dir.cwd().createFile(io, path, .{ .lock = .shared, .lock_nonblocking = when == .now, .truncate = false });
+    return .{ .file = .init(try Io.Dir.cwd().createFile(io, path, .{ .lock = .shared, .lock_nonblocking = when == .now, .truncate = false })) };
 }
 
 /// The lock of `directory` for a clean alone, or a refusal while a bay is at work there: what it
 /// uses would go from under it. Null where there is no such directory.
-fn alone(io: Io, a: std.mem.Allocator, directory: []const u8, what: []const u8) !?Io.File {
-    return Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ directory, at_work }), .{ .lock = .exclusive, .lock_nonblocking = true, .truncate = false }) catch |err| switch (err) {
+fn alone(io: Io, a: std.mem.Allocator, directory: []const u8, what: []const u8) !?lock.Held {
+    const file = Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ directory, at_work }), .{ .lock = .exclusive, .lock_nonblocking = true, .truncate = false }) catch |err| switch (err) {
         error.FileNotFound => return null,
         error.WouldBlock => try say.fail(io, "a bay is at work with {s}: clean it once that has ended", .{what}),
         else => |e| return e,
     };
+    return .{ .file = .init(file) };
 }
 
 /// Removes what `options` asks for: `package`'s own where they ask for nothing of the machine's.
@@ -88,8 +90,8 @@ pub fn command(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ
     var cleaning: Cleaning = .{ .io = io, .a = a, .dry_run = options.dry_run };
     if (options.global or options.zig) {
         const data = try dirs.data(io, a, environ);
-        const held: ?Io.File = if (options.dry_run) null else try alone(io, a, try std.Io.Dir.path.join(a, &.{ data, "locks" }), "what bay keeps for every package");
-        defer if (held) |file| file.close(io);
+        var held: ?lock.Held = if (options.dry_run) null else try alone(io, a, try std.Io.Dir.path.join(a, &.{ data, "locks" }), "what bay keeps for every package");
+        defer if (held) |*one| one.release(io);
         // Each looked at before any is emptied.
         var here: std.ArrayList([]const u8) = .empty;
         if (options.global) for (caches) |name| {
@@ -104,8 +106,8 @@ pub fn command(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ
         const here = package orelse try say.fail(io, "no build.zig.zon here or in any directory above; --global and --zig clean what bay keeps for every package", .{});
         const own = try std.Io.Dir.path.join(a, &.{ here, root.directory });
         if (try isFolder(io, std.Io.Dir.path.dirname(own).?) and try isFolder(io, own)) { // safe: joined of two
-            const held: ?Io.File = if (options.dry_run) null else try alone(io, a, own, here);
-            defer if (held) |file| file.close(io);
+            var held: ?lock.Held = if (options.dry_run) null else try alone(io, a, own, here);
+            defer if (held) |*one| one.release(io);
             try cleaning.clear(own);
         }
     }
@@ -131,7 +133,7 @@ fn unused(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map,
     var old: std.ArrayList([]const u8) = .empty;
     for (try entriesOf(io, a, toolchains)) |name| {
         if (named(kept, name)) continue;
-        _ = std.SemanticVersion.parse(std.mem.cutSuffix(u8, name, ".partial") orelse name) catch continue;
+        _ = std.SemanticVersion.parse(std.mem.cutSuffix(u8, name, ".partial") orelse name) catch continue; // no version: not a Zig of bay's
         const path = try std.Io.Dir.path.join(a, &.{ toolchains, name });
         // The one named by hand for every build.
         if (std.mem.startsWith(u8, zig, path) and zig.len > path.len and std.Io.Dir.path.isSep(zig[path.len])) continue;
@@ -228,10 +230,11 @@ fn sizeOf(io: Io, a: std.mem.Allocator, path: []const u8) !u64 {
     defer walker.deinit();
     var size: u64 = 0;
     while (true) {
-        const entry = walker.next(io) catch |err| switch (err) {
+        const next = walker.next(io) catch |err| switch (err) {
             error.Canceled, error.OutOfMemory => |e| return e,
             else => return size,
-        } orelse return size;
+        };
+        const entry = next orelse return size;
         if (entry.kind != .file) continue;
         const file = entry.dir.statFile(io, entry.basename, .{ .follow_symlinks = false }) catch |err| switch (err) {
             error.Canceled => |e| return e,
@@ -309,8 +312,8 @@ test "a clean is refused while a bay is at work with what it would remove, and h
     try tmp.dir.access(io, "app/.zig-cache/bay/packages", .{});
     other.end(io);
     for ([_][]const u8{ own, locks }) |directory| {
-        const held = (try alone(io, a, directory, directory)).?;
-        held.close(io);
+        var held = (try alone(io, a, directory, directory)).?;
+        held.release(io);
     }
     try std.testing.expect(null == try alone(io, a, try std.Io.Dir.path.join(a, &.{ top, "none" }), "nothing"));
 }

@@ -100,8 +100,12 @@ test "bay clean empties the package's cache or the machine's, and leaves the ins
     const program = if (@import("builtin").os.tag == .windows) "prefix/bin/app.exe" else "prefix/bin/app";
     try f.tmp.dir.access(f.io, program, .{});
     try std.testing.expect(std.mem.find(u8, (try f.bay(".", &.{ "install", "--list" })).stdout, "app") != null);
-    // Outside a package there is nothing of a package's to clean.
-    try std.testing.expect(refused(try f.bay(".", &.{"clean"})));
+    // Outside a package there is nothing of a package's to clean. The fixture's own folder is in
+    // this package's, whose cache a clean run there would empty: asked from the disk's root.
+    const top = if (@import("builtin").os.tag == .windows) f.root[0.."C:\\".len] else "/";
+    const nowhere = try std.process.run(f.a, f.io, .{ .argv = &.{ f.bay_path, "clean" }, .cwd = .{ .path = top }, .environ_map = &f.env });
+    try std.testing.expect(refused(nowhere));
+    try std.testing.expect(std.mem.find(u8, nowhere.stderr, "no build.zig.zon here") != null);
 }
 
 test "bay exec runs a package's program with its arguments and its exit code, building a release once, and installs nothing" {
