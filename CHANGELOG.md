@@ -9,8 +9,8 @@
 - `--json`, for `list`, `tree`, `outdated`, `licenses` and `audit`: the result as one JSON document on a line of standard
   output, its form numbered. Any other command refuses it.
 - `.policy` in a package's build.zig.zon says what it lets in. Its `.advisories` are those `bay audit` lets pass, each
-  by its GHSA or CVE id with a reason and the last day it holds. With its `.release_age`, in days, no younger release is chosen by `add`, `update`,
-  `upgrade` or `outdated`.
+  by its GHSA or CVE id with a reason and the last day it holds. With its `.release_age`, in days, no younger release is
+  chosen by `add`, `update`, `upgrade` or `outdated`.
 - `bay clean` removes the package's `.zig-cache/bay` and says how much it was. `--global` empties the caches bay keeps for
   every package, `--zig` removes the Zigs it installed that nothing here names, `--dry-run` only counts. The list of
   installs, a release waiting for its push and Zig's own cache stay. It is refused while another bay is at work with what
@@ -31,15 +31,14 @@
   stay what they are.
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
-- A git bay runs against a remote is no longer waited for in silence: after ten seconds, and each minute from then on,
-  bay says for which remote it waits and when it gives up.
+- While a git runs against a remote, bay says after ten seconds, and each minute from then on, for which remote it waits
+  and when it gives up.
 
 ### Changed
 
 - `clean`, `exec` and `sbom` are commands of bay's: a step of one of those names in a package's build is run with
   `bay build <step>` or `bay dev <step>`.
-- `bay vendor` brings a package with no manifest itself, where Zig fetched it and waited for good on a connection gone
-  silent.
+- `bay vendor` brings a package with no manifest itself, each try of it bounded as bay's other requests are.
 - A dependency's `.hash` is one Zig writes: at most 110 characters of letters, digits, `-`, `_`, `+` and `.`. Its name and
   its `.path`, a member of `bay.work`, a file of a git package or a prebuilt archive, and a package's own name are ones
   the system can hold: no name in a path past 255 UTF-16 units, no path past 4,096, and on Windows only what it takes in a
@@ -48,14 +47,13 @@
 
 ### Fixed
 
-- `bay licenses` writes a package's licenses with a choice among them in parentheses, `(MIT OR Apache-2.0) AND ISC`, where
-  the `OR` read as a choice of the whole.
+- `bay licenses` writes a package's licenses with a choice among them in parentheses, `(MIT OR Apache-2.0) AND ISC`.
 - `bay install` brings the prebuilts its package's build takes, a lazy one where the build asks for it, as every other
   build does.
 - A package with a link whose target holds a name longer than a file system's names may be is unpacked and copied with
-  that link as it is, one to nothing. It failed to unpack.
+  that link as it is, one to nothing.
 - A prebuilt archive with a name Windows reads as a device is refused for all of them: `CONIN$`, `CONOUT$`, `COM0`,
-  `LPT0`, the ports by a superscript digit, and any with spaces before its extension (`NUL .txt`) were let through.
+  `LPT0`, the ports by a superscript digit, and any with spaces before its extension (`NUL .txt`) among them.
 
 ## [0.5.4] - 2026-12-27
 
