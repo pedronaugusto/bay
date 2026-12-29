@@ -266,10 +266,8 @@ fn runTried(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Ma
         pub fn once(ask: *@This()) !void {
             var telling: Io.Group = .init;
             defer telling.cancel(ask.io);
-            // Where nothing runs beside git, it is waited for unsaid.
-            // glint-ignore: Z026 -- only the telling is lost
             if (ask.waiting) |waiting| telling.concurrent(ask.io, network.Waiting.tell, .{ waiting, ask.io }) catch |err| switch (err) {
-                error.ConcurrencyUnavailable => {},
+                error.ConcurrencyUnavailable => try say.note(ask.io, "{f}", .{waiting}),
             };
             ask.ran = (if (ask.heard) |heard| heard: {
                 Io.Dir.cwd().deleteFile(ask.io, heard.file) catch |err| if (err != error.FileNotFound) return err;
@@ -309,8 +307,6 @@ fn runTried(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Ma
         try plain.put("GIT_TRACE_PACKET", file);
         break :heard .{ .file = file, .within = within };
     } else null;
-    // glint-ignore: Z026 -- a file left behind holds the remote's listing, wanted by no one, and git's outcome is what counts
-    defer if (heard) |it| Io.Dir.cwd().deleteFile(io, it.file) catch {};
     var ask: Ask = .{ .a = a, .io = io, .pushes = command == .push, .heard = heard, .timeout = settings.timeout, .waiting = if (command != null) .{ .what = what, .remote = remote, .timeout = settings.timeout } else null, .options = .{
         .argv = argv,
         .cwd = if (cwd) |path| .{ .path = path } else .inherit,
@@ -318,12 +314,52 @@ fn runTried(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Ma
         .stdout_limit = .limited(256 << 20),
         .stderr_limit = .limited(1 << 20),
     } };
-    download.retriedOn(io, retry, &ask, Ask.again) catch |err| switch (err) {
+    const asked = download.retriedOn(io, retry, &ask, Ask.again);
+    if (heard) |it| try unheard(io, it.file);
+    asked catch |err| switch (err) {
         error.Unreached, error.Unnamed => {},
         error.RemoteTimeout => try say.fail(io, "{s} did not finish within {f} for {s}; {s} sets how long it may take", .{ what, settings.timeout, remote, network.timeout_variable }),
         else => |e| return e,
     };
     return ask.ran;
+}
+
+/// Removes `file`, where a git wrote what came of its remote, however that git ended: a cancel
+/// waits for it, and stays its caller's to see. One that cannot be removed is named, since it holds
+/// what the remote listed.
+fn unheard(io: Io, file: []const u8) Io.Writer.Error!void {
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection);
+    Io.Dir.cwd().deleteFile(io, file) catch |err| switch (err) {
+        // Of a git that never began.
+        error.FileNotFound => {},
+        else => |e| try say.note(io, "{s} holds what a remote listed and could not be removed: {t}", .{ file, e }),
+    };
+}
+
+test "what a git wrote of its remote is removed though a cancel comes, which its caller still sees" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "heard", .data = "refs" });
+    const file = try std.Io.Dir.path.join(arena.allocator(), &.{ try tmp.dir.realPathFileAlloc(io, ".", arena.allocator()), "heard" });
+    const Canceled = struct {
+        fn run(on: Io, path: []const u8) anyerror!void {
+            // The cancel has come, and nothing has taken it yet.
+            on.sleep(.fromSeconds(60), .awake) catch |err| switch (err) {
+                error.Canceled => on.recancel(),
+            };
+            try unheard(on, path);
+            try std.testing.expectError(error.Canceled, on.checkCancel());
+        }
+    };
+    var task = try io.concurrent(Canceled.run, .{ io, file });
+    try task.cancel(io);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "heard", .{}));
+    // Nothing there is as good.
+    try unheard(io, file);
 }
 
 /// Whether `url` is one git alone reaches, and Zig's own fetch does not.
@@ -1028,8 +1064,10 @@ fn datesIn(a: std.mem.Allocator, listing: []const u8) ![]const Dated {
     while (lines.next()) |line| {
         const seconds, const ref = std.mem.cutScalar(u8, line, ' ') orelse continue;
         const name = std.mem.cutPrefix(u8, ref, "refs/tags/") orelse continue;
-        // glint-ignore: Z026 -- a tag with no date git writes has no age
-        const made = std.fmt.parseInt(i64, seconds, 10) catch continue;
+        const made = (std.fmt.parseInt(i64, seconds, 10) catch |err| switch (err) {
+            // Of a tag with no date git writes nothing, and one past any is none.
+            error.InvalidCharacter, error.Overflow => null,
+        }) orelse continue;
         try dates.append(a, .{ .tag = name, .made = .fromRaw(made) });
     }
     return dates.items;

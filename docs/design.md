@@ -202,7 +202,8 @@ them. A token alone is taken out of the environment of what is no bay: a build r
   and the build itself runs in the environment it was given, needing nothing.
 - **For how long** (`BAY_NETWORK_TIMEOUT`, seconds, 900): what one request, or one git, may take in all; a silence is
   given up at 60 s, or at the whole bound where that is less. A git that is still waiting after 10 s says for which
-  remote and until when, and again each minute, since git says nothing itself.
+  remote and until when, and again each minute, since git says nothing itself; where nothing can run beside it, once and
+  before it.
 - **From where** (`BAY_MIRROR`, `<prefix>=<prefix>` pairs parted by spaces): a URL under the first is asked for under the
   second. The pin, its hash, its digest and its publisher's signature are what they were, and held as ever. Only http(s)
   is mirrored, git having its own `insteadOf`. Zig knows no mirror, so what bay could not bring under one is refused, and

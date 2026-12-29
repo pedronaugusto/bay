@@ -32,7 +32,7 @@
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
 - While a git runs against a remote, bay says after ten seconds, and each minute from then on, for which remote it waits
-  and when it gives up.
+  and when it gives up. Where nothing can run beside the git, it says so once, before it.
 
 ### Changed
 
@@ -58,6 +58,8 @@
   two seconds.
 - A prebuilt archive with a name Windows reads as a device is refused for all of them: `CONIN$`, `CONOUT$`, `COM0`,
   `LPT0`, the ports by a superscript digit, and any with spaces before its extension (`NUL .txt`) among them.
+- The file a git writes for bay while it reads a remote, `heard-…` in bay's data directory, is removed however that git
+  ends, and one that cannot be removed is named.
 
 ## [0.5.4] - 2026-12-27
 

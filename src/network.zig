@@ -297,13 +297,20 @@ pub const Waiting = struct {
         var waited = first_word;
         try io.sleep(first_word.toIoDuration(), .awake);
         while (true) {
-            // glint-ignore: Z026 -- stderr takes no more, and the program's own end says how it went
-            say.note(io, "{f}", .{waiting.after(waited)}) catch |err| switch (err) {
-                error.WriteFailed => return,
+            const taken = if (say.note(io, "{f}", .{waiting.after(waited)})) true else |err| switch (err) {
+                // Canceled while it wrote, or stderr takes no more and there is nobody to tell:
+                // the program's own end says how it went.
+                error.WriteFailed => false,
             };
+            if (!taken) return;
             try io.sleep(next_word.toIoDuration(), .awake);
             waited = waited.saturatingAdd(next_word);
         }
+    }
+
+    /// What is said once, before the program runs, where nothing can run beside it to say more.
+    pub fn format(waiting: Waiting, w: *Io.Writer) Io.Writer.Error!void {
+        try w.print("{s} may wait for {s}; it is given up at {f} ({s} sets it)", .{ waiting.what, waiting.remote, waiting.timeout, timeout_variable });
     }
 
     const Said = struct {
@@ -490,6 +497,7 @@ test "a wait says what runs, how long it has waited, for which remote and when i
     const said = try std.testing.allocator.print("{f}", .{waiting.after(first_word)});
     defer std.testing.allocator.free(said);
     try std.testing.expectEqualStrings("git fetch has waited 10s for https://example.org/r; it is given up at 20s (BAY_NETWORK_TIMEOUT sets it)", said);
+    try std.testing.expectFmt("git fetch may wait for https://example.org/r; it is given up at 20s (BAY_NETWORK_TIMEOUT sets it)", "{f}", .{waiting});
 }
 
 test "a remote is shown without the user and the password its URL may hold" {

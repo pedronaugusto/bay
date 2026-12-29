@@ -68,7 +68,10 @@ pub fn runHeard(gpa: std.mem.Allocator, io: Io, options: std.process.RunOptions,
             error.EndOfStream => break,
             error.Timeout => {
                 if (answered) return error.Timeout;
-                const written = Io.Dir.cwd().statFile(io, heard.file, .{}) catch return error.Unheard;
+                const written = Io.Dir.cwd().statFile(io, heard.file, .{}) catch |unread| switch (unread) {
+                    error.Canceled => return error.Canceled,
+                    else => return error.Unheard,
+                };
                 if (written.size == 0) return error.Unheard;
                 answered = true;
                 until = whole;
@@ -101,6 +104,22 @@ test "a program its remote has sent nothing is stopped at the silence allowed, a
     try std.testing.expectEqualStrings("said\n", answered.stderr.readForParse());
     // Answered, it has its deadline and no longer.
     try std.testing.expectError(error.Timeout, runHeard(a, io, .{ .argv = &.{ "sleep", "10" } }, .literal("2s"), heard));
+}
+
+test "a cancel that comes while a program's file is looked at ends the wait as a cancel, not as a silence" {
+    // A program of the system's own shell.
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const Canceled = struct {
+        fn statFile(_: ?*anyopaque, _: Io.Dir, _: []const u8, _: Io.Dir.StatFileOptions) Io.Dir.StatFileError!Io.File.Stat {
+            return error.Canceled;
+        }
+    };
+    var calls = io.vtable.*;
+    calls.dirStatFile = Canceled.statFile;
+    const canceled: Io = .{ .userdata = io.userdata, .vtable = &calls };
+    const heard: Heard = .{ .file = "heard", .within = .literal("100ms") };
+    try std.testing.expectError(error.Canceled, runHeard(std.testing.allocator, canceled, .{ .argv = &.{ "sleep", "10" } }, .literal("1m"), heard));
 }
 
 /// `runWithin` for a program that may be stopped and run again from the start, as Zig's fetch is:
