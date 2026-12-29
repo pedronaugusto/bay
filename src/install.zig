@@ -23,6 +23,7 @@ const root = @import("root.zig");
 const resolve = @import("resolve.zig");
 const toolchain = @import("toolchain.zig");
 const tool_graph = @import("tool_graph.zig");
+const tree_names = @import("tree.zig");
 
 pub const Record = struct {
     name: []const u8,
@@ -481,6 +482,7 @@ fn moveAside(c: Context, dir: Io.Dir, file: []const u8) !void {
         else => |e| return e,
     };
     const aside = try c.a.print("{s}.old", .{file});
+    if (!tree_names.nameable(aside)) try say.fail(c.io, "{s} is too long a name to replace: what is there moves aside to {s} first", .{ file, aside });
     dir.deleteFile(c.io, aside) catch |err| switch (err) {
         error.FileNotFound => {},
         error.AccessDenied, error.FileBusy => try say.fail(c.io, "{s} still runs from an earlier install: end it and install again", .{aside}),

@@ -5,6 +5,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Ast = std.zig.Ast;
 const Tree = @import("zon.zig").Tree;
+const tree_names = @import("tree.zig");
 
 /// Which list a dependency belongs to: what the package ships, what its tests and
 /// benchmarks compile against, or a program or build helper its development build runs.
@@ -160,6 +161,8 @@ pub fn parse(arena: std.mem.Allocator, source: [:0]const u8) ParseError!Manifest
     const root = try tree.fields(tree.root()) orelse return error.InvalidManifest;
     const own = try Tree.field(root, "name") orelse return error.InvalidManifest;
     var manifest: Manifest = .{ .name = try enumLiteral(&tree, own), .minimum_zig_version = null, .normal = &.{}, .dev = &.{} };
+    // It names directories bay makes, so it is one name, and leaves room for what is put after it.
+    if (std.mem.findScalar(u8, manifest.name, '/') != null or !tree_names.contained(manifest.name) or tree_names.units(manifest.name) > longest_package_name) return error.InvalidManifest;
     if (try Tree.field(root, "minimum_zig_version")) |value| manifest.minimum_zig_version = try string(&tree, value);
     if (try Tree.field(root, "version")) |value| manifest.version = try string(&tree, value);
     if (try Tree.field(root, "zig_version")) |value| manifest.zig_version = try string(&tree, value);
@@ -193,7 +196,7 @@ fn unsigned(tree: *const Tree, node: Tree.Node) ParseError!u64 {
 /// A path in a prebuilt's tree or its package, as a pin names it: one that stays inside
 /// (`tree.Inside`), as a dependency's manifest is another's word.
 fn inside(tree: *const Tree, node: Tree.Node) ParseError![]const u8 {
-    const kept = @import("aegis").input.Untrusted([]const u8).init(try string(tree, node)).parse({}, @import("tree.zig").Inside.parse) catch return error.InvalidManifest;
+    const kept = @import("aegis").input.Untrusted([]const u8).init(try string(tree, node)).parse({}, tree_names.Inside.parse) catch return error.InvalidManifest;
     return kept.path;
 }
 
@@ -235,6 +238,10 @@ fn dependencyOf(tree: *const Tree, entry: Tree.Field) ParseError!Dependency {
             .license => license = try inside(tree, pair.value),
         }
     }
+    // A name is a folder of patches', a hash and a path what is looked for on disk.
+    if (tree_names.units(entry.name) > tree_names.longest_name) return error.InvalidManifest;
+    if (hash) |h| if (!isHash(h)) return error.InvalidManifest;
+    if (path) |p| if (!tree_names.nameable(p)) return error.InvalidManifest;
     // Zig refuses an absolute path ("expected path relative to build root"), and bay
     // writes each path again below the root it builds, so it refuses one here, where read.
     if (path) |p| if (std.Io.Dir.path.isAbsolute(p)) return error.AbsolutePath;
@@ -247,6 +254,48 @@ fn dependencyOf(tree: *const Tree, entry: Tree.Field) ParseError!Dependency {
         .license = license orelse return error.InvalidManifest,
     } else if (sha256 != null or size != null or publisher != null or license != null) return error.InvalidManifest else null;
     return .{ .name = entry.name, .source = source, .lazy = lazy, .prebuilt = prebuilt };
+}
+
+/// The longest name a package may have here: past Zig's own 32, which its build holds it to, and
+/// short of a file's by what bay puts after one.
+const longest_package_name = 128;
+
+/// The longest hash Zig gives a package (`Package.Hash.max_len`, lib/compiler/Maker/Package.zig):
+/// a name and a version of at most 32 bytes, and 44 characters of an id, a size and a digest.
+const longest_hash = 32 + 1 + 32 + 1 + 44;
+
+/// Whether `text` is written as Zig writes a package's hash: an identifier, a version and
+/// URL-safe base64 joined by `-`, or an older one's hexadecimal digits, and no longer than one is.
+fn isHash(text: []const u8) bool {
+    if (text.len == 0 or text.len > longest_hash) return false;
+    for (text) |byte| switch (byte) {
+        'a'...'z', 'A'...'Z', '0'...'9', '-', '_', '+', '.' => {},
+        else => return false,
+    };
+    // Characters of a version, and never a name of their own.
+    return std.mem.trim(u8, text, ".").len != 0;
+}
+
+test "a dependency's hash is written as Zig writes one, and its name and path are ones a system can hold" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const head = ".{ .name = .demo, .dependencies = .{ ";
+    const zigs: [longest_hash]u8 = @splat('h');
+    for ([_][]const u8{ "aegis-0.6.0-rsxoust4DwC5gBPg1qqWW-is6aWpc-_QkzGY11xwzsU3", "N-V-__8AAGVbtgC1hJ0Cm64qW3BbGIMGb--Sg6Rb7t8GVPbY", "a-1.0.0-rc.1+b.2-x", &zigs }) |hash| {
+        const parsed = try parse(a, try a.printSentinel("{s}.x = .{{ .url = \"https://example.org/x.tar.gz\", .hash = \"{s}\" }} }} }}", .{ head, hash }, 0));
+        try std.testing.expectEqualStrings(hash, parsed.normal[0].source.remote.hash);
+    }
+    for ([_][]const u8{ "", ".", "..", "a/b", "a?b", "a b", &zigs ++ "h" }) |hash|
+        try std.testing.expectError(error.InvalidManifest, parse(a, try a.printSentinel("{s}.x = .{{ .url = \"https://example.org/x.tar.gz\", .hash = \"{s}\" }} }} }}", .{ head, hash }, 0)));
+    const name: [tree_names.longest_name]u8 = @splat('n');
+    for ([_][]const u8{ "../x", &name }) |path|
+        try std.testing.expectEqualStrings(path, (try parse(a, try a.printSentinel("{s}.x = .{{ .path = \"{s}\" }} }} }}", .{ head, path }, 0))).normal[0].source.path);
+    try std.testing.expectError(error.InvalidManifest, parse(a, try a.printSentinel("{s}.x = .{{ .path = \"../{s}n\" }} }} }}", .{ head, &name }, 0)));
+    try std.testing.expectError(error.InvalidManifest, parse(a, try a.printSentinel("{s}.{s}n = .{{ .path = \"../x\" }} }} }}", .{ head, &name }, 0)));
+    // The package's own is one name.
+    for ([_][]const u8{ "@\"a/b\"", "@\"..\"", &@as([longest_package_name + 1]u8, @splat('n')) }) |own|
+        try std.testing.expectError(error.InvalidManifest, parse(a, try a.printSentinel(".{{ .name = .{s} }}", .{own}, 0)));
 }
 
 /// What a prebuilt's URL starts with: the publisher's URL behind bay's prefix.

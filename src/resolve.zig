@@ -18,6 +18,7 @@ const nuget_signature = @import("nuget_signature.zig");
 const select = @import("select.zig");
 const store = @import("store.zig");
 const say = @import("say.zig");
+const tree = @import("tree.zig");
 
 /// Where forks are written, under the package.
 pub const forks_directory = ".zig-cache/bay/forks";
@@ -590,8 +591,9 @@ fn copyEntry(io: Io, source: Io.Dir, path: []const u8, kind: Io.File.Kind, targe
     if (kind != .sym_link) return source.copyFile(path, Io.Dir.cwd(), target, io, .{});
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const link = try intake.readLink(source, io, path, &buffer);
+    if (tree.units(buffer[0..link]) > tree.longest_target) try say.fail(io, "{s} is a link whose target is longer than the {d} units a link may have", .{ path, tree.longest_target });
     // Windows makes a link to a directory apart from one to a file: what it reaches says which.
-    const to_directory = try @import("tree.zig").leadsToDirectory(io, source, path);
+    const to_directory = try tree.leadsToDirectory(io, source, path);
     // the copy's path is one found inside the directory it is copied from
     try Io.Dir.cwd().symLink(io, buffer[0..link], target, .{ .is_directory = to_directory });
 }

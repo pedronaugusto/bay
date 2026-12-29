@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A dependency's `.hash` is one Zig writes: at most 110 characters of letters, digits, `-`, `_`, `+` and `.`. Its name and
+  its `.path`, a member of `bay.work`, a file of a git package or a prebuilt archive, and a package's own name are ones
+  the system can hold: no name in a path past 255 UTF-16 units, no path past 4,096, and on Windows only what it takes in a
+  file's name. A link's target is at most 4,091 units, and a Zig version 128 characters. Any other is refused where it is
+  read, by name.
+
 ### Fixed
 
 - A package with a link whose target holds a name longer than a file system's names may be is unpacked and copied with

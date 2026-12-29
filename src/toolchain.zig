@@ -24,6 +24,9 @@ const index_url = "https://ziglang.org/download/index.json";
 const host = @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag);
 const executable = if (builtin.target.os.tag == .windows) "zig.exe" else "zig";
 
+/// The longest version a Zig is installed by: it names a directory, and one beside it.
+const longest_version = 128;
+
 /// The oldest Zig bay builds with.
 const oldest: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 0 };
 
@@ -147,6 +150,7 @@ test "the zig on the PATH is the first one that can be run, whatever else its en
 pub fn path(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, version: []const u8) ![]const u8 {
     // A version is also a directory name: only what semantic versions allow reaches the file system.
     _ = std.SemanticVersion.parse(version) catch try say.fail(io, "{s} is not a Zig version", .{version});
+    if (version.len > longest_version) try say.fail(io, "{s} is longer than the {d} characters of a Zig version", .{ version, longest_version });
     const toolchains = try std.Io.Dir.path.join(a, &.{ try dirs.data(io, a, environ), "zig" });
     const home = try std.Io.Dir.path.join(a, &.{ toolchains, version });
     const zig = try std.Io.Dir.path.join(a, &.{ home, executable });

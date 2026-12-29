@@ -13,6 +13,7 @@ const intake = @import("intake.zig");
 const Io = std.Io;
 const say = @import("say.zig");
 const manifest = @import("manifest.zig");
+const tree = @import("tree.zig");
 
 pub const file_name = "bay.work";
 
@@ -118,6 +119,7 @@ pub fn all(io: Io, a: std.mem.Allocator, from: []const u8) !?[]const []const u8 
     const directory = std.Io.Dir.path.dirname(found.path).?; // safe: a found file has a directory
     var list: std.ArrayList([]const u8) = .empty;
     for (work.members) |member| {
+        if (!tree.nameable(member)) try say.fail(io, "{s} names a member by a path this system has no name for: {s}", .{ found.path, member });
         const absolute = try std.Io.Dir.path.resolveAlloc(a, &.{ directory, member });
         const manifest_path = try std.Io.Dir.path.join(a, &.{ absolute, "build.zig.zon" });
         Io.Dir.cwd().access(io, manifest_path, .{}) catch |err| switch (err) {

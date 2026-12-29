@@ -611,14 +611,17 @@ fn write(io: Io, a: std.mem.Allocator, listing: []const u8, out: Io.Dir, reader:
         // anything is written.
         const entry = aegis.input.Untrusted([]const u8).init(line).parse({}, Entry.parse) catch |err| switch (err) {
             error.UnexpectedGitOutput => |e| return e,
-            error.OutsideTree => try say.fail(io, "the commit names a file outside its own tree, which no package may: {s}", .{line[(std.mem.findScalar(u8, line, '\t') orelse 0)..]}),
+            error.OutsideTree => try say.fail(io, "the commit names a file outside its own tree, or by a name this system cannot hold, which no package may: {s}", .{line[(std.mem.findScalar(u8, line, '\t') orelse 0)..]}),
         };
         if (entry.kind == .submodule) continue;
         const path = entry.path.text;
         try written.append(a, path);
         const data = try reader.blob(entry.object);
         if (entry.kind == .link) {
-            const target = try aegis.input.Untrusted([]const u8).init(data).parse(tree.LinkTarget.Where{ .a = a, .link = path }, tree.LinkTarget.parse);
+            const target = aegis.input.Untrusted([]const u8).init(data).parse(tree.LinkTarget.Where{ .a = a, .link = path }, tree.LinkTarget.parse) catch |err| switch (err) {
+                error.TargetTooLong => try say.fail(io, "{s} is a link whose target is longer than the {d} units a link may have", .{ path, tree.longest_target }),
+                error.OutOfMemory => |e| return e,
+            };
             try links.append(a, .{ .path = path, .target = target });
             continue;
         }

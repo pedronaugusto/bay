@@ -20,7 +20,6 @@
 //! extraction instead (`extractTar`, `extractZip`).
 const std = @import("std");
 const aegis = @import("aegis");
-const airlock = @import("airlock");
 const intake = @import("intake.zig");
 const Io = std.Io;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -194,13 +193,16 @@ pub const UnpackError = error{
     /// An encrypted zip entry.
     Encrypted,
     /// A name that is absolute, climbs out with `..`, or that some system cannot hold
-    /// (a backslash, `:`, a control byte, a Windows device name, a trailing dot or space).
+    /// (a backslash, `:`, a control byte, a Windows device name, a trailing dot or space, one
+    /// longer than a name or a path may be).
     UnsafeName,
     /// Two entries one name on a system that folds case, a name twice, or a name both
     /// a file and a directory.
     NameClash,
     /// A link whose target is absolute or leaves the tree, by its names or through the links on them.
     LinkOutside,
+    /// A link whose target is longer than a link may have (`tree.longest_target`).
+    TargetTooLong,
     /// The tree is larger than the pin says.
     TooLarge,
     /// The archive read otherwise the second time than the first.
@@ -276,7 +278,10 @@ fn check(comptime Source: type, io: Io, a: std.mem.Allocator, archive: Authentic
             diagnostic.entry = entry.name;
             return error.LinkOutside;
         };
-        const target = try aegis.input.Untrusted([]const u8).init(entry.link).parse(tree.LinkTarget.Where{ .a = a, .link = path }, tree.LinkTarget.parse);
+        const target = aegis.input.Untrusted([]const u8).init(entry.link).parse(tree.LinkTarget.Where{ .a = a, .link = path }, tree.LinkTarget.parse) catch |err| {
+            diagnostic.entry = entry.name;
+            return err;
+        };
         if (target.within == null) {
             diagnostic.entry = entry.name;
             return error.LinkOutside;
@@ -680,23 +685,16 @@ fn plain(a: std.mem.Allocator, name: []const u8, diagnostic: *Diagnostic) ![]con
     var it = std.mem.tokenizeScalar(u8, name, '/');
     while (it.next()) |part| {
         if (std.mem.eql(u8, part, ".")) continue;
-        if (std.mem.eql(u8, part, "..") or !portable(part)) return refuse(a, name, diagnostic);
+        if (std.mem.eql(u8, part, "..") or !tree.portable(part)) return refuse(a, name, diagnostic);
         try parts.append(a, part);
     }
-    return std.mem.join(a, "/", parts.items);
+    const path = try std.mem.join(a, "/", parts.items);
+    return if (tree.units(path) > tree.longest_path) refuse(a, name, diagnostic) else path;
 }
 
 fn refuse(a: std.mem.Allocator, name: []const u8, diagnostic: *Diagnostic) ![]const u8 {
     diagnostic.entry = try a.dupe(u8, name);
     return error.UnsafeName;
-}
-
-/// Whether every system bay builds on can hold `part` as one file name: no
-/// separator or drive mark, no control byte, no Windows device name, no trailing
-/// dot or space, which Windows takes away. What Windows reads otherwise is airlock's to say.
-fn portable(part: []const u8) bool {
-    for (part) |byte| if (byte < 0x20 or byte == 0x7f or std.mem.findScalar(u8, "\\:*?\"<>|", byte) != null) return false;
-    return airlock.windowsEscapes(part) == null;
 }
 
 /// A name the first reading has seen, as written, and whether it is a directory.
@@ -996,6 +994,7 @@ test "an entry that climbs out, a link that leaves the tree, a hard link and a n
         .{ .members = &.{.{ .name = "pkg/COM0", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/COM0" },
         .{ .members = &.{.{ .name = "pkg/lpt\u{b9}.c", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/lpt\u{b9}.c" },
         .{ .members = &.{.{ .name = "pkg/name.", .data = "x" }}, .err = error.UnsafeName, .entry = "pkg/name." },
+        .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/long", .kind = .link, .data = &@as([tree.longest_target + 1]u8, @splat('t')) } }, .err = error.TargetTooLong, .entry = "pkg/long" },
         .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/out", .kind = .link, .data = "../../etc/passwd" } }, .err = error.LinkOutside, .entry = "pkg/out" },
         .{ .members = &.{ .{ .name = "pkg/a", .data = "a" }, .{ .name = "pkg/out", .kind = .link, .data = "/etc/passwd" } }, .err = error.LinkOutside, .entry = "pkg/out" },
         // Inside the archive, but outside the tree once its top directory is taken away.

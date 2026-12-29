@@ -11,11 +11,55 @@ const airlock = @import("airlock");
 const Io = std.Io;
 const say = @import("say.zig");
 
+/// The longest path one a package names may be, and the longest name in it, in UTF-16 units
+/// (`units`): Linux's longest path and every bay host's longest file name, which leave room in
+/// Windows' longest for the directory they are joined to.
+pub const longest_path = 4096;
+pub const longest_name = 255;
+
+/// The longest target a link of a package may have, in UTF-16 units: what each system bay runs on
+/// makes a link to.
+pub const longest_target = 4091;
+
+/// `text`'s length as Windows counts a name's, in UTF-16 units; its bytes where it is no text Windows
+/// has a name for.
+pub fn units(text: []const u8) usize {
+    if (!std.unicode.wtf8ValidateSlice(text)) return text.len;
+    return std.unicode.calcWtf16LeLen(text) catch text.len;
+}
+
+/// Whether every system bay builds on can hold `part` as one file name: no
+/// separator or drive mark, no control byte, no Windows device name, no trailing
+/// dot or space, which Windows takes away, and no longer than a name may be. What Windows reads
+/// otherwise is airlock's to say.
+pub fn portable(part: []const u8) bool {
+    if (!std.unicode.wtf8ValidateSlice(part) or units(part) > longest_name) return false;
+    for (part) |byte| if (byte < 0x20 or byte == 0x7f or std.mem.findScalar(u8, "\\:*?\"<>|", byte) != null) return false;
+    return airlock.windowsEscapes(part) == null;
+}
+
+/// Whether `path`, one a manifest or a workspace names that may lead out of its directory or be
+/// absolute, is one this system can be asked for: no longer than a path may be, no name of it longer than a
+/// name may be and, on Windows, each a name there.
+pub fn nameable(path: []const u8) bool {
+    if (units(path) > longest_path) return false;
+    const windows = builtin.target.os.tag == .windows;
+    // A drive before the rest, `C:`, is no name of the path.
+    const drive = windows and path.len >= 2 and std.ascii.isAlphabetic(path[0]) and path[1] == ':';
+    var names = std.mem.splitAny(u8, if (drive) path[2..] else path, if (windows) "/\\" else "/");
+    while (names.next()) |name| {
+        if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+        if (units(name) > longest_name or (windows and !portable(name))) return false;
+    }
+    return true;
+}
+
 /// Whether a path a tree names stays inside the tree: relative, with no empty,
 /// `.` or `..` part, no `.git`, and nothing a Windows path reads as a drive or
-/// separator. git's own checkout refuses the same.
+/// separator. git's own checkout refuses the same. It is no longer than a path may be, no name of
+/// it longer than a name may be and, on Windows, each a name there.
 pub fn contained(path: []const u8) bool {
-    if (path.len == 0) return false;
+    if (path.len == 0 or !nameable(path)) return false;
     var names = std.mem.splitScalar(u8, path, '/');
     while (names.next()) |part| {
         if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return false;
@@ -47,7 +91,11 @@ pub const LinkTarget = struct {
 
     pub const Where = struct { a: std.mem.Allocator, link: []const u8 };
 
-    pub fn parse(where: Where, text: []const u8) error{OutOfMemory}!LinkTarget {
+    pub const Error = error{ OutOfMemory, TargetTooLong };
+
+    /// `error.TargetTooLong` for one longer than a link may have (`longest_target`).
+    pub fn parse(where: Where, text: []const u8) Error!LinkTarget {
+        if (units(text) > longest_target) return error.TargetTooLong;
         if (text.len == 0 or text[0] == '/' or std.mem.findAny(u8, text, "\\:") != null) return .{ .text = text, .within = null };
         var reached: std.ArrayList([]const u8) = .empty;
         var folders = std.mem.splitScalar(u8, std.Io.Dir.path.dirname(where.link) orelse "", '/');
@@ -166,6 +214,46 @@ test "a tree's path stays inside the tree" {
     try std.testing.expect(contained("a/.gitignore"));
     for ([_][]const u8{ "", "/etc/passwd", "../x", "a/../../x", "a//b", "./a", ".git/hooks/pre-commit", "a/.GIT/config", "C:x", "a\\b" }) |path|
         try std.testing.expect(!contained(path));
+}
+
+test "a path and each name in it is as long as every system holds, counted as Windows counts" {
+    const name: [longest_name]u8 = @splat('n');
+    try std.testing.expect(contained(&name));
+    try std.testing.expect(contained("a/" ++ &name ++ "/b"));
+    try std.testing.expect(!contained("a/" ++ &name ++ "n/b"));
+    // Two bytes of UTF-8 are one unit, and four are two.
+    var accented: [longest_name * 2]u8 = undefined;
+    for (0..longest_name) |at| accented[at * 2 ..][0..2].* = "\u{e9}".*;
+    try std.testing.expect(contained(&accented));
+    try std.testing.expectEqual(1, units("\u{e9}"));
+    try std.testing.expectEqual(2, units("\u{1f600}"));
+    // Cut inside a character, or no character: its bytes.
+    for ([_][]const u8{ "a\xc3", "\xf0\x9f\x98", "\xff" }) |cut| try std.testing.expectEqual(cut.len, units(cut));
+    // Names of one letter, a separator between each two.
+    var long: [longest_path + 1]u8 = @splat('a');
+    for (0..longest_path / 2) |at| long[at * 2 + 1] = '/';
+    try std.testing.expect(contained(long[0 .. longest_path - 1]));
+    try std.testing.expect(nameable(long[0..longest_path]));
+    try std.testing.expect(!nameable(&long));
+    try std.testing.expect(!contained(&long));
+}
+
+test "a path that may leave its directory is held to what this system names" {
+    for ([_][]const u8{ "../lib", "lib", ".", "../../a b/c-1.0", "" }) |path| try std.testing.expect(nameable(path));
+    const past: [longest_name + 1]u8 = @splat('n');
+    try std.testing.expect(!nameable("../" ++ &past));
+    const windows = builtin.target.os.tag == .windows;
+    for ([_][]const u8{ "../a?b", "a:b/c", "a*", "../nul" }) |path| try std.testing.expectEqual(!windows, nameable(path));
+    if (windows) try std.testing.expect(nameable("C:\\work\\lib"));
+}
+
+test "a link's target is no longer than a link may have" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const where: LinkTarget.Where = .{ .a = arena.allocator(), .link = "link" };
+    const long: [longest_target + 1]u8 = @splat('t');
+    try std.testing.expectEqualStrings(long[1..], (try LinkTarget.parse(where, long[1..])).text);
+    try std.testing.expectError(error.TargetTooLong, LinkTarget.parse(where, &long));
 }
 
 test "a link's target reaches a path inside the tree, or nothing when it leaves it" {
