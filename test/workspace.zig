@@ -72,6 +72,36 @@ test "a member whose pins are behind builds from a copy with them rewritten, and
     try std.testing.expect(std.mem.find(u8, after, "c-0.1.1-") != null);
 }
 
+test "a command runs in the members chosen alone, and a name no member has is refused before any runs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    for ([_][]const u8{ "one", "two", "three" }) |name| try f.package(name, name, "0.1.0", "", &.{}, "");
+    try f.write(".", "bay.work", ".{ .members = .{ \"one\", \"two\", \"three\" } }\n");
+    const Case = struct { given: []const []const u8, ran: []const []const u8, left: []const []const u8 };
+    for ([_]Case{
+        .{ .given = &.{ "-p", "two", "list" }, .ran = &.{"two: ok"}, .left = &.{ "one:", "three:" } },
+        .{ .given = &.{ "--package", "one", "--package", "three", "list" }, .ran = &.{ "one: ok", "three: ok" }, .left = &.{"two:"} },
+        .{ .given = &.{ "--workspace", "--exclude", "one", "list" }, .ran = &.{ "two: ok", "three: ok", "2 of 2 members ok" }, .left = &.{"one:"} },
+    }) |case| {
+        // From the workspace's own directory, and from a member that is not among them.
+        for ([_][]const u8{ ".", "one" }) |from| {
+            const listed = try f.bay(from, case.given);
+            try std.testing.expect(succeeded(listed));
+            for (case.ran) |said| try std.testing.expect(std.mem.find(u8, listed.stderr, said) != null);
+            for (case.left) |said| try std.testing.expect(std.mem.find(u8, listed.stderr, said) == null);
+        }
+    }
+    const unknown = try f.bay(".", &.{ "-p", "one", "-p", "four", "list" });
+    try std.testing.expect(refused(unknown));
+    try std.testing.expect(std.mem.find(u8, unknown.stderr, "no member of the workspace is named four; it has one, two, three") != null);
+    try std.testing.expect(std.mem.find(u8, unknown.stderr, "one: ok") == null);
+    const release = try f.bay(".", &.{ "-p", "one", "release", "--dry-run" });
+    try std.testing.expect(refused(release));
+    try std.testing.expect(std.mem.find(u8, release.stderr, "a release takes no choice of members") != null);
+}
+
 test "bays run at once in one package each build, the forks made once between them" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

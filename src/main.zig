@@ -44,6 +44,8 @@ pub const Cli = struct {
     offline: ?bool = null,
     json: bool = false,
     workspace: bool = false,
+    package: []const []const u8 = &.{},
+    exclude: []const []const u8 = &.{},
     jobs: ?each.Jobs = null,
     command: ?union(enum) {
         build: Pass,
@@ -80,12 +82,16 @@ pub const Cli = struct {
         .version = own.version,
         .about = "Dependencies for Zig packages, on Zig's own package manager",
         .description = "Each package builds with the exact Zig it names, which bay installs; ZIG names another by hand.",
+        .conflicts = &.{ &.{ .workspace, .package }, &.{ .package, .exclude } },
+        .requires = &.{.{ .option = .exclude, .needs = &.{.workspace} }},
         .options = .{
             .locked = .{ .global = true, .help = "Refuse to change a manifest, as CI should" },
             .offline = .{ .global = true, .help = "Reach no network: what is not on this machine is refused by name. BAY_OFFLINE, 1 or 0, sets it too" },
             .json = .{ .global = true, .help = "Write the result as one JSON document on a line of standard output, for list, tree, outdated, licenses and audit; notes stay on standard error" },
             .workspace = .{ .help = "Run the command in every member of the workspace, each after the members it ships with and is developed with" },
-            .jobs = .{ .short = 'j', .help = "With --workspace, run at most this many members at once; a train (release) builds its plan's members at once within this many jobs, each with its share. BAY_JOBS, else one per CPU, by default" },
+            .package = .{ .short = 'p', .value_name = "NAME", .help = "Run the command in this member of the workspace, by its manifest's name, whatever directory this is; again for each more, in the workspace's order" },
+            .exclude = .{ .value_name = "NAME", .help = "With --workspace, leave this member out; again for each more" },
+            .jobs = .{ .short = 'j', .help = "With --workspace or --package, run at most this many members at once; a train (release) builds its plan's members at once within this many jobs, each with its share. BAY_JOBS, else one per CPU, by default" },
         },
         .commands = .{
             .build = .{ .help = "Run zig build, the package's install step, with the arguments given" },
@@ -378,9 +384,19 @@ fn writesPins(cli: *Cli) bool {
     return true;
 }
 
-/// Refuses a name `command` moves or drops in a workspace that none of its members pins, before
-/// any member runs: each of them passes over a name of another's.
-fn pinnedBySome(io: Io, a: std.mem.Allocator, command: std.meta.Child(@FieldType(Cli, "command"))) !void {
+/// `cli` as a member of the workspace it is run in is given it: the same, for that package alone.
+fn asMember(cli: Cli) Cli {
+    var member = cli;
+    member.workspace = false;
+    member.package = &.{};
+    member.exclude = &.{};
+    member.jobs = null;
+    return member;
+}
+
+/// Refuses a name `command` moves or drops in a workspace that none of the members it runs in
+/// pins, before any does: each of them passes over a name of another's.
+fn pinnedBySome(io: Io, a: std.mem.Allocator, choice: each.Choice, command: std.meta.Child(@FieldType(Cli, "command"))) !void {
     const names: []const []const u8 = switch (command) {
         .remove => |args| try a.dupe([]const u8, &.{args.name}),
         inline .update, .upgrade => |args| args.names,
@@ -399,9 +415,12 @@ fn pinnedBySome(io: Io, a: std.mem.Allocator, command: std.meta.Child(@FieldType
     }
     for (names) |name| {
         if (prebuilt.handles(name)) continue; // the URL the prebuilt named before it moves to
+        var any = false;
         for (manifests) |parsed| {
+            if (!choice.takes(parsed.name)) continue;
+            any = true;
             if (pins(parsed, name)) break;
-        } else try say.fail(io, "{s} is a dependency of no member", .{name});
+        } else if (any) try say.fail(io, "{s} is a dependency of no member{s}", .{ name, if (choice.only.len + choice.without.len == 0) "" else " chosen" });
     }
 }
 
@@ -446,12 +465,15 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
     // Asked here, so a setting bay cannot use is refused by whatever command is run.
     if ((try network.Settings.read(io, environ)).offline) if (asksNetwork(command)) |name|
         try say.fail(io, "bay {s} asks a network for what it does, and this run reaches none (--offline, or {s})", .{ name, network.offline_variable });
-    if (cli.jobs != null and !cli.workspace) try say.fail(io, "--jobs is for --workspace", .{});
+    const choice: each.Choice = .{ .only = cli.package, .without = cli.exclude };
+    const members = cli.workspace or cli.package.len != 0;
+    if (cli.jobs != null and !members) try say.fail(io, "--jobs is for --workspace and --package", .{});
+    if (command == .release and choice.only.len + choice.without.len != 0) try say.fail(io, "a release takes no choice of members: bay --workspace release releases each that changed since its last, and bay release the one here", .{});
     if (cli.json) if (undocumented(command)) |name| try say.fail(io, "bay {s} has no result to write as JSON: list, tree, outdated, licenses and audit have", .{name});
     if (cli.locked) if (writesWhole(command)) |name| try say.fail(io, "--locked: bay {s} writes a manifest", .{name});
     if (command == .release) return releaseCommand(io, a, environ, cli, command.release);
     if (command == .pin) {
-        if (cli.workspace) try say.fail(io, "bay pin moves one package: a workspace's members move onto each other's releases with bay --workspace release", .{});
+        if (members) try say.fail(io, "bay pin moves one package: a workspace's members move onto each other's releases with bay --workspace release", .{});
         // Gated with the Zig the manifest names, as a release is.
         _ = environ.swapRemove("ZIG");
         const args = command.pin;
@@ -459,20 +481,18 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         return 0;
     }
     // Each member runs this bay with the same command, --locked kept.
-    if (cli.workspace) {
-        var member = cli;
-        member.workspace = false;
-        member.jobs = null;
+    if (members) {
+        var member = asMember(cli);
         const jobs = try each.jobsAtOnce(io, environ, cli.jobs);
         // A command that writes pins writes every member before any tidies: a member
         // tidied first would resolve against members not yet moved, and refuse them.
         const writes = writesPins(&member);
-        if (writes) try pinnedBySome(io, a, command);
-        const code = try each.run(io, a, environ, jobs, try ensign.render(Cli, a, member));
-        if (writes and code != 0) try say.note(io, "the members written before this stopped are not tidied: run it again once it is mended, or bay --workspace tidy", .{});
+        if (writes) try pinnedBySome(io, a, choice, command);
+        const code = try each.run(io, a, environ, jobs, choice, try ensign.render(Cli, a, member));
+        if (writes and code != 0) try say.note(io, "the members written before this stopped are not tidied: run it again once it is mended, or bay tidy in them", .{});
         if (!writes or code != 0) return code;
         member.command = .{ .tidy = .{} };
-        return each.run(io, a, environ, jobs, try ensign.render(Cli, a, member));
+        return each.run(io, a, environ, jobs, choice, try ensign.render(Cli, a, member));
     }
     switch (command) {
         // Before a package exists, a Zig that names no version makes it (`toolchain.unpinned`).
@@ -1630,6 +1650,8 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
         .{ .given = &.{ "--workspace", "--jobs", "4", "--locked", "land" }, .member = &.{ "--locked", "land" } },
         .{ .given = &.{ "--workspace", "fetch", "--offline" }, .member = &.{ "--offline", "fetch" } },
         .{ .given = &.{ "--workspace", "tree", "--json" }, .member = &.{ "--json", "tree" } },
+        .{ .given = &.{ "-p", "lib", "--package", "app", "-j", "2", "test" }, .member = &.{"test"} },
+        .{ .given = &.{ "--workspace", "--exclude=lib", "tidy", "--dry-run" }, .member = &.{ "tidy", "--dry-run" } },
         .{ .given = &.{ "--no-offline", "build" }, .member = &.{ "--no-offline", "build" } },
         .{ .given = &.{ "add", "--dev", "--name", "tool", "../tool" }, .member = &.{ "add", "--dev", "--name=tool", "../tool" } },
         .{ .given = &.{ "add", "--tool", "--lazy", "../gate" }, .member = &.{ "add", "--tool", "--lazy", "../gate" } },
@@ -1645,8 +1667,7 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
             .parsed => |v| v,
             else => return error.TestUnexpectedResult,
         };
-        cli.workspace = false;
-        cli.jobs = null;
+        cli = asMember(cli);
         const member = try ensign.render(Cli, a, cli);
         try std.testing.expectEqual(case.member.len, member.len);
         for (case.member, member) |expected, got| try std.testing.expectEqualStrings(expected, got);
@@ -1670,6 +1691,10 @@ test "bay's command lines read as they did by hand, and --workspace hands each m
     try std.testing.expectEqual(4, named.len);
     for ([_][]const u8{ "upgrade", "--no-tidy", "--if-pinned", "dep" }, named) |expected, got| try std.testing.expectEqualStrings(expected, got);
     try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "install", "--list", "--update" }, .{}));
+    // Members chosen one way: by name, or all less some.
+    try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "--workspace", "--package", "lib", "test" }, .{}));
+    try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "--package", "lib", "--exclude", "app", "test" }, .{}));
+    try std.testing.expectError(error.MissingOption, ensign.parse(Cli, a, &.{ "--exclude", "app", "test" }, .{}));
     // One list at a time.
     try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "add", "--dev", "--tool", "../gate" }, .{}));
     try std.testing.expectError(error.Conflict, ensign.parse(Cli, a, &.{ "remove", "--dev", "--tool", "gate" }, .{}));

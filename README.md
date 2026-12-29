@@ -666,7 +666,8 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 network](#reaching-a-network)). `bay --json <command>` writes the result as a document ([JSON](#json)). `bay --locked <command>` refuses to write a manifest, so `pin`, `release`, `init` and `new`, which are there to, are refused whole, but for a dry run. `add`, `remove`, `update` and `upgrade`
 tidy after they write, once for all they pinned. `bay --workspace [--jobs <n>] <command>` runs the command in
 every member of the workspace, after the members in its `.dependencies` and `.dev_dependencies`; `BAY_JOBS` is what
-`--jobs` is when not given.
+`--jobs` is when not given. `bay --package <name> <command>` (`-p`, again for each more) runs it in the members named, and
+`bay --workspace --exclude <name> <command>` in all but those, from anywhere in the workspace and in its order.
 
 ## JSON
 

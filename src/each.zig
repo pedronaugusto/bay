@@ -1,5 +1,5 @@
 //! `bay --workspace [--jobs <n>] <command> [arguments]`: the command in every
-//! member of the workspace, each after the members it ships with (its normal
+//! member of the workspace, or in those chosen (`--package`, `--exclude`), each after the members it ships with (its normal
 //! dependencies) and the members it is developed with (its `.dev_dependencies`,
 //! a linter released in the same train), and members with nothing
 //! between them at once, as `go test ./...` runs packages. A member that fails skips the members that depend on
@@ -101,12 +101,75 @@ const Terminal = struct {
     written: usize = 0,
 };
 
-/// `command` in every member of the workspace, at most `jobs` (`jobsAtOnce`) at once.
-pub fn run(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, jobs: usize, command: []const []const u8) !u8 {
+/// The members a command runs in, by the names of their manifests: every one, those `only` names,
+/// or all but those `without` names.
+pub const Choice = struct {
+    only: []const []const u8 = &.{},
+    without: []const []const u8 = &.{},
+
+    pub fn takes(choice: Choice, name: []const u8) bool {
+        if (named(choice.without, name)) return false;
+        return choice.only.len == 0 or named(choice.only, name);
+    }
+
+    fn named(names: []const []const u8, name: []const u8) bool {
+        for (names) |one_name| if (std.mem.eql(u8, one_name, name)) return true;
+        return false;
+    }
+
+    /// The first name chosen by or left out that no member has; null where each is a member's.
+    fn unknown(choice: Choice, members: []const Member) ?[]const u8 {
+        for ([_][]const []const u8{ choice.only, choice.without }) |names| for (names) |name| {
+            for (members) |member| {
+                if (std.mem.eql(u8, member.name, name)) break;
+            } else return name;
+        };
+        return null;
+    }
+};
+
+/// The members of `all` that `choice` takes, each waiting for those of them it needs, whether it
+/// names them itself or a member left out does: the order stays the workspace's.
+fn chosen(a: std.mem.Allocator, all: []const Member, choice: Choice) ![]Member {
+    const place = try a.alloc(?usize, all.len);
+    var count: usize = 0;
+    for (all, place) |member, *at| {
+        at.* = if (choice.takes(member.name)) count else null;
+        if (at.* != null) count += 1;
+    }
+    const members = try a.alloc(Member, count);
+    for (all, place) |member, at| {
+        const own = at orelse continue;
+        const seen = try a.alloc(bool, all.len);
+        @memset(seen, false);
+        var waits: std.ArrayList(usize) = .empty;
+        var pending: std.ArrayList(usize) = .empty;
+        try pending.appendSlice(a, member.needs);
+        while (pending.pop()) |need| {
+            if (seen[need]) continue;
+            seen[need] = true;
+            // One that runs waits for its own; one left out is passed through to what it needs.
+            if (place[need]) |other| try waits.append(a, other) else try pending.appendSlice(a, all[need].needs);
+        }
+        members[own] = member;
+        members[own].needs = waits.items;
+    }
+    return members;
+}
+
+/// `command` in the members of the workspace `choice` takes, at most `jobs` (`jobsAtOnce`) at once.
+pub fn run(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, jobs: usize, choice: Choice, command: []const []const u8) !u8 {
     if (command.len == 0) try say.fail(io, "--workspace needs a command to run in each member", .{});
     const here = try Io.Dir.cwd().realPathFileAlloc(io, ".", a);
     const directories = try workspace.all(io, a, here) orelse try say.fail(io, "no {s} here or in any directory above", .{workspace.file_name});
-    const members = try order(io, a, directories);
+    const all = try order(io, a, directories);
+    if (choice.unknown(all)) |name| {
+        const names = try a.alloc([]const u8, all.len);
+        for (names, all) |*slot, member| slot.* = member.name;
+        try say.fail(io, "no member of the workspace is named {s}; it has {s}", .{ name, try std.mem.join(a, ", ", names) });
+    }
+    const members = try chosen(a, all, choice);
+    if (members.len == 0) try say.fail(io, "every member of the workspace is left out", .{});
     const ended = try a.alloc(?Ended, members.len);
     @memset(ended, null);
     var state: Run = .{
@@ -430,6 +493,36 @@ test "members are ordered by what they ship with, and a ring is found" {
     try std.testing.expectEqual(null, try ring(a, &members));
     members[0].needs = &.{2};
     try std.testing.expect(try ring(a, &members) != null);
+}
+
+test "members chosen keep the workspace's order, through one that is left out" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // d after c after b after a, and e by itself.
+    const all = [_]Member{
+        .{ .directory = "d", .name = "d", .needs = &.{1} },
+        .{ .directory = "c", .name = "c", .needs = &.{ 2, 3 } },
+        .{ .directory = "b", .name = "b", .needs = &.{3} },
+        .{ .directory = "a", .name = "a", .needs = &.{} },
+        .{ .directory = "e", .name = "e", .needs = &.{} },
+    };
+    const some = try chosen(a, &all, .{ .without = &.{ "c", "b" } });
+    try std.testing.expectEqual(3, some.len);
+    try std.testing.expectEqualStrings("d", some[0].name);
+    try std.testing.expectEqualStrings("a", some[1].name);
+    try std.testing.expectEqualSlices(usize, &.{1}, some[0].needs);
+    try std.testing.expectEqualSlices(usize, &.{}, some[1].needs);
+    const two = try chosen(a, &all, .{ .only = &.{ "e", "b" } });
+    try std.testing.expectEqual(2, two.len);
+    try std.testing.expectEqualStrings("b", two[0].name);
+    try std.testing.expectEqualSlices(usize, &.{}, two[0].needs);
+    const every = try chosen(a, &all, .{});
+    try std.testing.expectEqual(all.len, every.len);
+    try std.testing.expectEqualSlices(usize, &.{1}, every[0].needs);
+    try std.testing.expectEqualStrings("x", (Choice{ .only = &.{ "a", "x" } }).unknown(&all).?);
+    try std.testing.expectEqualStrings("y", (Choice{ .without = &.{"y"} }).unknown(&all).?);
+    try std.testing.expectEqual(null, (Choice{ .only = &.{"a"} }).unknown(&all));
 }
 
 test "a member waits for the tools it is developed with, unless that closes a ring" {
