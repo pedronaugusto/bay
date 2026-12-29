@@ -133,7 +133,8 @@ fn unused(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map,
     var old: std.ArrayList([]const u8) = .empty;
     for (try entriesOf(io, a, toolchains)) |name| {
         if (named(kept, name)) continue;
-        _ = std.SemanticVersion.parse(std.mem.cutSuffix(u8, name, ".partial") orelse name) catch continue; // no version: not a Zig of bay's
+        // glint-ignore: Z026 -- what is no version is not a Zig of bay's, and stays
+        _ = std.SemanticVersion.parse(std.mem.cutSuffix(u8, name, ".partial") orelse name) catch continue;
         const path = try std.Io.Dir.path.join(a, &.{ toolchains, name });
         // The one named by hand for every build.
         if (std.mem.startsWith(u8, zig, path) and zig.len > path.len and std.Io.Dir.path.isSep(zig[path.len])) continue;

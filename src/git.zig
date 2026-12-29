@@ -267,7 +267,8 @@ fn runTried(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Ma
             var telling: Io.Group = .init;
             defer telling.cancel(ask.io);
             // Where nothing runs beside git, it is waited for unsaid.
-            if (ask.waiting) |waiting| telling.concurrent(ask.io, network.Waiting.tell, .{ waiting, ask.io }) catch |err| switch (err) { // safe: only the telling is lost
+            // glint-ignore: Z026 -- only the telling is lost
+            if (ask.waiting) |waiting| telling.concurrent(ask.io, network.Waiting.tell, .{ waiting, ask.io }) catch |err| switch (err) {
                 error.ConcurrencyUnavailable => {},
             };
             ask.ran = (if (ask.heard) |heard| heard: {
@@ -1027,7 +1028,8 @@ fn datesIn(a: std.mem.Allocator, listing: []const u8) ![]const Dated {
     while (lines.next()) |line| {
         const seconds, const ref = std.mem.cutScalar(u8, line, ' ') orelse continue;
         const name = std.mem.cutPrefix(u8, ref, "refs/tags/") orelse continue;
-        const made = std.fmt.parseInt(i64, seconds, 10) catch continue; // a tag of no date git writes has no age
+        // glint-ignore: Z026 -- a tag with no date git writes has no age
+        const made = std.fmt.parseInt(i64, seconds, 10) catch continue;
         try dates.append(a, .{ .tag = name, .made = .fromRaw(made) });
     }
     return dates.items;

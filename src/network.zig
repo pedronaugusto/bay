@@ -297,7 +297,8 @@ pub const Waiting = struct {
         var waited = first_word;
         try io.sleep(first_word.toIoDuration(), .awake);
         while (true) {
-            say.note(io, "{f}", .{waiting.after(waited)}) catch |err| switch (err) { // stderr takes no more: the program's own end says how it went
+            // glint-ignore: Z026 -- stderr takes no more, and the program's own end says how it went
+            say.note(io, "{f}", .{waiting.after(waited)}) catch |err| switch (err) {
                 error.WriteFailed => return,
             };
             try io.sleep(next_word.toIoDuration(), .awake);
