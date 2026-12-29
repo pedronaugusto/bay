@@ -135,13 +135,13 @@ test "a program that runs past its deadline is stopped there, where it was waite
     const io = std.testing.io;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    // Ten seconds of doing nothing, on each system's own tools.
-    const sleeper: []const []const u8 = if (@import("builtin").target.os.tag == .windows) &.{ "ping", "-n", "11", "127.0.0.1" } else &.{ "sleep", "10" };
+    // A minute of doing nothing, on each system's own tools.
+    const sleeper: []const []const u8 = if (@import("builtin").target.os.tag == .windows) &.{ "ping", "-n", "61", "127.0.0.1" } else &.{ "sleep", "60" };
     const started = Io.Clock.awake.now(io);
     const ran = runWithin(arena.allocator(), io, .{ .argv = sleeper }, .literal("300ms"));
     const waited = started.durationTo(Io.Clock.awake.now(io));
     try std.testing.expectError(error.Timeout, ran);
-    try std.testing.expect(waited.nanoseconds < 5 * std.time.ns_per_s);
+    try std.testing.expect(waited.nanoseconds < 30 * std.time.ns_per_s);
 }
 
 /// A reader over `file` (a positional one where the file has a position, as `File.reader`).

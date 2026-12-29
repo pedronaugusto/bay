@@ -207,14 +207,15 @@ them. A token alone is taken out of the environment of what is no bay: a build r
   second. The pin, its hash, its digest and its publisher's signature are what they were, and held as ever. Only http(s)
   is mirrored, git having its own `insteadOf`. Zig knows no mirror, so what bay could not bring under one is refused, and
   not left to Zig's fetch, which would ask the host the mirror stands for.
-- **As whom** (`BAY_TOKEN_<HOST>`, the host's dots as `_` and its hyphens as `__`): one host's token, `user:password` for
-  Basic or a bearer token as it is. It goes to that host over https, in a header: never in a URL, an argument, a message,
-  a file or a cache's name. A redirect that stays at the host, its scheme and its port is followed with it, as curl and git
-  do, and from the first that leaves them it is left behind for good. Zig is never given one: bay brings what needs it, or
-  refuses. A git gets it as a header set for the one URL it asks, in its environment, and no other host's. git would take
-  that header along to wherever it is redirected, so it follows no redirect: bay asks the host first where it has the
-  repository, `/r.git` for `/r` or a new name, and gives git that URL. A host two of which could share a variable's name (a hyphen beside a dot, a number for a last label) has
-  none. Plain http to the loopback is the one exception, for a server on the same machine.
+- **As whom** (`BAY_TOKEN_<HOST>`, the host's dots as `_` and its hyphens as `__`): one host's token, `user:password`
+  for Basic or a bearer token as it is. It goes to that host over https, in a header: never in a URL, an argument, a
+  message, a file or a cache's name. A redirect that stays at the host, its scheme and its port is followed with it,
+  as curl and git do, and from the first that leaves them it is left behind for good. Zig is never given one: bay
+  brings what needs it, or refuses. A git gets it as a header set for the one URL it asks, in its environment, and no
+  other host's. git would take that header along to wherever it is redirected, so it follows no redirect: bay asks the
+  host first where it has the repository, `/r.git` for `/r` or a new name, and gives git that URL. A host two of which
+  could share a variable's name (a hyphen beside a dot, a number for a last label) has none. Plain http to the
+  loopback is the one exception, for a server on the same machine.
 
 ## An SBOM: `bay sbom`
 

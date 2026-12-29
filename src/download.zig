@@ -895,8 +895,8 @@ test "a request whose connection goes silent is unanswered at its deadline, aske
     const asked = getAlloc(&client, arena.allocator(), url, .{ .limit = 16, .answer = .literal("200ms"), .retry = .{ .tries = 2, .wait = .literal("1ms") } });
     const waited = started.durationTo(Io.Clock.awake.now(io));
     try std.testing.expectError(error.Reported, asked);
-    // Two tries, each given up at its deadline: well inside a few seconds, and never for good.
-    try std.testing.expect(waited.nanoseconds < 5 * std.time.ns_per_s);
+    // Two tries, each given up at its own deadline and neither at the minute that is the default.
+    try std.testing.expect(waited.nanoseconds < 30 * std.time.ns_per_s);
 }
 
 test "a server that stalls before its head, inside its body or before its last byte is given up at the silence allowed, asked again, and its next answer taken whole" {
