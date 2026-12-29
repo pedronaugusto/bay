@@ -2,7 +2,8 @@
 //! package's `.zig-cache/bay`; with `--global`, the caches of bay's data directory; with `--zig`,
 //! the Zigs bay installed that nothing here builds with. What only the person's word or a gate
 //! made is no cache and is never touched: the list of installs, a release waiting for its push,
-//! a manifest, `zig-pkg`; nor is Zig's own cache, which is Zig's.
+//! a manifest, `zig-pkg`; nor is Zig's own cache, which is Zig's. A bay at work holds a lock on what
+//! it uses (`Using`), and a clean goes through no link.
 const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
@@ -24,26 +25,119 @@ pub const Options = struct {
     dry_run: bool = false,
 };
 
+/// The lock a bay at work holds with every other, in the package it is run in and in bay's data
+/// directory, and a clean takes for itself.
+const at_work = "use.lock";
+
+/// The locks one run holds so that no clean removes what it uses, from before it reads any of it
+/// until it ends.
+pub const Using = struct {
+    held: [2]?Io.File = .{ null, null },
+
+    /// Takes them, waiting for a clean that is under way. The package's is in its `.zig-cache/bay`,
+    /// made for it where `how` is `.made`; `.found` leaves a tree without one as it is.
+    pub fn begin(using: *Using, io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, package: ?[]const u8, how: enum { made, found }) !void {
+        if (try dirs.known(a, environ)) |data| using.held[0] = try share(io, a, try std.Io.Dir.path.join(a, &.{ data, "locks" }), true);
+        if (package) |here| using.held[1] = try share(io, a, try std.Io.Dir.path.join(a, &.{ here, root.directory }), how == .made);
+    }
+
+    pub fn end(using: *Using, io: Io) void {
+        for (&using.held) |*held| {
+            if (held.*) |file| file.close(io);
+            held.* = null;
+        }
+    }
+};
+
+/// The lock of `directory`, shared. Null where it has none and can be given none: bay keeps nothing
+/// in a directory it cannot write to, or in one that is not there.
+fn share(io: Io, a: std.mem.Allocator, directory: []const u8, make: bool) !?Io.File {
+    const path = try std.Io.Dir.path.join(a, &.{ directory, at_work });
+    return shared(io, directory, path, make, .now) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        error.WouldBlock => {
+            try say.note(io, "waiting: bay clean is at work in {s}", .{directory});
+            return shared(io, directory, path, make, .wait) catch |again| switch (again) {
+                error.Canceled => |e| return e,
+                else => return null,
+            };
+        },
+        else => return null,
+    };
+}
+
+fn shared(io: Io, directory: []const u8, path: []const u8, make: bool, when: enum { now, wait }) (Io.File.OpenError || Io.Dir.CreateDirPathError)!Io.File {
+    if (make) try Io.Dir.cwd().createDirPath(io, directory);
+    return Io.Dir.cwd().createFile(io, path, .{ .lock = .shared, .lock_nonblocking = when == .now, .truncate = false });
+}
+
+/// The lock of `directory` for a clean alone, or a refusal while a bay is at work there: what it
+/// uses would go from under it. Null where there is no such directory.
+fn alone(io: Io, a: std.mem.Allocator, directory: []const u8, what: []const u8) !?Io.File {
+    return Io.Dir.cwd().createFile(io, try std.Io.Dir.path.join(a, &.{ directory, at_work }), .{ .lock = .exclusive, .lock_nonblocking = true, .truncate = false }) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        error.WouldBlock => try say.fail(io, "a bay is at work with {s}: clean it once that has ended", .{what}),
+        else => |e| return e,
+    };
+}
+
 /// Removes what `options` asks for: `package`'s own where they ask for nothing of the machine's.
-/// Each thing removed is said with its size.
+/// Each thing removed is said with its size. Refused while a bay is at work with it, and where a
+/// folder of it is a link: what that leads to may be anyone's.
 pub fn command(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, package: ?[]const u8, options: Options) !u8 {
     var cleaning: Cleaning = .{ .io = io, .a = a, .dry_run = options.dry_run };
-    const data = if (options.global or options.zig) try dirs.data(io, a, environ) else "";
-    if (!options.global and !options.zig) {
-        const here = package orelse try say.fail(io, "no build.zig.zon here or in any directory above; --global and --zig clean what bay keeps for every package", .{});
-        try cleaning.clear(try std.Io.Dir.path.join(a, &.{ here, root.directory }));
-    }
-    if (options.global) for (caches) |name| try cleaning.clear(try std.Io.Dir.path.join(a, &.{ data, name }));
-    if (options.zig) {
-        const kept = try inUse(io, a, package);
+    if (options.global or options.zig) {
+        const data = try dirs.data(io, a, environ);
+        const held: ?Io.File = if (options.dry_run) null else try alone(io, a, try std.Io.Dir.path.join(a, &.{ data, "locks" }), "what bay keeps for every package");
+        defer if (held) |file| file.close(io);
+        // Each looked at before any is emptied.
+        var here: std.ArrayList([]const u8) = .empty;
+        if (options.global) for (caches) |name| {
+            const path = try std.Io.Dir.path.join(a, &.{ data, name });
+            if (try isFolder(io, path)) try here.append(a, path);
+        };
         const toolchains = try std.Io.Dir.path.join(a, &.{ data, "zig" });
-        for (try entriesOf(io, a, toolchains)) |name| {
-            if (named(kept, name) or isLock(name)) continue;
-            try cleaning.remove(try std.Io.Dir.path.join(a, &.{ toolchains, name }));
+        const old: []const []const u8 = if (options.zig and try isFolder(io, toolchains)) try unused(io, a, environ, package, toolchains) else &.{};
+        for (here.items) |path| try cleaning.clear(path);
+        for (old) |path| try cleaning.remove(path);
+    } else {
+        const here = package orelse try say.fail(io, "no build.zig.zon here or in any directory above; --global and --zig clean what bay keeps for every package", .{});
+        const own = try std.Io.Dir.path.join(a, &.{ here, root.directory });
+        if (try isFolder(io, std.Io.Dir.path.dirname(own).?) and try isFolder(io, own)) { // safe: joined of two
+            const held: ?Io.File = if (options.dry_run) null else try alone(io, a, own, here);
+            defer if (held) |file| file.close(io);
+            try cleaning.clear(own);
         }
     }
     try say.note(io, "{Bi:.1} {s}", .{ cleaning.freed, if (options.dry_run) "would be removed" else "removed" });
     return 0;
+}
+
+/// Whether a folder is at `path`, itself and no link to one, which is refused.
+fn isFolder(io: Io, path: []const u8) !bool {
+    const stat = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => |e| return e,
+    };
+    if (stat.kind != .directory) try say.fail(io, "{s} is a link, or no folder: what is there is not bay's to remove", .{path});
+    return true;
+}
+
+/// The Zigs in `toolchains` that nothing here builds with, and what is left of an install that
+/// stopped. What has no version for its name is not bay's.
+fn unused(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, package: ?[]const u8, toolchains: []const u8) ![]const []const u8 {
+    const kept = try inUse(io, a, package);
+    const zig = environ.get("ZIG") orelse "";
+    var old: std.ArrayList([]const u8) = .empty;
+    for (try entriesOf(io, a, toolchains)) |name| {
+        if (named(kept, name)) continue;
+        _ = std.SemanticVersion.parse(std.mem.cutSuffix(u8, name, ".partial") orelse name) catch continue;
+        const path = try std.Io.Dir.path.join(a, &.{ toolchains, name });
+        // The one named by hand for every build.
+        if (std.mem.startsWith(u8, zig, path) and zig.len > path.len and std.Io.Dir.path.isSep(zig[path.len])) continue;
+        try old.append(a, path);
+    }
+    return old.items;
 }
 
 const Cleaning = struct {
@@ -52,7 +146,7 @@ const Cleaning = struct {
     dry_run: bool,
     freed: u64 = 0,
 
-    /// Empties the directory at `path`, but for the locks in it, which another bay may hold.
+    /// Empties the directory at `path`, but for the locks in it, which every bay keeps.
     fn clear(cleaning: *Cleaning, path: []const u8) !void {
         const size = try emptied(cleaning.io, cleaning.a, path, cleaning.dry_run) orelse return;
         try cleaning.count(path, size);
@@ -105,8 +199,8 @@ fn named(names: []const []const u8, name: []const u8) bool {
 /// The names in the directory at `path`, read before any of them is removed; none where there is
 /// no such directory.
 fn entriesOf(io: Io, a: std.mem.Allocator, path: []const u8) ![]const []const u8 {
-    var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound, error.NotDir => return &.{},
+    var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
         else => |e| return e,
     };
     defer dir.close(io);
@@ -179,4 +273,80 @@ test "a cache is emptied but for its locks, its files' bytes counted, and a dry 
     // Nothing left to remove, and no such directory.
     try std.testing.expectEqual(null, try emptied(io, a, path, false));
     try std.testing.expectEqual(null, try emptied(io, a, try std.Io.Dir.path.join(a, &.{ path, "none" }), false));
+}
+
+test "a clean is refused while a bay is at work with what it would remove, and has it to itself once none is" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const app = try std.Io.Dir.path.join(a, &.{ top, "app" });
+    var environ: std.process.Environ.Map = .init(a);
+    for ([_][]const u8{ "HOME", "XDG_DATA_HOME", "LOCALAPPDATA" }) |name| try environ.put(name, top);
+    const data = (try dirs.known(a, &environ)).?;
+    const own = try std.Io.Dir.path.join(a, &.{ app, root.directory });
+    const locks = try std.Io.Dir.path.join(a, &.{ data, "locks" });
+    // A tree with no cache is left as it is by a run that asks for that.
+    try tmp.dir.createDirPath(io, "app");
+    var one: Using = .{};
+    defer one.end(io);
+    try one.begin(io, a, &environ, app, .found);
+    try std.testing.expect(one.held[1] == null);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "app/.zig-cache", .{}));
+    one.end(io);
+    // Two at work at once, and each keeps the clean away.
+    var other: Using = .{};
+    defer other.end(io);
+    try one.begin(io, a, &environ, app, .made);
+    try other.begin(io, a, &environ, app, .made);
+    one.end(io);
+    try tmp.dir.writeFile(io, .{ .sub_path = "app/.zig-cache/bay/packages", .data = "" });
+    try std.testing.expectError(error.Reported, command(io, a, &environ, app, .{}));
+    try std.testing.expectError(error.Reported, command(io, a, &environ, app, .{ .global = true }));
+    try tmp.dir.access(io, "app/.zig-cache/bay/packages", .{});
+    other.end(io);
+    for ([_][]const u8{ own, locks }) |directory| {
+        const held = (try alone(io, a, directory, directory)).?;
+        held.close(io);
+    }
+    try std.testing.expect(null == try alone(io, a, try std.Io.Dir.path.join(a, &.{ top, "none" }), "nothing"));
+}
+
+test "a clean removes nothing through a link, and of the Zigs only what bay installed and nothing names" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const top = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var environ: std.process.Environ.Map = .init(a);
+    for ([_][]const u8{ "HOME", "XDG_DATA_HOME", "LOCALAPPDATA" }) |name| try environ.put(name, top);
+    const folder = @import("link").folder;
+    // The package's cache is one, or its `bay` is, or a cache of the machine's.
+    try tmp.dir.createDirPath(io, "theirs/bay");
+    try tmp.dir.writeFile(io, .{ .sub_path = "theirs/bay/file", .data = "" });
+    try tmp.dir.createDirPath(io, "one");
+    try tmp.dir.createDirPath(io, "two/.zig-cache");
+    const theirs = try std.Io.Dir.path.join(a, &.{ top, "theirs" });
+    try folder(io, theirs, try std.Io.Dir.path.join(a, &.{ top, "one", ".zig-cache" }));
+    try folder(io, theirs, try std.Io.Dir.path.join(a, &.{ top, "two", ".zig-cache", "bay" }));
+    for ([_][]const u8{ "one", "two" }) |name| try std.testing.expectError(error.Reported, command(io, a, &environ, try std.Io.Dir.path.join(a, &.{ top, name }), .{}));
+    const data = (try dirs.known(a, &environ)).?;
+    try Io.Dir.cwd().createDirPath(io, data);
+    try folder(io, theirs, try std.Io.Dir.path.join(a, &.{ data, "programs" }));
+    try std.testing.expectError(error.Reported, command(io, a, &environ, null, .{ .global = true }));
+    try tmp.dir.access(io, "theirs/bay/file", .{});
+    const toolchains = try std.Io.Dir.path.join(a, &.{ data, "zig" });
+    for ([_][]const u8{ "0.1.0", "0.1.1", "0.1.2.partial", "mine", builtin.zig_version_string }) |name| try Io.Dir.cwd().createDirPath(io, try std.Io.Dir.path.join(a, &.{ toolchains, name }));
+    try environ.put("ZIG", try std.Io.Dir.path.join(a, &.{ toolchains, "0.1.1", "zig" }));
+    try tmp.dir.writeFile(io, .{ .sub_path = "one/build.zig.zon", .data = ".{ .name = .one, .version = \"0.1.0\", .fingerprint = 0x1, .paths = .{\"\"} }" });
+    // No workspace above the tests' own directory is asked.
+    try tmp.dir.writeFile(io, .{ .sub_path = "bay.work", .data = ".{ .members = .{ \"one\" } }" });
+    const old = try unused(io, a, &environ, try std.Io.Dir.path.join(a, &.{ top, "one" }), toolchains);
+    try std.testing.expectEqual(2, old.len);
+    for (old) |path| try std.testing.expect(std.mem.endsWith(u8, path, "0.1.0") or std.mem.endsWith(u8, path, "0.1.2.partial"));
 }

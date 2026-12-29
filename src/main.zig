@@ -478,8 +478,15 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
     if (command == .release and choice.only.len + choice.without.len != 0) try say.fail(io, "a release takes no choice of members: bay --workspace release releases each that changed since its last, and bay release the one here", .{});
     if (cli.json) if (undocumented(command)) |name| try say.fail(io, "bay {s} has no result to write as JSON: list, tree, outdated, licenses and audit have", .{name});
     if (cli.locked) if (writesWhole(command)) |name| try say.fail(io, "--locked: bay {s} writes a manifest", .{name});
-    if (command == .release) return releaseCommand(io, a, environ, cli, command.release);
+    var using: clean.Using = .{};
+    defer using.end(io);
+    if (command == .release) {
+        // A release finds its tree as the commit has it, so nothing is made there for this.
+        try using.begin(io, a, environ, try packageHere(io, a), .found);
+        return releaseCommand(io, a, environ, cli, command.release);
+    }
     if (command == .pin) {
+        try using.begin(io, a, environ, try packageHere(io, a), .found);
         if (members) try say.fail(io, "bay pin moves one package: a workspace's members move onto each other's releases with bay --workspace release", .{});
         // Gated with the Zig the manifest names, as a release is.
         _ = environ.swapRemove("ZIG");
@@ -500,6 +507,13 @@ fn dispatch(io: Io, a: std.mem.Allocator, environ: *std.process.Environ.Map, cli
         if (!writes or code != 0) return code;
         member.command = .{ .tidy = .{} };
         return each.run(io, a, environ, jobs, choice, try ensign.render(Cli, a, member));
+    }
+    // Held by each member's own bay, and by none that only starts them.
+    switch (command) {
+        .clean, .man => {},
+        // In no package, or what is read of one is its manifest alone.
+        .init, .new, .install, .uninstall, .exec, .list, .locate => try using.begin(io, a, environ, null, .found),
+        else => try using.begin(io, a, environ, try packageHere(io, a), .made),
     }
     switch (command) {
         // Before a package exists, a Zig that names no version makes it (`toolchain.unpinned`).

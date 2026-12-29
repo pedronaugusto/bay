@@ -13,7 +13,8 @@
   `upgrade` or `outdated`.
 - `bay clean` removes the package's `.zig-cache/bay` and says how much it was. `--global` empties the caches bay keeps for
   every package, `--zig` removes the Zigs it installed that nothing here names, `--dry-run` only counts. The list of
-  installs, a release waiting for its push and Zig's own cache stay.
+  installs, a release waiting for its push and Zig's own cache stay. It is refused while another bay is at work with what
+  it would remove, and removes nothing through a link.
 - `bay --package <name> <command>`, `-p`, runs a command in the members of the workspace it names, and `bay --workspace
   --exclude <name> <command>` in all but those. A name no member has is refused before any runs.
 - `bay exec <url or directory> [arguments]` builds a package's program and runs it, installing nothing. A release is built

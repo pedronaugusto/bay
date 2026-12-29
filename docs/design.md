@@ -155,8 +155,10 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   have changed.
 - `bay clean` removes what bay can make again and says how much it was: the package's `.zig-cache/bay`; with `--global`,
   in its place, the caches of bay's data directory; with `--zig` each installed Zig but those the package, its workspace
-  and bay itself name. The locks in them stay, as another bay may hold one. Never a record of
-  an install, a release waiting for its push, a manifest, `zig-pkg` or Zig's own cache.
+  and bay itself name. Never a record of an install, a release waiting for its push, a manifest, `zig-pkg` or
+  Zig's own cache. Every bay holds a lock (`use.lock`), shared with the others, on both places while it runs, builds and
+  all, and a clean takes it alone or is refused: waiting would hang a build whose own step cleans. A bay that starts
+  meanwhile waits for the clean. A folder that is a link is refused too, as what it leads to may be anyone's.
 
 ## What a package allows: `.policy`
 
@@ -183,9 +185,9 @@ One field of the manifest says what the package lets in, each part checked by th
 - `licenses` is held by `bay licenses`, which then fails naming what is not allowed. An expression is allowed as SPDX
   reads it (`src/spdx.zig`): one side of an `OR`, both of an `AND`. A package whose licence bay cannot read is allowed by
   name, with a reason, never by the lack of a finding.
-- `advisories` accepts one for this package, by either of its names (the GHSA's or the CVE's: they are one fault), with why and until when, both required: past its day `bay audit` fails on it
-  again and says the acceptance ended. An accepted one is still said, and one that accepts nothing is named, so it can
-  be removed.
+- `advisories` accepts one for this package, by either of its names (the GHSA's or the CVE's: they are one fault), with
+  why and until when, both required: past its day `bay audit` fails on it again and says the acceptance ended. An
+  accepted one is still said, and one that accepts nothing is named, so it can be removed.
 
 ## Reaching a network
 

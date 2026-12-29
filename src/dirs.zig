@@ -8,9 +8,14 @@ const say = @import("say.zig");
 /// toolchains: `$XDG_DATA_HOME/bay` (`xdg`), else `~/.local/share/bay`, or
 /// `%LOCALAPPDATA%\bay\data` on Windows.
 pub fn data(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) ![]const u8 {
-    if (builtin.target.os.tag == .windows) return std.Io.Dir.path.join(a, &.{ environ.get("LOCALAPPDATA") orelse try say.fail(io, "LOCALAPPDATA is not set", .{}), "bay", "data" });
-    if (xdg(environ, "XDG_DATA_HOME")) |home| return std.Io.Dir.path.join(a, &.{ home, "bay" });
-    return std.Io.Dir.path.join(a, &.{ environ.get("HOME") orelse try say.fail(io, "HOME is not set", .{}), ".local", "share", "bay" });
+    return try known(a, environ) orelse try say.fail(io, "{s} is not set", .{if (builtin.target.os.tag == .windows) "LOCALAPPDATA" else "HOME"});
+}
+
+/// `data`; null where the environment names no home to have it in.
+pub fn known(a: std.mem.Allocator, environ: *const std.process.Environ.Map) error{OutOfMemory}!?[]const u8 {
+    if (builtin.target.os.tag == .windows) return try std.Io.Dir.path.join(a, &.{ environ.get("LOCALAPPDATA") orelse return null, "bay", "data" });
+    if (xdg(environ, "XDG_DATA_HOME")) |home| return try std.Io.Dir.path.join(a, &.{ home, "bay" });
+    return try std.Io.Dir.path.join(a, &.{ environ.get("HOME") orelse return null, ".local", "share", "bay" });
 }
 
 /// bay's configuration directory, for what the person sets once for every
