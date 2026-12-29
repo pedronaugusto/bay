@@ -329,9 +329,10 @@ export BAY_TOKEN_MY__FORGE_ORG_8443="user:password" # https://my-forge.org:8443
 
 One with a colon is a user and password, as GitHub asks of git (`x-access-token:<token>`); any other is sent as a bearer
 token. It goes with requests to that host alone, repositories, archives and prebuilts, and never over plain http, but to
-this machine. A redirect leaves it behind: bay follows one without it, and git follows none, so pin a repository at the
-URL its host answers at. bay writes it nowhere, prints it nowhere and takes it out of the environment of Zig's builds and
-of the programs it runs. Zig's own fetch has no token, so what bay cannot bring with one is refused.
+this machine. A redirect to the same host, scheme and port is followed with it, one to anywhere else without it. bay
+writes it nowhere, prints it nowhere and takes it out of the environment of Zig's builds and of the programs it runs.
+Zig's own fetch has no token, so what bay cannot bring with one is refused. A host written as an IPv6 address, or with an
+`_` in its name, has no variable: reach a private repository there over ssh.
 
 ## Reaching a network
 

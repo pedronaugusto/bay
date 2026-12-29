@@ -10,7 +10,7 @@ const proxy = @import("proxy.zig");
 pub const Wait = intake.Wait;
 
 /// What a request asks: at most `limit` bytes of body, with `headers` sent
-/// beside bay's own (an API's media type, a token), asked again as `retry` says
+/// beside bay's own (an API's media type) wherever a redirect leads, asked again as `retry` says
 /// where the network fails it before an answer or goes silent inside one, given
 /// `answer` to answer and `silence` between two bytes of its body, neither longer than the
 /// network's own bound (`network.Settings.timeout`), which the whole body has.
@@ -325,14 +325,16 @@ const Stopped = union(enum) {
     };
 };
 
-/// One try of `get`. `error.Stopped` is the network's, `stopped` saying where; any other failure
-/// is said already, or the sink's. `authorization` is sent to the host of `url` alone, with the
-/// first request: a redirect leaves it behind, even one to the same host.
-fn once(client: *Client, url: []const u8, authorization: ?[]const u8, sink: Sink, options: Get, stopped: *Stopped) !u64 {
-    const io = client.proxied.io;
-    const limit = options.limit;
-    var uri = std.Uri.parse(url) catch try say.fail(io, "{s} is not a URL", .{url});
-    // Reached, asked and answered, given `options.answer`.
+/// A request on its way to its answer, through each redirect: it stays where it is made, as the
+/// answer it ends with points into it.
+const Way = struct {
+    ask: Ask = undefined,
+    /// What was asked last, once `follow` has returned: its text is the URL's, or in `locations`.
+    uri: std.Uri = undefined,
+    /// Where each redirect's location is copied and resolved.
+    locations: [redirects_followed][8 * 1024]u8 = undefined,
+
+    /// One hop: reached, asked and answered, given `Get.answer`.
     const Ask = struct {
         client: *std.http.Client,
         uri: std.Uri,
@@ -344,7 +346,7 @@ fn once(client: *Client, url: []const u8, authorization: ?[]const u8, sink: Sink
         /// How far it came, for what a failure says.
         step: enum { reach, ask, answer } = .reach,
 
-        fn head(ask: *@This()) anyerror!void {
+        fn head(ask: *Ask) anyerror!void {
             // The body is wanted as the server stores it: a signature or a digest covers those bytes.
             ask.request = try ask.client.request(.GET, ask.uri, .{
                 .headers = .{
@@ -362,38 +364,91 @@ fn once(client: *Client, url: []const u8, authorization: ?[]const u8, sink: Sink
             ask.response = try ask.request.receiveHead(&ask.redirect_buffer);
         }
     };
-    // Where each redirect's location is copied and resolved: the URI it gives points into it.
-    var locations: [redirects_followed][8 * 1024]u8 = undefined;
-    var ask: Ask = undefined;
-    var hops: usize = 0;
-    while (true) : (hops += 1) {
-        ask = .{ .client = client.route(uri), .uri = uri, .headers = options.headers, .authorization = if (hops == 0) authorization else null };
-        within(io, options.answer, Ask.head, .{&ask}) catch |err| {
-            if (err == error.Canceled) return error.Canceled;
-            stopped.* = switch (ask.step) {
-                .reach => .{ .reach = err },
-                .ask => .{ .ask = err },
-                .answer => .{ .answer = err },
+
+    /// Asks `url` and each place it redirects to, up to the first answer that is no redirect:
+    /// `ask`'s, whose request is the caller's to end. `authorization` is for the origin of `url`:
+    /// each request goes with it until one leaves that origin, and none after does, as git and
+    /// curl send one.
+    fn follow(way: *Way, client: *Client, url: []const u8, authorization: ?[]const u8, options: Get, stopped: *Stopped) !void {
+        const io = client.proxied.io;
+        const origin = std.Uri.parse(url) catch try say.fail(io, "{s} is not a URL", .{url});
+        way.uri = origin;
+        var held = authorization;
+        var hops: usize = 0;
+        while (true) : (hops += 1) {
+            way.ask = .{ .client = client.route(way.uri), .uri = way.uri, .headers = options.headers, .authorization = held };
+            within(io, options.answer, Ask.head, .{&way.ask}) catch |err| {
+                if (err == error.Canceled) return error.Canceled;
+                stopped.* = switch (way.ask.step) {
+                    .reach => .{ .reach = err },
+                    .ask => .{ .ask = err },
+                    .answer => .{ .answer = err },
+                };
+                return error.Stopped;
             };
-            return error.Stopped;
-        };
-        if (ask.response.head.status.class() != .redirect) break;
-        const location = ask.response.head.location orelse break;
-        if (hops == redirects_followed) {
-            ask.request.deinit();
-            try say.fail(io, "{s} redirected more than {d} times", .{ url, redirects_followed });
+            const head = &way.ask.response.head;
+            if (head.status.class() != .redirect) return;
+            const location = head.location orelse return;
+            if (hops == redirects_followed) {
+                way.ask.request.deinit();
+                try say.fail(io, "{s} redirected more than {d} times", .{ url, redirects_followed });
+            }
+            if (location.len > way.locations[hops].len) {
+                way.ask.request.deinit();
+                try say.fail(io, "{s} redirected to a location longer than {d} bytes", .{ url, way.locations[hops].len });
+            }
+            var buffer: []u8 = &way.locations[hops];
+            @memcpy(buffer[0..location.len], location);
+            way.ask.request.deinit();
+            way.uri = way.uri.resolveInPlace(location.len, &buffer) catch try say.fail(io, "{s} redirected to a location that is not a URL", .{url});
+            if (!sameOrigin(origin, way.uri)) held = null;
         }
-        if (location.len > locations[hops].len) {
-            ask.request.deinit();
-            try say.fail(io, "{s} redirected to a location longer than {d} bytes", .{ url, locations[hops].len });
-        }
-        var buffer: []u8 = &locations[hops];
-        @memcpy(buffer[0..location.len], location);
-        ask.request.deinit();
-        uri = uri.resolveInPlace(location.len, &buffer) catch try say.fail(io, "{s} redirected to a location that is not a URL", .{url});
     }
-    defer ask.request.deinit();
-    const response = &ask.response;
+};
+
+/// Whether `one` and `other` are asked of the same server over the same scheme: what is sent to the
+/// first may be sent to the second. A URL with no host bay can read is asked of none.
+fn sameOrigin(one: std.Uri, other: std.Uri) bool {
+    var buffers: [2][Io.net.HostName.max_len]u8 = undefined;
+    const here = Io.net.HostName.fromUri(one, &buffers[0]) catch return false;
+    const there = Io.net.HostName.fromUri(other, &buffers[1]) catch return false;
+    if (!std.ascii.eqlIgnoreCase(one.scheme, other.scheme) or !std.ascii.eqlIgnoreCase(here.bytes, there.bytes)) return false;
+    return (portOf(one) orelse return false) == (portOf(other) orelse return false);
+}
+
+fn portOf(uri: std.Uri) ?u16 {
+    if (uri.port) |port| return port;
+    return if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) 443 else if (std.ascii.eqlIgnoreCase(uri.scheme, "http")) 80 else null;
+}
+
+/// Where the server of `url` answers for it, asked with `authorization`, through redirects of its
+/// own: `url` as it is where it redirects nowhere. Null where what answers is no 200 or is another
+/// server's, and where none does, which whoever asks `url` next finds for itself.
+pub fn landed(client: *Client, a: std.mem.Allocator, url: []const u8, authorization: []const u8) !?[]const u8 {
+    var stopped: Stopped = .{ .reach = error.Timeout };
+    var way: Way = .{};
+    way.follow(client, url, authorization, .{ .limit = 0, .answer = client.network.within(answer_deadline) }, &stopped) catch |err| switch (err) {
+        error.Stopped => return null,
+        else => |e| return e,
+    };
+    // Its body is not wanted, and is as long as the server likes.
+    if (way.ask.request.connection) |connection| connection.closing = true;
+    defer way.ask.request.deinit();
+    const origin = std.Uri.parse(url) catch return null;
+    if (way.ask.response.head.status != .ok or !sameOrigin(origin, way.uri)) return null;
+    return try a.print("{f}", .{way.uri.fmt(.{ .scheme = true, .authority = true, .path = true, .query = true })});
+}
+
+/// One try of `get`. `error.Stopped` is the network's, `stopped` saying where; any other failure
+/// is said already, or the sink's. `authorization` goes with each request to the origin of `url`
+/// (`Way.follow`).
+fn once(client: *Client, url: []const u8, authorization: ?[]const u8, sink: Sink, options: Get, stopped: *Stopped) !u64 {
+    const io = client.proxied.io;
+    const limit = options.limit;
+    var way: Way = .{};
+    try way.follow(client, url, authorization, options, stopped);
+    defer way.ask.request.deinit();
+    const response = &way.ask.response;
     const status = response.head.status;
     if (status != .ok) try say.fail(io, "{s} answered {d} {s}", .{ url, @backingInt(status), status.phrase() orelse "" });
     if (response.head.content_encoding != .identity) try say.fail(io, "{s} answered {t}-encoded, not as stored", .{ url, response.head.content_encoding });
@@ -560,7 +615,7 @@ test "a request is made of the mirror its environment names, but for an address 
     try std.testing.expectError(error.Reported, getAlloc(&client, a, "http://127.0.0.1:9/far/a", signed));
 }
 
-test "a host's token goes with the first request to it, and a redirect leaves it behind, to another host and to the same" {
+test "a host's token goes with each request to its origin until a redirect leaves it, and with none from there, back at the origin either" {
     const io = std.testing.io;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -568,8 +623,8 @@ test "a host's token goes with the first request to it, and a redirect leaves it
     // Answers with each of `answers` in turn, and keeps whether each request had an authorization.
     const Heads = struct {
         server: Loopback,
-        answers: [3][]const u8,
-        said: [3]?[]const u8 = @splat(null),
+        answers: [4][]const u8,
+        said: [4]?[]const u8 = @splat(null),
         a: std.mem.Allocator,
 
         fn run(s: *@This()) anyerror!void {
@@ -599,6 +654,7 @@ test "a host's token goes with the first request to it, and a redirect leaves it
     heads.answers = .{
         "HTTP/1.1 302 Found\r\nlocation: /same\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
         try a.print("HTTP/1.1 302 Found\r\nlocation: http://localhost:{s}/other\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", .{port}),
+        try a.print("HTTP/1.1 302 Found\r\nlocation: {s}/back\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", .{url}),
         "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
     };
     var environ: std.process.Environ.Map = .init(a);
@@ -607,13 +663,15 @@ test "a host's token goes with the first request to it, and a redirect leaves it
     var client: Client = try .init(a, io, &environ);
     defer client.deinit();
     var serving = try io.concurrent(Heads.run, .{&heads});
-    const got = getAlloc(&client, a, try a.print("{s}/first", .{url}), .{ .limit = 16, .answer = .literal("5s"), .retry = .{ .tries = 1 } });
+    const got = getAlloc(&client, a, try a.print("{s}/first", .{url}), .{ .limit = 16, .retry = .{ .tries = 1 } });
     // Canceled where a request never came; what it keeps is read once it has ended.
     serving.cancel(io) catch {};
     try std.testing.expectEqualStrings("ok", try got);
     try std.testing.expectEqualStrings("Bearer t0ken", heads.said[0].?);
-    try std.testing.expectEqual(null, heads.said[1]);
+    try std.testing.expectEqualStrings("Bearer t0ken", heads.said[1].?);
+    // Another host's, its own token not sent for it either, and the first host's reached from there.
     try std.testing.expectEqual(null, heads.said[2]);
+    try std.testing.expectEqual(null, heads.said[3]);
 }
 
 test "a body shorter than its answer declares is refused, and one whole, chunked or ended by its connection is taken" {
@@ -732,7 +790,7 @@ test "a request goes straight to the loopback around the environment's proxy, an
     try environ.put("http_proxy", try proxy_served.url(a));
     var client: Client = try .init(a, io, &environ);
     const origin_url = try a.print("{s}/", .{try origin.url(a)});
-    const body = try getAlloc(&client, a, origin_url, .{ .limit = 16, .answer = .literal("5s"), .retry = .{ .tries = 1 } });
+    const body = try getAlloc(&client, a, origin_url, .{ .limit = 16, .retry = .{ .tries = 1 } });
     try std.testing.expectEqualStrings("far", body);
     try std.testing.expectEqualStrings("GET / HTTP/1.1", origin.line());
     try std.testing.expect(std.mem.find(u8, proxy_served.line(), "far.test") != null);

@@ -400,21 +400,36 @@ const Asked = struct { url: []const u8, environ: *const std.process.Environ.Map 
 /// `repository`, a package's, as the machine's settings have it reached (network.zig): from the
 /// mirror that stands for it, and as whoever that host's token says. The token is a header set for
 /// this one URL, in the environment of this one git: in no argument, which every program on the
-/// machine may read, and in no repository's configuration. A git that carries it follows no
-/// redirect, as it would take the header along, and traces it to no one. What is recorded of the
+/// machine may read, and in no repository's configuration; the other hosts' are not given it. A git
+/// that carries one follows no redirect, as it would take the header along, and traces it to no one,
+/// so it is given where its host has the repository now (`servedAt`). What is recorded of the
 /// repository, and shown, is the repository.
 fn askedOf(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8) !Asked {
     const settings: network.Settings = try .read(io, environ);
-    const url = try settings.place(a, repository);
-    const authorization = try settings.authorization(a, url) orelse return .{ .url = url, .environ = environ };
+    const placed = try settings.place(a, repository);
+    const plain = try network.withoutTokens(a, environ);
+    const authorization = try settings.authorization(a, placed) orelse return .{ .url = placed, .environ = plain };
+    const url = if (settings.offline) placed else try servedAt(io, a, environ, placed, authorization);
     const known = try a.create(std.process.Environ.Map);
-    known.* = try environ.clone(a);
+    known.* = try plain.clone(a);
     try configure(a, known, &.{
         .{ try a.print("http.{s}.extraHeader", .{url}), try a.print("Authorization: {s}", .{authorization}) },
         .{ try a.print("http.{s}.followRedirects", .{url}), "false" },
     });
     try known.put("GIT_TRACE_REDACT", "1");
     return .{ .url = url, .environ = known };
+}
+
+/// Where the host of `url` has that repository: a forge answers for `/owner/repo` at
+/// `/owner/repo.git`, or for one renamed at its new name, by a redirect of the first request git
+/// makes, which bay follows in its place. `url` as it is where the host redirects it to another,
+/// refuses it or does not answer: git then says so.
+fn servedAt(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, url: []const u8, authorization: []const u8) ![]const u8 {
+    const listing = "/info/refs?service=git-upload-pack";
+    var client: download.Client = try .init(a, io, environ);
+    defer client.deinit();
+    const at = try download.landed(&client, a, try a.print("{s}{s}", .{ std.mem.trimEnd(u8, url, "/"), listing }), authorization) orelse return url;
+    return std.mem.cutSuffix(u8, at, listing) orelse url;
 }
 
 /// Adds `settings`, each a name of git's configuration and its value, to what `environ` gives a git:
@@ -429,7 +444,7 @@ fn configure(a: std.mem.Allocator, environ: *std.process.Environ.Map, settings: 
     try environ.put("GIT_CONFIG_COUNT", try a.print("{d}", .{set}));
 }
 
-test "a git is given its host's token for the one URL it asks, after the settings it has, and follows no redirect with it" {
+test "a git is given its host's token for the one URL it asks, after the settings it has, and no other host's" {
     const io = std.testing.io;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -438,9 +453,12 @@ test "a git is given its host's token for the one URL it asks, after the setting
     try environ.put("GIT_CONFIG_COUNT", "1");
     try environ.put("GIT_CONFIG_KEY_0", "a.b");
     try environ.put("GIT_CONFIG_VALUE_0", "c");
+    // No host of these is asked where it has the repository.
+    try environ.put(network.offline_variable, "1");
     const plain = try askedOf(io, a, &environ, "https://example.org/o/r");
     try std.testing.expect(plain.environ == &environ);
     try environ.put("BAY_TOKEN_EXAMPLE_ORG", "me:secret");
+    try environ.put("BAY_TOKEN_EXAMPLE_NET", "other");
     const known = try askedOf(io, a, &environ, "https://example.org/o/r");
     try std.testing.expectEqualStrings("https://example.org/o/r", known.url);
     for ([_][2][]const u8{
@@ -452,7 +470,44 @@ test "a git is given its host's token for the one URL it asks, after the setting
         .{ "GIT_CONFIG_VALUE_2", "false" },
         .{ "GIT_TRACE_REDACT", "1" },
     }) |case| try std.testing.expectEqualStrings(case[1], known.environ.get(case[0]).?);
-    try std.testing.expect((try askedOf(io, a, &environ, "https://example.com/o/r")).environ == &environ);
+    const other = try askedOf(io, a, &environ, "https://example.com/o/r");
+    try std.testing.expectEqualStrings("1", other.environ.get("GIT_CONFIG_COUNT").?);
+    for ([_]Asked{ known, other }) |asked| for ([_][]const u8{ "BAY_TOKEN_EXAMPLE_ORG", "BAY_TOKEN_EXAMPLE_NET" }) |name| try std.testing.expectEqual(null, asked.environ.get(name));
+}
+
+test "a git with a token is given the URL its host redirects the repository to, and never another host's" {
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var forge: download.Loopback = try .init(io);
+    defer forge.deinit(io);
+    const url = try forge.url(a);
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put(try a.print("BAY_TOKEN_127_0_0_1_{s}", .{url["http://127.0.0.1:".len..]}), "t0ken");
+    const moved = try a.print("HTTP/1.1 301 Moved\r\nlocation: {s}/r.git/info/refs?service=git-upload-pack\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", .{url});
+    const away = try a.print("HTTP/1.1 301 Moved\r\nlocation: http://localhost:{s}/r.git/info/refs?service=git-upload-pack\r\ncontent-length: 0\r\nconnection: close\r\n\r\n", .{url["http://127.0.0.1:".len..]});
+    const found = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+    const refused = "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    const repository = try a.print("{s}/r", .{url});
+    const Forge = struct {
+        fn answer(server: *download.Loopback, answers: []const []const u8) void {
+            for (answers) |one| server.answer(std.testing.io, one);
+        }
+    };
+    for ([_]struct { []const []const u8, []const u8 }{
+        .{ &.{found}, "/r" },
+        .{ &.{ moved, found }, "/r.git" },
+        .{ &.{ away, found }, "/r" },
+        .{ &.{refused}, "/r" },
+    }) |case| {
+        const thread = try std.Thread.spawn(.{}, Forge.answer, .{ &forge, case[0] });
+        const asked = askedOf(io, a, &environ, repository);
+        thread.join();
+        const wanted = try a.print("{s}{s}", .{ url, case[1] });
+        try std.testing.expectEqualStrings(wanted, (try asked).url);
+        try std.testing.expectEqualStrings(try a.print("http.{s}.extraHeader", .{wanted}), (try asked).environ.get("GIT_CONFIG_KEY_0").?);
+    }
 }
 
 /// Fetches `url` at its commit into Zig's cache through a directory under

@@ -115,7 +115,8 @@ pub const Settings = struct {
     /// What bay says it is to the host of `url`, where it is asked (`place`): the value of an
     /// `Authorization` header, of that host's token. Null where the host has none, and for a URL
     /// whose request others could read: only https is asked as anyone, and http on this machine
-    /// alone. It is for the request to `url` and no other: not for one a redirect leads to.
+    /// alone. It is for the origin of `url`, its scheme, host and port: not for another one a
+    /// redirect leads to.
     pub fn authorization(settings: Settings, a: std.mem.Allocator, url: []const u8) error{OutOfMemory}!?[]const u8 {
         const environ = settings.tokens orelse return null;
         const parts = prefix.Parts.of(prefix.bare(url)) orelse return null;
