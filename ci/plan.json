@@ -34,12 +34,12 @@
         {
           "name": "test (windows-latest, Debug) shard 1/2",
           "os": "windows-latest",
-          "work": "312b531d08bd1616f27e0e3b49db5ce8de73176eff128f25e92d7f98bf56ee9f"
+          "work": "3d511e472d72262fa72b3dc259785f8a9a3f7b2a5e5e81cafdbf1abe6207b63b"
         },
         {
           "name": "test (windows-latest, Debug) shard 2/2",
           "os": "windows-latest",
-          "work": "8675c3f48df076faeaf1e4208fabc24d4981f680c739635f766bb5378808ea6f"
+          "work": "67693e4d40edba8228c349cbd42d0fc79c3c1c1c15036beb9b4a30bb292da65e"
         }
       ]
     },
@@ -47,7 +47,7 @@
       "name": "release",
       "dispatch": true,
       "at_once": {
-        "jobs": 7,
+        "jobs": 8,
         "macos": 1
       },
       "jobs": [
@@ -74,17 +74,22 @@
         {
           "name": "test (windows-latest, ReleaseSafe) shard 1/2",
           "os": "windows-latest",
-          "work": "1425439b7333f09d341ff28219c497757a8d71eb68aba6eb364c7386c4d6041b"
+          "work": "5eec49d32e425954fd22e273f98365aa48c43ac5c3a806d720621598b0a69b87"
         },
         {
           "name": "test (windows-latest, ReleaseSafe) shard 2/2",
           "os": "windows-latest",
-          "work": "4ee822a2019a637a14ddaf6469ca548c1b082c68e6ba07e95a51e77aa11c2152"
+          "work": "3315ad078f0c88d899b06658ed7ca9790c1379a0fc160d969057891bc7e632f0"
         },
         {
-          "name": "Linux release legs (ReleaseSafe, ReleaseFast, hardened)",
+          "name": "Linux release legs (ReleaseSafe, hardened)",
           "os": "ubuntu-latest",
-          "work": "056ca2993e016daf1117bd4a0a2ed229fd714ebe7a1f61e1452a6b619e1f43e1"
+          "work": "c79ddd8029dfd7e324bd6d54a41fa4fc458d407427ec6e3820150b2188a6d19f"
+        },
+        {
+          "name": "test (ubuntu-latest, ReleaseFast)",
+          "os": "ubuntu-latest",
+          "work": "a3224021f8726d0112d31fb2fcb1b7b18eebdfead497797f3bf653df6fabbe2a"
         }
       ]
     },
@@ -102,14 +107,14 @@
           "work": "d7d4cba614bb393cef0f5855ea5d421fe99776b0404a0db924021b8c48395927"
         },
         {
-          "name": "Linux release legs (ReleaseSafe, coverage)",
+          "name": "Linux release legs (ReleaseSafe, hardened)",
           "os": "ubuntu-latest",
-          "work": "5b9cd913994722903eab2092bcb31d27e56074075743577cd960f1aa23d6aec0"
+          "work": "c79ddd8029dfd7e324bd6d54a41fa4fc458d407427ec6e3820150b2188a6d19f"
         },
         {
-          "name": "Linux release legs (ReleaseFast, hardened)",
+          "name": "Linux release legs (ReleaseFast, coverage)",
           "os": "ubuntu-latest",
-          "work": "552c25119edef28796ba50a14fee36dedea13aaad0c2e98ce4c192d9f63b33f6"
+          "work": "343ba919ff886227ea9f1be48b9137abd18f6ddf15330e8974b945c0dfd461e2"
         },
         {
           "name": "test (macos-latest, ReleaseSafe)",
@@ -119,12 +124,12 @@
         {
           "name": "test (windows-latest, ReleaseSafe) shard 1/2",
           "os": "windows-latest",
-          "work": "1425439b7333f09d341ff28219c497757a8d71eb68aba6eb364c7386c4d6041b"
+          "work": "5eec49d32e425954fd22e273f98365aa48c43ac5c3a806d720621598b0a69b87"
         },
         {
           "name": "test (windows-latest, ReleaseSafe) shard 2/2",
           "os": "windows-latest",
-          "work": "4ee822a2019a637a14ddaf6469ca548c1b082c68e6ba07e95a51e77aa11c2152"
+          "work": "3315ad078f0c88d899b06658ed7ca9790c1379a0fc160d969057891bc7e632f0"
         },
         {
           "name": "test (ubuntu-24.04-arm, Debug)",

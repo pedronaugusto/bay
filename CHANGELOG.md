@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-29
+
 ### Added
 
 - `--offline`, or `BAY_OFFLINE=1`, for any command: no network is reached, by bay, by the gits it runs or by the Zig that
@@ -44,8 +46,11 @@
 - A dependency's `.hash` is one Zig writes: at most 110 characters of letters, digits, `-`, `_`, `+` and `.`. Its name and
   its `.path`, a member of `bay.work`, a file of a git package or a prebuilt archive, and a package's own name are ones
   the system can hold: no name in a path past 255 UTF-16 units, no path past 4,096, and on Windows only what it takes in a
-  file's name, a drive only with its root (`C:/lib`, not `C:lib`). A link's target is at most 4,091 units, and a Zig version 128 characters. Any other is refused where it is
-  read, by name.
+  file's name, a drive only with its root (`C:/lib`, not `C:lib`). A link's target is at most 4,091 units, and a Zig
+  version 128 characters. Any other is refused where it is read, by name.
+- `bay completions` writes the script for Elvish and Nushell too, and bay's help shows its headings and names in colour on a
+  terminal that has any, where `NO_COLOR` is not set.
+- Pins aegis 0.7.0, airlock 0.11.0, almanac 0.3.0, ensign 0.6.0, hold 0.5.0, strand 0.19.0 and warp 0.8.0.
 
 ### Fixed
 
@@ -795,7 +800,8 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.5.5...HEAD
+[0.5.5]: https://github.com/pedronaugusto/bay/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/pedronaugusto/bay/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/pedronaugusto/bay/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/pedronaugusto/bay/compare/v0.5.1...v0.5.2
