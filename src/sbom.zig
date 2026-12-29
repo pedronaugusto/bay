@@ -72,11 +72,15 @@ fn bomOf(a: std.mem.Allocator, directory: []const u8, root: Root, packages: []co
         const id = package.hash orelse package.path orelse continue;
         try refs.put(a, id, package.hash orelse try relative(a, directory, id));
     }
+    // A package it is developed with may take it in turn: the document's subject, and none of its parts.
+    try refs.put(a, directory, itself);
     const shipped = try reached(a, graphs[0]); // safe: a package's own graph is always there, and first
-    const components = try a.alloc(Bom.Component, packages.len);
-    for (components, packages) |*component, package| {
-        const id = package.hash orelse package.path orelse "";
-        component.* = try componentOf(a, package, refs.get(id) orelse id, if (shipped.contains(id)) .required else .excluded);
+    var components: std.ArrayList(Bom.Component) = .empty;
+    for (packages) |package| {
+        const id = package.hash orelse package.path orelse continue;
+        const ref = refs.get(id).?; // safe: each with an id was put there
+        if (std.mem.eql(u8, ref, itself)) continue;
+        try components.append(a, try componentOf(a, package, ref, if (shipped.contains(id)) .required else .excluded));
     }
     // Two graphs may each take a package with others below it, and a document has one entry for
     // it: all it is built with in either.
@@ -94,7 +98,7 @@ fn bomOf(a: std.mem.Allocator, directory: []const u8, root: Root, packages: []co
     }
     return .{
         .metadata = .{ .component = .{ .type = .application, .@"bom-ref" = itself, .name = root.name, .version = root.version } },
-        .components = components,
+        .components = components.items,
         .dependencies = dependencies,
     };
 }
@@ -182,13 +186,16 @@ test "a document says each package once, how it is had, what it is built with an
     const beside = try std.Io.Dir.path.join(a, &.{ disk, "b" });
     const packages = [_]document.Licenses.Package{
         .{ .name = "a", .version = "0.1.0", .prebuilt = false, .license = "MIT", .url = "git+https://github.com/Owner/a?ref=v0.1.0#" ++ commit, .hash = "a-0.1.0-x" },
+        // What `b` is built with, in turn: the document's subject.
+        .{ .name = "app", .version = "1.0.0", .prebuilt = false, .license = "MIT", .path = root },
         .{ .name = "b", .version = "0.2.0", .prebuilt = false, .license = "see the file", .path = beside },
         .{ .name = "gate", .version = "1.0.0", .prebuilt = false, .url = "https://me:secret@example.org/gate.tar.gz", .hash = "gate-1.0.0-x" },
         .{ .name = "sdk", .prebuilt = true, .sha256 = sha256, .url = "bay+https://example.org/sdk.zip", .hash = "N-V-x" },
     };
     const graphs = [_]document.Tree.Graph{
         .{ .needs = &.{beside}, .develops = &.{"N-V-x"}, .packages = &.{
-            .{ .id = beside, .name = "b", .needs = &.{ "a-0.1.0-x", "a-0.1.0-x" } },
+            .{ .id = beside, .name = "b", .needs = &.{ "a-0.1.0-x", "a-0.1.0-x", root } },
+            .{ .id = root, .name = "app", .needs = &.{beside} },
             .{ .id = "a-0.1.0-x", .name = "a", .needs = &.{} },
             .{ .id = "N-V-x", .name = "sdk", .needs = &.{} },
         } },
@@ -212,7 +219,7 @@ test "a document says each package once, how it is had, what it is built with an
         \\"dependencies":[
         \\{"ref":".","dependsOn":["../b","N-V-x","gate-1.0.0-x"]},
         \\{"ref":"a-0.1.0-x","dependsOn":["N-V-x"]},
-        \\{"ref":"../b","dependsOn":["a-0.1.0-x"]},
+        \\{"ref":"../b","dependsOn":[".","a-0.1.0-x"]},
         \\{"ref":"gate-1.0.0-x","dependsOn":["a-0.1.0-x"]},
         \\{"ref":"N-V-x","dependsOn":[]}]}
     ;
