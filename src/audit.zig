@@ -18,6 +18,8 @@ const store = @import("store.zig");
 const tool_graph = @import("tool_graph.zig");
 const upstream = @import("upstream.zig");
 const document = @import("document.zig");
+const policy = @import("policy.zig");
+const almanac = @import("almanac");
 
 /// What an audit finds: said at once where a person reads it, and kept for the document.
 pub const Report = struct {
@@ -26,11 +28,12 @@ pub const Report = struct {
     how: document.How,
     found: std.ArrayList(document.Audit.Finding) = .empty,
     unchecked: std.ArrayList(document.Unchecked) = .empty,
+    unused: []const []const u8 = &.{},
     /// Whether nothing found, and nothing left unread that could be a finding, fails the audit.
     clear: bool = true,
 
     fn add(report: *Report, finding: document.Audit.Finding) !void {
-        report.clear = false;
+        if (finding.accepted == null or finding.accepted.?.ended) report.clear = false;
         try report.found.append(report.a, finding);
         if (report.how == .text) try say.out(report.io, "{s}", .{try worded(report.a, finding)});
     }
@@ -45,7 +48,9 @@ pub const Report = struct {
     /// Ends the audit of the package `name`, with its document where that is what is written.
     pub fn finish(report: *Report, name: []const u8) !void {
         if (report.found.items.len == 0) try say.note(report.io, "no advisory or retraction {s}holds a selected version", .{if (report.unchecked.items.len == 0) "" else "read "});
-        if (report.how == .json) try document.write(report.io, report.a, document.Audit{ .package = name, .clear = report.clear, .findings = report.found.items, .unchecked = report.unchecked.items });
+        if (report.clear and report.found.items.len != 0) try say.note(report.io, "every advisory found is accepted in the package's .policy", .{});
+        if (report.unused.len != 0) try say.note(report.io, "the package's .policy accepts what no version selected has, and can be without: {s}", .{try std.mem.join(report.a, ", ", report.unused)});
+        if (report.how == .json) try document.write(report.io, report.a, document.Audit{ .package = name, .clear = report.clear, .findings = report.found.items, .unused = report.unused, .unchecked = report.unchecked.items });
     }
 };
 
@@ -59,8 +64,41 @@ fn worded(a: std.mem.Allocator, finding: document.Audit.Finding) ![]const u8 {
     if (finding.patched) |patched| try text.print(a, "    patched: {s}\n", .{patched});
     if (finding.unread_range) |range| try text.print(a, "    its affected versions, \"{s}\", are no range bay can read: whether they hold {s} is for you to say\n", .{ range, finding.version orelse "this one" });
     if (finding.url) |url| try text.print(a, "    {s}\n", .{url});
+    if (finding.accepted) |accepted| try text.print(a, "    {s} {s}: {s}\n", .{ if (accepted.ended) "no longer accepted, as it was until" else "accepted until", accepted.until, accepted.reason });
     return text.items;
 }
+
+/// The advisories a package's policy accepts, and which of them were found.
+const Accepting = struct {
+    accepted: []const policy.Accepted,
+    found: []bool,
+    day: almanac.Date,
+
+    fn init(io: Io, a: std.mem.Allocator, accepted: []const policy.Accepted) !Accepting {
+        const found = try a.alloc(bool, accepted.len);
+        @memset(found, false);
+        return .{ .accepted = accepted, .found = found, .day = try policy.today(io) };
+    }
+
+    /// What the policy says of the advisory `id`; of several entries for it, the one that holds longest.
+    fn of(accepting: *Accepting, a: std.mem.Allocator, id: []const u8) !?document.Audit.Acceptance {
+        var latest: ?policy.Accepted = null;
+        for (accepting.accepted, accepting.found) |one, *found| {
+            if (!std.ascii.eqlIgnoreCase(one.id, id)) continue;
+            found.* = true;
+            if (latest == null or one.until.order(latest.?.until) == .gt) latest = one;
+        }
+        const one = latest orelse return null;
+        return .{ .reason = one.reason, .until = try a.print("{f}", .{one.until}), .ended = !one.holds(accepting.day) };
+    }
+
+    /// The ids of those no advisory found has.
+    fn unused(accepting: Accepting, a: std.mem.Allocator) ![]const []const u8 {
+        var left: std.ArrayList([]const u8) = .empty;
+        for (accepting.accepted, accepting.found) |one, found| if (!found) try left.append(a, one.id);
+        return left.items;
+    }
+};
 
 /// Finds every pin of the manifest that names a version tag beside its commit and is not at that
 /// tag (`remotes.untrueTag`), whichever list it is in. Read from the pins' repositories before
@@ -109,7 +147,8 @@ fn brought(a: std.mem.Allocator, name: []const u8, tools: []const []const u8) ![
 
 /// Finds what is known to be wrong with each package the build selects, for itself and for each
 /// of `tools`: a published advisory whose range holds its version, and a version its newest
-/// release retracts. A finding in a package only tools bring names them.
+/// release retracts. An advisory the package's policy accepts is found and fails nothing, until
+/// its day is past. A finding in a package only tools bring names them.
 /// A package with no manifest is matched by the tag its URL names, its advisories
 /// read from the repository that URL comes from (`upstream.zig`), as a package's
 /// pinned by a GitHub archive are, every page of them, from GitHub's API
@@ -126,6 +165,7 @@ pub fn audit(report: *Report, r: resolve.Resolution, tools: []const tool_graph.T
     defer client.deinit();
     const api_base = r.input.environ.get("GITHUB_API_URL") orelse "";
     const api: github.Api = .{ .client = &client, .a = a, .base = if (api_base.len == 0) github.default_api else api_base, .token = token orelse "" };
+    var accepting: Accepting = try .init(io, a, r.store.policy.advisories);
     var unread: std.ArrayList([]const u8) = .empty;
     var unmatched: std.ArrayList(document.Unchecked) = .empty;
     var unlisted: std.ArrayList([]const u8) = .empty;
@@ -184,6 +224,7 @@ pub fn audit(report: *Report, r: resolve.Resolution, tools: []const tool_graph.T
                     .clear, .affected => null,
                 },
                 .url = if (advisory.html_url.len == 0) null else advisory.html_url,
+                .accepted = try accepting.of(a, advisory.ghsa_id),
             });
         }
     }
@@ -197,6 +238,7 @@ pub fn audit(report: *Report, r: resolve.Resolution, tools: []const tool_graph.T
     try report.left(unlisted.items, "its URL names no repository, where retractions are read", "retractions are read from a package's repository, which its URL does not name; not read for {s}");
     try report.left(unreached.items, "its newest release could not be read, so whether it retracts the version selected is not known", "the newest release could not be read, so whether it retracts the version selected is not known: {s}");
     if (unreached.items.len != 0) report.clear = false;
+    report.unused = try accepting.unused(a);
 }
 
 /// What an advisory says of a version.
@@ -287,6 +329,37 @@ test "a package only a tool brings is named with the tools that do, and one the 
         } else return error.TestExpectedEqual;
         try std.testing.expectEqualStrings(want[1], try brought(a, "x", audited.tools.items));
     }
+}
+
+test "an advisory the policy accepts fails nothing until its day is past, and an acceptance of nothing found is named" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const accepted = [_]policy.Accepted{
+        .{ .id = "GHSA-1", .reason = "unused here", .until = try .init(2027, 3, 1) },
+        .{ .id = "GHSA-2", .reason = "mended soon", .until = try .init(2026, 1, 31) },
+        .{ .id = "GHSA-3", .reason = "gone", .until = try .init(2027, 3, 1) },
+        .{ .id = "GHSA-2", .reason = "mended sooner", .until = try .init(2025, 1, 31) },
+    };
+    var found: [accepted.len]bool = @splat(false);
+    var accepting: Accepting = .{ .accepted = &accepted, .found = &found, .day = try .init(2026, 6, 1) };
+    var report: Report = .{ .io = std.testing.io, .a = a, .how = .json };
+    const held = (try accepting.of(a, "ghsa-1")).?;
+    try std.testing.expectEqualStrings("2027-03-01", held.until);
+    try std.testing.expect(!held.ended);
+    const one: document.Audit.Finding = .{ .kind = .advisory, .name = "c", .version = "0.1.0", .id = "GHSA-1", .summary = "A parser overflows", .accepted = held };
+    try report.add(one);
+    try std.testing.expect(report.clear);
+    try std.testing.expect(std.mem.endsWith(u8, try worded(a, one), "    accepted until 2027-03-01: unused here\n"));
+    const ended = (try accepting.of(a, "GHSA-2")).?;
+    try std.testing.expectEqualStrings("mended soon", ended.reason);
+    try std.testing.expect(ended.ended);
+    try report.add(.{ .kind = .advisory, .name = "c", .version = "0.1.0", .id = "GHSA-2", .summary = "Another", .accepted = ended });
+    try std.testing.expect(!report.clear);
+    try std.testing.expectEqual(null, try accepting.of(a, "GHSA-4"));
+    const left = try accepting.unused(a);
+    try std.testing.expectEqual(1, left.len);
+    try std.testing.expectEqualStrings("GHSA-3", left[0]);
 }
 
 test "a finding is said with what mends it, and one whose range is free text leaves the answer to a person" {

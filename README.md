@@ -698,7 +698,25 @@ All are ignored by Zig.
 | `.coexist = .{ .name }` | Packages whose incompatible lines may be selected side by side |
 | `.retracted = .{ "0.4.0" }` | Versions of this package a newer release withdraws: `outdated` names them in use, `update` skips them |
 | `.zig_version` | The exact Zig to build with; `.minimum_zig_version` when absent |
+| `.policy` | What the package lets in ([Policy](#policy)) |
 | `.sha256`, `.size`, `.publisher`, `.license` | A prebuilt pin's (a `bay+` URL's): the archive's digest and size, who vouches for it, and the file in it that states its licence |
+
+## Policy
+
+`.policy` in a package's build.zig.zon says what it lets in. It is the root's alone: a dependency's is its own
+development's, and is not read. A name in it bay does not know is refused.
+
+```zig
+.policy = .{
+    .advisories = .{
+        .{ .id = "GHSA-xxxx-xxxx-xxxx", .reason = "it is in the XML reader, which nothing here calls", .until = "2027-03-01" },
+    },
+},
+```
+
+- `.advisories`: those `bay audit` finds and lets pass, each with the reason and the last day it holds, in UTC. Both are
+  required. It is still said, with its reason; after its day it fails the audit again. One that nothing selected has is
+  named, so it can be taken out.
 
 ## Global installs
 

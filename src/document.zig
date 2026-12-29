@@ -131,6 +131,8 @@ pub const Audit = struct {
     /// Whether nothing fails the audit.
     clear: bool,
     findings: []const Finding,
+    /// The ids of the advisories the package's policy accepts and nothing selected has.
+    unused: []const []const u8 = &.{},
     /// What bay could not check, and why.
     unchecked: []const Unchecked,
 
@@ -151,6 +153,16 @@ pub const Audit = struct {
         /// whether they hold the version is a person's to say.
         unread_range: ?[]const u8 = null,
         url: ?[]const u8 = null,
+        /// The package's own word on an advisory (`.policy`): one accepted fails nothing.
+        accepted: ?Acceptance = null,
+    };
+
+    pub const Acceptance = struct {
+        reason: []const u8,
+        /// The last day it is accepted, `YYYY-MM-DD`.
+        until: []const u8,
+        /// Whether that day is past, and the advisory fails the audit again.
+        ended: bool,
     };
 
     pub const Kind = enum {
@@ -215,8 +227,8 @@ test "each document is written in the form it is stated in" {
             ,
         },
         .{
-            Audit{ .package = "app", .clear = false, .findings = &.{.{ .kind = .advisory, .name = "a", .version = "0.1.0", .tools = &.{"gate"}, .id = "GHSA-1", .severity = "high", .summary = "A \"parser\" overflows", .patched = "0.1.1" }}, .unchecked = &.{} },
-            \\{"form":1,"command":"audit","package":"app","clear":false,"findings":[{"kind":"advisory","name":"a","version":"0.1.0","tools":["gate"],"id":"GHSA-1","severity":"high","summary":"A \"parser\" overflows","patched":"0.1.1"}],"unchecked":[]}
+            Audit{ .package = "app", .clear = false, .findings = &.{.{ .kind = .advisory, .name = "a", .version = "0.1.0", .tools = &.{"gate"}, .id = "GHSA-1", .severity = "high", .summary = "A \"parser\" overflows", .patched = "0.1.1", .accepted = .{ .reason = "not parsed here", .until = "2027-03-01", .ended = true } }}, .unused = &.{"GHSA-2"}, .unchecked = &.{} },
+            \\{"form":1,"command":"audit","package":"app","clear":false,"findings":[{"kind":"advisory","name":"a","version":"0.1.0","tools":["gate"],"id":"GHSA-1","severity":"high","summary":"A \"parser\" overflows","patched":"0.1.1","accepted":{"reason":"not parsed here","until":"2027-03-01","ended":true}}],"unused":["GHSA-2"],"unchecked":[]}
             ,
         },
     };

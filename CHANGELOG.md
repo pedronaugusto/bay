@@ -8,6 +8,8 @@
   configures a build. What is not on this machine is named, each package of it, before anything is built.
 - `--json`, for `list`, `tree`, `outdated`, `licenses` and `audit`: the result as one JSON document on a line of standard
   output, its form numbered. Any other command refuses it.
+- `.policy` in a package's build.zig.zon says what it lets in. Its `.advisories` are those `bay audit` lets pass, each with a
+  reason and the last day it holds.
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
 - A git bay runs against a remote is no longer waited for in silence: after ten seconds, and each minute from then on,

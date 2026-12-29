@@ -1720,6 +1720,7 @@ test {
     _ = network;
     _ = takes;
     _ = document;
+    _ = @import("policy.zig");
     _ = @import("download.zig");
     _ = @import("proxy.zig");
     _ = @import("zig_store.zig");

@@ -79,6 +79,7 @@ pub const Packages = struct {
             .directories = try p.a.dupe([]const u8, &.{ try p.path("app/zig-pkg"), unpacked }),
             .global = try p.path("global"),
             .unpacked = unpacked,
+            .network = try .read(p.io, &p.environ),
         };
         return made;
     }

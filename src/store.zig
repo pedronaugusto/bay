@@ -21,6 +21,7 @@ const warp = @import("warp");
 const dirs = @import("dirs.zig");
 const scratchManifest = @import("root.zig").scratchManifest;
 const zig_store = @import("zig_store.zig");
+const policy = @import("policy.zig");
 
 /// Where bay unpacks an archived package to read it, under the package.
 pub const unpacked_directory = ".zig-cache/bay/packages";
@@ -43,6 +44,8 @@ pub const Store = struct {
     found: std.array_hash_map.String([]const u8) = .empty,
     /// How the network is reached (network.zig).
     network: network.Settings,
+    /// What the package bay runs in lets in, whichever root is resolved for it.
+    policy: policy.Policy = .{},
 
     /// The store for a package: its `zig-pkg`, which both its builds use, and bay's unpacked copies.
     /// `cloak` is the project's own (`nuget_signature.chosen` of the manifest the caller read),
@@ -53,7 +56,7 @@ pub const Store = struct {
         store.* = .{ .io = io, .a = a, .environ = environ, .network = try .read(io, environ), .zig = zig, .global = try toolchain.globalCache(io, a, zig), .unpacked = unpacked, .directories = try a.dupe([]const u8, &.{
             try std.Io.Dir.path.join(a, &.{ package, "zig-pkg" }),
             unpacked,
-        }), .cloak = cloak };
+        }), .cloak = cloak, .policy = try .read(io, a, package) };
         return store;
     }
 
