@@ -13,6 +13,8 @@ const say = @import("say.zig");
 const tool_graph = @import("tool_graph.zig");
 const upstream = @import("upstream.zig");
 const document = @import("document.zig");
+const policy = @import("policy.zig");
+const spdx = @import("spdx.zig");
 
 /// A package listed: under what name, and the store that finds its files.
 const Listed = struct { named: upstream.Named, revision: select.Revision, prebuilt: ?manifest.Prebuilt, packages: *store.Store };
@@ -24,19 +26,90 @@ const Stated = struct { license: ?[]const u8 = null, unread: ?[]const u8 = null 
 /// included; `dev` adds what only its development uses, `tools` and the packages of each one's
 /// graph among it (none without `dev`); each on a line, or all as one document. A prebuilt is listed by the name
 /// its pin gives, with what its pin's licence file says, or that bay does not read it; a
-/// package with no manifest by its pin's key and the tag its URL names.
-pub fn list(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool, how: document.How) !void {
+/// package with no manifest by its pin's key and the tag its URL names. Whether the package's
+/// policy allows each; one it does not is named, with why.
+pub fn list(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool, how: document.How) !bool {
     const packages = try read(r, tools, dev);
     const a = r.input.a;
     const io = r.input.io;
-    if (how == .json) return document.write(io, a, document.Licenses{ .package = r.input.parsed.name, .packages = packages });
+    const refused = try judge(io, packages, r.store.policy);
+    if (how == .json) {
+        try document.write(io, a, document.Licenses{ .package = r.input.parsed.name, .packages = packages });
+        return refused == 0;
+    }
     var unknown: usize = 0;
     for (packages) |package| {
-        if (package.license == null and !package.prebuilt) unknown += 1;
+        if (package.license == null and !package.prebuilt and package.reason == null) unknown += 1;
         try say.out(io, "{s}{s}{s}  {s}\n", .{ package.name, if (package.prebuilt) " (prebuilt)" else if (package.version != null or package.tag != null) " " else "", package.version orelse package.tag orelse "", try worded(a, package) });
     }
     if (packages.len == 0) try say.note(io, "the package has no dependencies", .{});
     if (unknown != 0) try say.note(io, "{d} {s} no license bay can read: look at {s} before shipping", .{ unknown, if (unknown == 1) "package states" else "packages state", if (unknown == 1) "it" else "them" });
+    if (refused != 0) try say.note(io, "{d} {s} not allowed by .policy's .licenses", .{ refused, if (refused == 1) "package is" else "packages are" });
+    return refused == 0;
+}
+
+/// Marks each of `packages` as `allowed` has it, where that names licences, and says why one is
+/// refused; how many are. What bay read must be allowed, and what it could not read, or found
+/// none of, must have a reason of the package's own.
+fn judge(io: Io, packages: []document.Licenses.Package, allowed: policy.Policy) !usize {
+    const licenses = allowed.licenses orelse return 0;
+    var refused: usize = 0;
+    for (packages) |*package| {
+        // Null where what it states is no expression, which bay cannot read either.
+        const stated: ?bool = if (package.license) |license| spdx.allows(licenses, license) catch |err| switch (err) {
+            error.InvalidExpression => null,
+        } else null;
+        const whole = stated != null and package.unread == null;
+        package.reason = if (whole) null else allowed.unlicensedReason(package.name);
+        const takes = (stated orelse true) and (whole or package.reason != null);
+        package.allowed = takes;
+        if (takes) continue;
+        refused += 1;
+        const license = package.license orelse "none";
+        if (stated == false) {
+            try say.note(io, "{s} is not allowed: {s} is not among .policy's .licenses", .{ package.name, license });
+            continue;
+        }
+        const why = package.unread orelse if (package.license == null) "no license found" else "what it states is no SPDX expression";
+        try say.note(io, "{s} is not allowed: {s}; once you know its license, .policy's .unlicensed takes it by name with the reason", .{ package.name, why });
+    }
+    return refused;
+}
+
+test "a package is allowed by the licence it states, and one bay cannot read by its name and a reason" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const io = std.testing.io;
+    const Package = document.Licenses.Package;
+    const allowed: policy.Policy = .{ .licenses = &.{ "MIT", "ISC" }, .unlicensed = &.{ .{ .package = "table", .reason = "public domain, says its README" }, .{ .package = "copyleft", .reason = "r" } } };
+    const cases = [_]struct { Package, bool }{
+        .{ .{ .name = "a", .prebuilt = false, .license = "MIT OR GPL-3.0" }, true },
+        .{ .{ .name = "a", .prebuilt = false, .license = "MIT AND GPL-3.0" }, false },
+        .{ .{ .name = "a", .prebuilt = false }, false },
+        .{ .{ .name = "table", .prebuilt = false }, true },
+        .{ .{ .name = "table", .prebuilt = true, .unread = "terms in EULA.txt that bay does not read: look before shipping" }, true },
+        .{ .{ .name = "a", .prebuilt = false, .license = "MIT", .unread = "1 license file bay cannot read" }, false },
+        // A reason stands for what bay could not read, never for what it did.
+        .{ .{ .name = "copyleft", .prebuilt = false, .license = "GPL-3.0", .unread = "1 license file bay cannot read" }, false },
+        .{ .{ .name = "copyleft", .prebuilt = false, .license = "GPL-3.0" }, false },
+        .{ .{ .name = "a", .prebuilt = false, .license = "see the file" }, false },
+        .{ .{ .name = "table", .prebuilt = false, .license = "see the file" }, true },
+    };
+    for (cases) |case| {
+        var one = [_]Package{case[0]};
+        try std.testing.expectEqual(@intFromBool(!case[1]), try judge(io, &one, allowed));
+        try std.testing.expectEqual(case[1], one[0].allowed.?);
+        try std.testing.expectEqual(0, try judge(io, &one, .{}));
+    }
+}
+
+/// The licences of several files, each holding as well as the others; one that is a choice keeps
+/// its sides together.
+fn joined(a: std.mem.Allocator, stated: []const []const u8) ![]const u8 {
+    if (stated.len == 1) return stated[0];
+    const parts = try a.alloc([]const u8, stated.len);
+    for (parts, stated) |*part, one| part.* = if (std.mem.find(u8, one, " OR ") == null) one else try a.print("({s})", .{one});
+    return std.mem.join(a, " AND ", parts);
 }
 
 /// What a package states, and what of it bay could not read, in a line's words.
@@ -47,7 +120,7 @@ fn worded(a: std.mem.Allocator, package: document.Licenses.Package) ![]const u8 
 }
 
 /// The packages `list` lists, each with what its files state.
-pub fn read(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool) ![]const document.Licenses.Package {
+pub fn read(r: resolve.Resolution, tools: []const tool_graph.Tool, dev: bool) ![]document.Licenses.Package {
     const a = r.input.a;
     const io = r.input.io;
     // By place: lines of one package that coexist are each in the build, with a license of its own.
@@ -123,7 +196,7 @@ fn prebuiltLicense(io: Io, a: std.mem.Allocator, directory: []const u8, file: []
         else => |e| return e,
     };
     const stated = try identify(a, text);
-    if (stated.len != 0) return .{ .license = try std.mem.join(a, " AND ", stated) };
+    if (stated.len != 0) return .{ .license = try joined(a, stated) };
     return .{ .unread = try a.print("terms in {s} that bay does not read: look before shipping", .{file}) };
 }
 
@@ -158,7 +231,7 @@ fn licenseOf(io: Io, a: std.mem.Allocator, directory: []const u8) !Stated {
             return std.mem.order(u8, x, y) == .lt;
         }
     }.lessThan);
-    return .{ .license = try std.mem.join(a, " AND ", found.items), .unread = unknown };
+    return .{ .license = try joined(a, found.items), .unread = unknown };
 }
 
 fn isLicenseFile(name: []const u8) bool {
@@ -256,4 +329,6 @@ test "a license is known by its identifier line or its wording, however it is wr
     };
     for (cases) |case| try std.testing.expectEqualStrings(case[0], try std.mem.join(a, " AND ", try identify(a, case[1])));
     try std.testing.expectEqual(0, (try identify(a, "All rights reserved.")).len);
+    try std.testing.expectEqualStrings("(MIT OR Apache-2.0) AND ISC", try joined(a, &.{ "MIT OR Apache-2.0", "ISC" }));
+    try std.testing.expectEqualStrings("MIT OR Apache-2.0", try joined(a, &.{"MIT OR Apache-2.0"}));
 }

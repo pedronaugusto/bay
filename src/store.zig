@@ -75,6 +75,7 @@ pub const Store = struct {
 
     /// The revision at a place, for selection: fetched and read.
     pub fn load(store: *Store, place: select.Place) !select.Revision {
+        if (place == .remote) try store.policy.from(store.io, store.a, place.remote.url);
         const directory = switch (place) {
             // A package with no manifest pins nothing and is known by its place, so it
             // has nothing to select and is not fetched: Zig fetches it when a build asks.
@@ -105,6 +106,7 @@ pub const Store = struct {
     /// The directory of a pinned package: unpacked already, unpacked from Zig's
     /// archive, or fetched first (`fetch`).
     pub fn directoryOf(store: *Store, remote: select.Place.Remote) ![]const u8 {
+        try store.policy.from(store.io, store.a, remote.url);
         if (store.found.get(remote.hash)) |directory| return directory;
         // One bay writes a package's store at a time: another in the package (preflight runs a
         // package's option builds side by side, each a bay) waits, then finds what it wrote.
@@ -129,6 +131,7 @@ pub const Store = struct {
     /// Has each of `remotes` where Zig finds it (`withZig`), fetched where it is not: those bay
     /// fetches itself (`own`) several at once, then the rest one by one.
     pub fn bringToZig(store: *Store, remotes: []const select.Place.Remote) !void {
+        for (remotes) |remote| try store.policy.from(store.io, store.a, remote.url);
         if ((try store.lacking(remotes)).len == 0) return;
         const held = try store.lock();
         defer held.close(store.io);

@@ -198,6 +198,7 @@ fn tagsAmong(io: Io, a: std.mem.Allocator, packages: *store.Store, url: []const 
 /// is otherwise: a branch follows itself. What `bay update` moves a pin to, and
 /// `bay install --update` an install.
 pub fn releaseOnLine(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, url: []const u8) ![]const u8 {
+    try packages.policy.from(io, a, url);
     const hash = std.mem.findScalarLast(u8, url, '#') orelse return url;
     const pinned = remotes.versionOf(.{ .name = git.tagIn(url[hash + 1 ..]), .commit = "" }) orelse return url;
     const repository = remotes.repository(url) orelse return url;
@@ -222,6 +223,7 @@ const Remote = struct {
     scratch: []const u8,
 
     fn find(r: *Remote, url: []const u8, name: []const u8, version: std.SemanticVersion) !?Release {
+        try r.packages.policy.from(r.io, r.a, url);
         const repository = remotes.repository(url) orelse return null;
         const tag = remotes.tagOf(try remotes.tags(r.io, r.a, r.packages.environ, url), version) orelse {
             try say.note(r.io, "{s} {f} is not released yet; its pins stay", .{ name, version });
@@ -320,6 +322,7 @@ test "a member pinned below its release moves up to it, in either list, never do
 /// ref or commit stay as given.
 pub fn fetchable(io: Io, a: std.mem.Allocator, zig: []const u8, packages: *store.Store, scratch: []const u8, where: []const u8) ![]const u8 {
     const url = try repositoryUrl(a, where);
+    try packages.policy.from(io, a, try recorded(a, where, url));
     if (!std.mem.startsWith(u8, url, "git+")) return url;
     const p = git.parts(url);
     if (p.ref != null or p.fragment != null) return url;

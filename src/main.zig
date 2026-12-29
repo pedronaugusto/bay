@@ -35,6 +35,7 @@ const network = @import("network.zig");
 const takes = @import("takes.zig");
 const document = @import("document.zig");
 const clean = @import("clean.zig");
+const policy = @import("policy.zig");
 const exec = @import("exec.zig");
 const ensign = @import("ensign");
 
@@ -813,11 +814,10 @@ fn treeCommand(env: Env, args: Tree) !u8 {
     return 0;
 }
 
-/// `bay licenses [--dev]`.
+/// `bay licenses [--dev]`: 1 where the package's policy allows not all of them.
 fn licensesCommand(env: Env, dev: bool) !u8 {
     var builds = try graphsHere(env, try manifest.parse(env.a, try env.readManifest()));
-    try licenses.list(builds.own, try builds.tools(if (dev) .development else .package), dev, env.how);
-    return 0;
+    return if (try licenses.list(builds.own, try builds.tools(if (dev) .development else .package), dev, env.how)) 0 else 1;
 }
 
 /// The turn of the one command at a time that writes a package's pins, held from before it reads
@@ -1262,6 +1262,7 @@ fn prebuiltPin(env: Env, url: []const u8, args: Add, publisher: manifest.Publish
         } },
         .minisign, .nuget, .none => publisher,
     };
+    try (try policy.Policy.read(env.io, env.a, env.package)).from(env.io, env.a, url);
     const pinned = try prebuilt.pin(.{ .io = env.io, .a = env.a, .environ = env.environ, .zig = env.zig, .cloak = try env.cloak() }, url, key_publisher, env.package, if (args.license) |path| .{ .given = path } else .found);
     return .{ .name = name, .source = .{ .remote = .{ .url = url, .hash = pinned.hash } }, .prebuilt = pinned.prebuilt };
 }
@@ -1413,6 +1414,7 @@ fn update(env: Env, names: []const []const u8, if_pinned: bool) !?[:0]const u8 {
                 try say.note(env.io, "{s} is a prebuilt, which follows no ref; bay update {s} <bay+https://…> moves it", .{ dependency.name, dependency.name });
                 continue;
             };
+            try (try policy.Policy.read(env.io, env.a, env.package)).from(env.io, env.a, url);
             const pinned = try prebuilt.pin(.{ .io = env.io, .a = env.a, .environ = env.environ, .zig = env.zig, .cloak = try env.cloak() }, url, fields.publisher, env.package, .{ .before = fields.license });
             if (std.mem.eql(u8, pinned.hash, remote.hash) and std.mem.eql(u8, url, remote.url)) continue;
             text = try manifest.put(env.a, text, kind, .{ .name = dependency.name, .source = .{ .remote = .{ .url = url, .hash = pinned.hash } }, .lazy = dependency.lazy, .prebuilt = pinned.prebuilt });
@@ -1497,6 +1499,7 @@ fn upgrade(env: Env, names: []const []const u8, if_pinned: bool) !?[:0]const u8 
             };
             if (!std.mem.startsWith(u8, remote.url, "git+")) continue;
             const repository = remotes.repository(remote.url) orelse continue;
+            try packages.policy.from(env.io, env.a, remote.url);
             const newest = try newestFor(env, packages, scratch, dependency.name, remote) orelse continue;
             const to = try env.a.print("git+{s}#{s}", .{ repository, newest });
             var next = try fetched(env, to, dependency.name) orelse return null;
@@ -1766,7 +1769,9 @@ test {
     _ = document;
     _ = clean;
     _ = exec;
-    _ = @import("policy.zig");
+    _ = policy;
+    _ = @import("prefix.zig");
+    _ = @import("spdx.zig");
     _ = @import("download.zig");
     _ = @import("proxy.zig");
     _ = @import("zig_store.zig");

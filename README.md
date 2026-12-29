@@ -645,7 +645,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay list` | Every list, with its pins |
 | `bay tree [--why <name>] [--duplicates]` | The resolved graph, then each tool's; in each, the paths to one package; the packages pinned at several revisions, and by whom |
 | `bay outdated` | Packages the builds use, and tools, with a newer release on their remote, or at a version their newest release retracts |
-| `bay licenses [--dev]` | Each package a build contains, with the license its files state; `--dev` adds what its development uses, the tools and their packages among it |
+| `bay licenses [--dev]` | Each package a build contains, with the license its files state, held to `.policy`'s `.licenses` where it names them; `--dev` adds what its development uses, the tools and their packages among it |
 | `bay audit` | Each package the builds select, the tools' own graphs included, checked against its repository's published security advisories (GitHub; `GITHUB_TOKEN` when set) and its own retractions, and each pin that names a version tag beside its commit, against its repository's tags; fails on any finding, and where a package's newest release could not be read |
 | `bay audit releases` | Each release tag of the package's GitHub repository, checked as `bay release` makes it: annotated, its `Proved-by` lines naming green runs of one commit that ran every job of its release tier, that commit the tagged one or in its history, its GitHub Release naming them; fails on any tag that falls short |
 | `bay vendor` | Every package the graph and each tool's read and the builds take on this host, into `zig-pkg`; `--all-hosts`, every package any host's build may ask for |
@@ -712,6 +712,11 @@ development's, and is not read. A name in it bay does not know is refused.
 ```zig
 .policy = .{
     .release_age = 7,
+    .sources = .{ "https://github.com/owner", "https://codeberg.org/other/repo" },
+    .licenses = .{ "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception" },
+    .unlicensed = .{
+        .{ .package = "table", .reason = "public domain, as its README says" },
+    },
     .advisories = .{
         .{ .id = "GHSA-xxxx-xxxx-xxxx", .reason = "it is in the XML reader, which nothing here calls", .until = "2027-03-01" },
     },
@@ -722,6 +727,14 @@ development's, and is not read. A name in it bay does not know is refused.
   there until its tag is that old, and name what they leave out. The date is the annotated tag's, or the commit's of a
   light one, as its author's git wrote it: it holds against haste, not against a forged date. A tag named by hand is
   taken, a branch is followed, and `bay audit` reads what the newest release retracts whatever its age.
+- `.sources`: the only places a package may be pinned from, each the start of a URL, up to a whole step of its path, with
+  no `git+` or `bay+`. A pin from anywhere else, direct or a dependency's, is refused before a byte of it is fetched,
+  even when it is here already. A repository fetched over SSH is under `ssh://`. `.{}` allows none. Path dependencies
+  are not asked about.
+- `.licenses`: the ones `bay licenses` takes, as SPDX names them; it exits non-zero naming each package under another. Of
+  `MIT OR GPL-3.0-only` one side is enough; `AND` asks for both. A license with an exception is allowed only as written.
+- `.unlicensed`: a package bay reads no license of, or not all, by name with the reason it is allowed. It covers what bay
+  could not read, never a license it did.
 - `.advisories`: those `bay audit` finds and lets pass, each with the reason and the last day it holds, in UTC. Both are
   required. It is still said, with its reason; after its day it fails the audit again. One that nothing selected has is
   named, so it can be taken out.

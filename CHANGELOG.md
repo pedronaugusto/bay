@@ -18,6 +18,10 @@
   --exclude <name> <command>` in all but those. A name no member has is refused before any runs.
 - `bay exec <url or directory> [arguments]` builds a package's program and runs it, installing nothing. A release is built
   once and kept until `bay clean --global`.
+- `.policy`'s `.sources` names the only places a package may be pinned from, direct or a dependency's; any other is refused
+  before it is fetched.
+- `.policy`'s `.licenses` names the licenses `bay licenses` takes, and it exits non-zero naming each package under another.
+  `.unlicensed` allows, by name with a reason, a package whose license bay cannot read.
 - `BAY_NETWORK_TIMEOUT`, in seconds, bounds what one request, one git run against a remote or one of Zig's fetches may
   take in all: 15 minutes unless it is set. Silence is given up at a minute, or at the bound where that is less.
 - A git bay runs against a remote is no longer waited for in silence: after ten seconds, and each minute from then on,
@@ -37,6 +41,8 @@
 
 ### Fixed
 
+- `bay licenses` writes a package's licenses with a choice among them in parentheses, `(MIT OR Apache-2.0) AND ISC`, where
+  the `OR` read as a choice of the whole.
 - `bay install` brings the prebuilts its package's build takes, a lazy one where the build asks for it, as every other
   build does.
 - A package with a link whose target holds a name longer than a file system's names may be is unpacked and copied with

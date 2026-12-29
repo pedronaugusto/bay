@@ -178,9 +178,10 @@ One field of the manifest says what the package lets in, each part checked by th
   what a manifest pins already is selected as ever.
 - `sources` is held where a package is loaded, before a byte of it is fetched, whether or not it is here already, so the
   answer is no accident of a cache. An entry covers a URL at a whole step of its path: `https://github.com/owner` is not
-  `https://github.com/owner-two`. A mirror changes nothing here: the URL pinned is what is asked about.
+  `https://github.com/owner-two`; a URL that could be read two ways (a `..`, an encoded separator, two `@`) is covered by
+  none (`src/prefix.zig`). A mirror changes nothing here: the URL pinned is what is asked about.
 - `licenses` is held by `bay licenses`, which then fails naming what is not allowed. An expression is allowed as SPDX
-  reads it: one side of an `OR`, both of an `AND`. A package whose licence bay cannot read is allowed by name, with a
+  reads it (`src/spdx.zig`): one side of an `OR`, both of an `AND`. A package whose licence bay cannot read is allowed by name, with a
   reason, never by the lack of a finding.
 - `advisories` accepts one for this package, with why and until when, both required: past its day `bay audit` fails on it
   again and says the acceptance ended. An accepted one is still said, and one that accepts nothing is named, so it can

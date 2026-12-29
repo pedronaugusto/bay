@@ -7,6 +7,9 @@ const almanac = @import("almanac");
 const Io = std.Io;
 const intake = @import("intake.zig");
 const say = @import("say.zig");
+const network = @import("network.zig");
+const spdx = @import("spdx.zig");
+const Prefix = @import("prefix.zig").Prefix;
 const Tree = @import("zon.zig").Tree;
 
 /// Whole days, as a policy counts them.
@@ -16,6 +19,12 @@ pub const Policy = struct {
     /// `.release_age`: how old a release's tag is before bay chooses the release itself; null for
     /// any age.
     release_age: ?Days = null,
+    /// `.sources`: the only places a package may be pinned from; null for any.
+    sources: ?[]const Prefix = null,
+    /// `.licenses`: the only ones a package may state, for `bay licenses`; null for any.
+    licenses: ?[]const []const u8 = null,
+    /// `.unlicensed`: the packages whose licence bay cannot read that are allowed all the same.
+    unlicensed: []const Unlicensed = &.{},
     /// `.advisories`: those `bay audit` lets pass, each with why and until when.
     advisories: []const Accepted = &.{},
 
@@ -34,6 +43,28 @@ pub const Policy = struct {
             error.InvalidPolicy => try say.fail(io, "{s}: .policy: {s}", .{ path, problem }),
         };
     }
+
+    /// Refuses `url`, a pin's as the manifest has it, where it is from none of `.sources`: asked
+    /// before a byte of it is fetched, and whether or not it is here already.
+    pub fn from(allowed: Policy, io: Io, a: std.mem.Allocator, url: []const u8) !void {
+        const sources = allowed.sources orelse return;
+        for (sources) |source| if (source.covers(url)) return;
+        try say.fail(io, "{s} is from none of .policy's .sources, the places this package takes others from", .{try network.shown(a, url)});
+    }
+
+    /// The reason `.unlicensed` gives for the package `name`; null where it does not list it.
+    pub fn unlicensedReason(allowed: Policy, name: []const u8) ?[]const u8 {
+        for (allowed.unlicensed) |one| if (std.mem.eql(u8, one.package, name)) return one.reason;
+        return null;
+    }
+};
+
+/// A package allowed though bay reads no licence of it, or not all: `.{ .package = "table", .reason = "…" }`.
+pub const Unlicensed = struct {
+    /// Its name, as `bay licenses` lists it.
+    package: []const u8,
+    /// What its licence is, and where that is said.
+    reason: []const u8,
 };
 
 /// An advisory the package takes as it is: `.{ .id = "GHSA-…", .reason = "…", .until = "2027-03-01" }`.
@@ -81,6 +112,9 @@ const Reading = struct {
                     if (days == 0) try reading.refuse(".release_age is a number of days, from 1 to {d}", .{std.math.maxInt(u16)});
                     read.release_age = .fromRaw(days);
                 },
+                .sources => read.sources = try reading.list(Prefix, entry, sourceOf),
+                .licenses => read.licenses = try reading.list([]const u8, entry, licenseOf),
+                .unlicensed => read.unlicensed = try reading.list(Unlicensed, entry, unlicensedOf),
                 .advisories => read.advisories = try reading.list(Accepted, entry, acceptedOf),
             }
         }
@@ -105,6 +139,31 @@ const Reading = struct {
         const text = try reading.tree.string(node) orelse try reading.refuse("{s} is no string", .{what});
         if (std.mem.trim(u8, text, " \t\r\n").len == 0) try reading.refuse("{s} is empty", .{what});
         return text;
+    }
+
+    fn sourceOf(reading: *Reading, node: Tree.Node) ParseError!Prefix {
+        const text = try reading.words(node, "one of .sources");
+        return Prefix.init(text) orelse try reading.refuse("one of .sources is the start of a URL, as https://github.com/owner is, with no git+, user or query, and not {s}", .{text});
+    }
+
+    fn licenseOf(reading: *Reading, node: Tree.Node) ParseError![]const u8 {
+        const text = try reading.words(node, "one of .licenses");
+        if (!spdx.isLicense(text)) try reading.refuse("one of .licenses is one SPDX licence, as MIT and Apache-2.0 WITH LLVM-exception are, and not {s}", .{text});
+        return text;
+    }
+
+    fn unlicensedOf(reading: *Reading, node: Tree.Node) ParseError!Unlicensed {
+        var package: ?[]const u8 = null;
+        var reason: ?[]const u8 = null;
+        for (try reading.entries(node, "one of .unlicensed")) |entry| {
+            const field = std.meta.stringToEnum(std.meta.FieldEnum(Unlicensed), entry.name) orelse try reading.refuse("one of .unlicensed has an .{s}, and bay knows .package and .reason", .{entry.name});
+            switch (field) {
+                .package => package = try reading.words(entry.value, "an unlicensed package's .package"),
+                .reason => reason = try reading.words(entry.value, "an unlicensed package's .reason"),
+            }
+        }
+        const named = package orelse try reading.refuse("one of .unlicensed has no .package", .{});
+        return .{ .package = named, .reason = reason orelse try reading.refuse("{s} is unlicensed with no .reason", .{named}) };
     }
 
     fn acceptedOf(reading: *Reading, node: Tree.Node) ParseError!Accepted {
@@ -166,6 +225,20 @@ test "a package's policy accepts an advisory with its reason, to the end of its 
         try std.testing.expectEqual(0, (try parse(a, text, &problem)).advisories.len);
 }
 
+test "a package's policy takes packages from its sources alone, and none where it lists none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var problem: []const u8 = "";
+    const some = try parse(a, ".{ .policy = .{ .sources = .{ \"https://github.com/owner\", \"https://codeberg.org/other/repo/\" } } }", &problem);
+    for ([_][]const u8{ "git+https://github.com/owner/repo?ref=v1#0", "bay+https://github.com/owner/a.zip", "https://codeberg.org/other/repo/archive/v1.tar.gz" }) |url| try some.from(io, a, url);
+    for ([_][]const u8{ "git+https://github.com/owner-two/repo#0", "git+https://codeberg.org/other/repo-two#0", "../lib.tar.gz", "file:///srv/lib.tar.gz" }) |url| try std.testing.expectError(error.Reported, some.from(io, a, url));
+    const none = try parse(a, ".{ .policy = .{ .sources = .{} } }", &problem);
+    try std.testing.expectError(error.Reported, none.from(io, a, "https://github.com/owner/repo.tar.gz"));
+    try (Policy{}).from(io, a, "../lib.tar.gz");
+}
+
 test "a policy bay cannot use is refused with what is wrong in it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -176,6 +249,14 @@ test "a policy bay cannot use is refused with what is wrong in it" {
         .{ ".{ .release_age = 0 }", ".release_age is a number of days" },
         .{ ".{ .release_age = 65536 }", ".release_age is a number of days" },
         .{ ".{ .release_age = \"7\" }", ".release_age is a number of days" },
+        .{ ".{ .sources = .{\"github.com/owner\"} }", "and not github.com/owner" },
+        .{ ".{ .sources = .{\"git+https://github.com/owner\"} }", "with no git+" },
+        .{ ".{ .sources = .{\"\"} }", "one of .sources is empty" },
+        .{ ".{ .licenses = .{\"MIT OR ISC\"} }", "and not MIT OR ISC" },
+        .{ ".{ .licenses = .{.MIT} }", "one of .licenses is no string" },
+        .{ ".{ .unlicensed = .{ .{ .package = \"table\" } } }", "table is unlicensed with no .reason" },
+        .{ ".{ .unlicensed = .{ .{ .reason = \"r\" } } }", "has no .package" },
+        .{ ".{ .unlicensed = .{ .{ .package = \"table\", .why = \"r\" } } }", "has an .why" },
         .{ ".{ .advisories = 1 }", ".advisories is no list" },
         .{ ".{ .advisories = .{ \"GHSA-1\" } }", "one of .advisories is no struct" },
         .{ ".{ .advisories = .{ .{ .reason = \"r\", .until = \"2027-03-01\" } } }", "has no .id" },

@@ -17,6 +17,7 @@ const shared = resolution_world.shared;
 const using_a = resolution_world.using_a;
 const main_ab = resolution_world.main_ab;
 const diamond = resolution_world.diamond;
+const manifestOf = resolution_world.manifestOf;
 
 test "the diamond Zig cannot build builds with one c, the highest pinned" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -229,6 +230,37 @@ test "a command runs in every workspace member after what it ships with, and a f
     // A ring of members that ship with each other cannot be ordered.
     try f.package("a", "a", "0.1.0", ".top = .{ .path = \"../top\" },", &.{}, "");
     try std.testing.expect(std.mem.find(u8, (try f.bay(".", &.{ "--workspace", "build" })).stderr, "depend on each other") != null);
+}
+
+test "a package's policy refuses a pin from another source and a license it does not name, a dependency's too" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.package("deep/c", "c", "0.1.0", "", &.{}, "");
+    try f.package("a", "a", "0.1.0", try f.pin("c", "deep/c"), &.{}, "");
+    try f.write("a", "LICENSE", "SPDX-License-Identifier: MIT OR GPL-3.0-only\n");
+    try f.package("app", "app", "0.1.0", try f.pin("a", "a"), &.{}, "");
+    const bare = try manifestOf(&f, "app");
+    const close = std.mem.findLast(u8, bare, "}").?; // safe: the fixture's manifest ends in a brace
+    const there = try Fixture.fileUrl(f.a, f.root);
+    const Case = struct { policy: []const u8, command: []const u8, ok: bool, says: []const u8 = "" };
+    for ([_]Case{
+        .{ .policy = try f.a.print(".sources = .{{ \"{s}\" }}", .{there}), .command = "tree", .ok = true },
+        // c is a's alone, and refused all the same, though Zig has it here.
+        .{ .policy = try f.a.print(".sources = .{{ \"{s}/a\" }}", .{there}), .command = "tree", .ok = false, .says = "/deep/c is from none of .policy's .sources" },
+        .{ .policy = ".sources = .{ \"https://github.com/owner\" }", .command = "tidy", .ok = false, .says = "/a is from none of .policy's .sources" },
+        .{ .policy = ".licenses = .{ \"MIT\" }", .command = "licenses", .ok = false, .says = "c is not allowed: no license found" },
+        .{ .policy = ".licenses = .{ \"ISC\" }", .command = "licenses", .ok = false, .says = "a is not allowed: MIT OR GPL-3.0-only is not among" },
+        .{ .policy = ".licenses = .{ \"MIT\" }, .unlicensed = .{ .{ .package = \"c\", .reason = \"ours\" } }", .command = "licenses", .ok = true },
+        .{ .policy = ".license = .{ \"MIT\" }", .command = "licenses", .ok = false, .says = ".policy: bay knows no .license" },
+    }) |case| {
+        try f.write("app", "build.zig.zon", try f.a.print("{s}, .policy = .{{ {s} }} }}\n", .{ std.mem.trimEnd(u8, bare[0..close], " ,\n"), case.policy }));
+        const ran = try f.bay("app", &.{case.command});
+        if (succeeded(ran) != case.ok or std.mem.find(u8, ran.stderr, case.says) == null) std.debug.print("bay {s} under {s} said:\n{s}\n", .{ case.command, case.policy, ran.stderr });
+        try std.testing.expectEqual(case.ok, succeeded(ran));
+        try std.testing.expect(std.mem.find(u8, ran.stderr, case.says) != null);
+    }
 }
 
 test "bay licenses lists each line of a package whose lines coexist, and what each ships with" {

@@ -117,6 +117,10 @@ pub const Licenses = struct {
         license: ?[]const u8 = null,
         /// What bay could not read of its licence.
         unread: ?[]const u8 = null,
+        /// Whether the package's policy allows it; none where that names no licences.
+        allowed: ?bool = null,
+        /// Why it is taken though bay read no licence of it, or not all, as the policy says.
+        reason: ?[]const u8 = null,
         url: ?[]const u8 = null,
         hash: ?[]const u8 = null,
         path: ?[]const u8 = null,
