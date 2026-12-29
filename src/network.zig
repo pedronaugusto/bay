@@ -3,7 +3,6 @@
 //! the environment's, a machine's and no package's; what bay runs inherits them.
 const std = @import("std");
 const Io = std.Io;
-const aegis = @import("aegis");
 const intake = @import("intake.zig");
 const say = @import("say.zig");
 const prefix = @import("prefix.zig");

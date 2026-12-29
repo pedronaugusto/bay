@@ -122,7 +122,8 @@ test "a release younger than the policy's release_age is left out of update, out
     try f.write("app", "build.zig.zon", try std.mem.replaceOwned(u8, f.a, text, ".paths", ".policy = .{ .release_age = 1 }, .paths"));
     const updated = try f.bay("app", &.{"update"});
     try std.testing.expect(succeeded(updated));
-    try std.testing.expect(std.mem.find(u8, updated.stderr, "left out until its tag is 1d old, as .policy's .release_age asks: v0.1.2") != null);
+    const waits = "left out until its tag is 1d old, as .policy's .release_age asks: v0.1.2";
+    if (std.mem.find(u8, updated.stderr, waits) == null) return std.testing.expectEqualStrings(waits, updated.stderr);
     try std.testing.expect(std.mem.find(u8, try manifestOf(&f, "app"), "?ref=v0.1.1#") != null);
     const outdated = try f.bay("app", &.{"outdated"});
     try std.testing.expect(succeeded(outdated));

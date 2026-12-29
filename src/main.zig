@@ -17,7 +17,6 @@ const each = @import("each.zig");
 const store = @import("store.zig");
 const nuget_signature = @import("nuget_signature.zig");
 const prebuilt = @import("prebuilt.zig");
-const select = @import("select.zig");
 const licenses = @import("licenses.zig");
 const audit = @import("audit.zig");
 const say = @import("say.zig");
