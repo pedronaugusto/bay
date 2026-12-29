@@ -687,7 +687,7 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 | `bay install --update [name...]` | Reinstall each from its recorded branch, or at the newest release on its tag's line |
 | `bay uninstall <name>` | Remove exactly what its install put in place |
 | `bay exec [--program <name>] <url or dir> [argument]...` | Build a package's program (ReleaseSafe) and run it here with the arguments, installing nothing; a release already built runs at once |
-| `bay completions <shell>` | The completion script for bash, zsh, fish or PowerShell |
+| `bay completions <shell>` | The completion script for bash, zsh, fish, PowerShell, Elvish or Nushell |
 | `bay man [command]` | A manual page, bay's own or a command's, for `man -l -`; `--directory DIR` writes every page (`bay.1`, `bay-add.1`, ...) for a man path |
 
 `bay --help` and `bay <command> --help` say what each takes. `bay --offline <command>` reaches no network ([Reaching a

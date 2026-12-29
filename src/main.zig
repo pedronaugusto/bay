@@ -334,7 +334,7 @@ pub fn main(init: std.process.Init) !void {
     const command = cli.command orelse {
         var buffer: [4096]u8 = undefined;
         var w = Io.File.stdout().writerStreaming(io, &buffer);
-        try ensign.writeHelp(Cli, &w.interface, "bay", (try ensign.terminalWidth(io, .stdout(), init.environ_map)) orelse 80);
+        try ensign.writeHelp(Cli, &w.interface, .{ .name = "bay", .style = try ensign.terminalStyle(io, .stdout(), init.environ_map) });
         return w.interface.flush();
     };
     // Under --json each goes on to the refusal every command without a document gets.
