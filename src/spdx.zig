@@ -110,7 +110,7 @@ fn isIdentifier(text: []const u8, what: enum { license, exception }) bool {
     var name = text;
     if (what == .license) {
         if (std.mem.cutPrefix(u8, name, "DocumentRef-")) |rest| {
-            const colon = std.mem.findScalar(u8, rest, ':') orelse return isName(rest);
+            const colon = std.mem.findScalar(u8, rest, ':') orelse return false;
             if (!isName(rest[0..colon]) or !std.mem.startsWith(u8, rest[colon + 1 ..], "LicenseRef-")) return false;
             name = rest[colon + 1 ..];
         } else name = std.mem.cutSuffix(u8, name, "+") orelse name;
@@ -155,7 +155,7 @@ test "an expression is allowed by one side of an OR and by both of an AND, AND b
 
 test "what is no expression is refused, however much of it could be allowed" {
     const long: [100]u8 = @splat('(');
-    for ([_][]const u8{ "", " ", "MIT OR", "OR MIT", "MIT ISC", "MIT or ISC", "(MIT", "MIT)", "()", "MIT AND AND ISC", "MIT WITH", "MIT WITH (x)", "(MIT) WITH x", "MIT/ISC", "MIT -->", "DocumentRef-a:MIT", "+", &long }) |text| {
+    for ([_][]const u8{ "", " ", "MIT OR", "OR MIT", "MIT ISC", "MIT or ISC", "(MIT", "MIT)", "()", "MIT AND AND ISC", "MIT WITH", "MIT WITH (x)", "(MIT) WITH x", "MIT/ISC", "MIT -->", "DocumentRef-a:MIT", "DocumentRef-a", "+", &long }) |text| {
         try std.testing.expectError(error.InvalidExpression, allows(&.{"MIT"}, text));
         try std.testing.expect(!isExpression(text));
     }
