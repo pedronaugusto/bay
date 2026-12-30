@@ -431,6 +431,8 @@ test "bay add keeps every file a package's paths name with a trailing slash, und
 /// machine's loopback address.
 const GitServer = struct {
     f: *Fixture,
+    /// What its gits are run with: a copy, since a test changes the fixture's while this answers.
+    env: std.process.Environ.Map,
     listener: Io.net.Server,
     /// How many of the first connections are held open with no whole answer: the first is sent
     /// nothing, the second the start of one, and so in turn.
@@ -452,7 +454,7 @@ const GitServer = struct {
     stopping: std.atomic.Value(bool) = .init(false),
 
     fn init(f: *Fixture) !GitServer {
-        return .{ .f = f, .listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(f.io, .{}) };
+        return .{ .f = f, .env = try f.env.clone(f.a), .listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(f.io, .{}) };
     }
 
     /// The repository in the fixture's directory `name`.
@@ -527,7 +529,7 @@ const GitServer = struct {
         const target = request.head.target[1..];
         const repository = try std.Io.Dir.path.join(a, &.{ s.f.root, target[0 .. std.mem.findScalar(u8, target, '/') orelse target.len] });
         if (!listing) _ = (if (git) &s.git else &s.others).fetchAdd(1, .monotonic);
-        var environ = try s.f.env.clone(a);
+        var environ = try s.env.clone(a);
         _ = environ.swapRemove("GIT_PROTOCOL");
         if (protocol) |asked| try environ.put("GIT_PROTOCOL", asked);
         var child = try std.process.spawn(io, .{

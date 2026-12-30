@@ -44,8 +44,9 @@ pub fn portable(part: []const u8) bool {
 pub fn nameable(path: []const u8) bool {
     if (units(path) > longest_path) return false;
     const windows = builtin.target.os.tag == .windows;
-    // A drive before the rest, `C:`, is no name of the path.
-    const drive = windows and path.len >= 2 and std.ascii.isAlphabetic(path[0]) and path[1] == ':';
+    // A drive's root before the rest, `C:\`, is no name of the path. `C:lib` is in whatever directory
+    // that drive has open, which nothing here can know: it has no name here.
+    const drive = windows and path.len >= 3 and std.ascii.isAlphabetic(path[0]) and path[1] == ':' and (path[2] == '\\' or path[2] == '/');
     var names = std.mem.splitAny(u8, if (drive) path[2..] else path, if (windows) "/\\" else "/");
     while (names.next()) |name| {
         if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
@@ -243,7 +244,8 @@ test "a path that may leave its directory is held to what this system names" {
     const past: [longest_name + 1]u8 = @splat('n');
     try std.testing.expect(!nameable("../" ++ &past));
     const windows = builtin.target.os.tag == .windows;
-    for ([_][]const u8{ "../a?b", "a:b/c", "a*", "../nul" }) |path| try std.testing.expectEqual(!windows, nameable(path));
+    for ([_][]const u8{ "../a?b", "a:b/c", "ab:c", "C:", "C:lib", "a*", "../nul" }) |path| try std.testing.expectEqual(!windows, nameable(path));
+    for ([_][]const u8{ "C:/work/lib", "C:/" }) |path| try std.testing.expect(nameable(path));
     if (windows) try std.testing.expect(nameable("C:\\work\\lib"));
 }
 
