@@ -104,7 +104,8 @@ pub const Manifest = struct {
     coexist: []const []const u8 = &.{},
     /// bay's: the exact Zig this package builds with; else `minimum_zig_version`.
     zig_version: ?[]const u8 = null,
-    /// bay's: versions of this package no selection may pick, read from its newest manifest.
+    /// bay's: versions of this package no selection may pick, read from its newest manifest, each
+    /// entry as `remote.Retraction` reads it.
     retracted: []const []const u8 = &.{},
 
     /// The dependencies of the list `kind`.

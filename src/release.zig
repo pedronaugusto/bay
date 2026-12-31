@@ -751,6 +751,9 @@ fn land(c: Context, options: Options, batch: []const Released, members: []const 
         error.AbsolutePath, error.NamedTwice => |refused| try say.fail(c.io, "build.zig.zon: {s}", .{manifest.why(refused)}),
     };
     const current = changelog.parseVersion(parsed.version) orelse try say.fail(c.io, "build.zig.zon's .version \"{s}\" is not major.minor.patch", .{parsed.version});
+    // Read by every other bay from this release on, which passes over an entry it cannot read.
+    for (parsed.retracted) |entry| if (advertised.Retraction.parse(entry) == null)
+        try say.fail(c.io, "build.zig.zon's .retracted entry \"{f}\" is no version, range of them (\"0.4.0 - 0.4.3\") or either with a reason (\"0.4.0: why\")", .{std.zig.fmtString(entry)});
     const log = try read(c, "CHANGELOG.md") orelse try say.fail(c.io, "no CHANGELOG.md: a release is written from its `## [Unreleased]` section", .{});
     const tags = try remoteTags(c, up.remote);
     const history = try historyOf(c, log, current, tags);

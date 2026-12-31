@@ -286,9 +286,9 @@ pub fn outdated(r: resolve.Resolution, how: document.How) !void {
                 continue;
             },
         };
-        const retracted = remotes.isRetracted(latest.retracted, selected.version);
+        const retraction = remotes.retractionOf(latest.retracted, selected.version);
         const newer = latest.version.order(selected.version) == .gt;
-        if (!retracted and !newer) continue;
+        if (retraction == null and !newer) continue;
         const version = try a.print("{f}", .{latest.version});
         try behind.add(.{
             .name = selected.identity.name,
@@ -296,7 +296,8 @@ pub fn outdated(r: resolve.Resolution, how: document.How) !void {
             .newest = if (newer) version else null,
             .tag = if (newer) latest.tag else null,
             .new_line = newer and !select.sameLine(latest.version, selected.version),
-            .retracted_by = if (retracted) version else null,
+            .retracted_by = if (retraction != null) version else null,
+            .reason = if (retraction) |why| why.reason else null,
         });
     }
     const all = behind.unchecked.items.len == 0 and prebuilts.count() == 0;
@@ -323,7 +324,7 @@ const Behind = struct {
         try behind.found.append(behind.a, one);
         if (behind.how == .json) return;
         const io = behind.io;
-        if (one.retracted_by) |by| try say.out(io, "{s} {s} is retracted by its release {s}\n", .{ one.name, one.version, by });
+        if (one.retracted_by) |by| try say.out(io, "{s} {s} is retracted by its release {s}{s}{s}\n", .{ one.name, one.version, by, if (one.reason == null) "" else ": ", one.reason orelse "" });
         const newest = one.newest orelse return;
         if (one.patches) |patches|
             try say.out(io, "{s} {s} + {d} patch{s} -> {s} (an upstream with no manifest; retrofit applies its patches to the new tag only if each still applies exactly)\n", .{ one.name, one.version, patches, if (patches == 1) "" else "es", newest })

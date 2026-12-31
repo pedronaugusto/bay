@@ -311,6 +311,11 @@ test "each refusal names its cause and leaves the branch, the tags and the remot
     try w.git("lib", &.{ "commit", "--quiet", "-am", "Hand bump" });
     try Expect.refusal(&w, "build.zig.zon's .version is 0.1.5 and CHANGELOG.md's newest release is 0.1.0", try w.head("lib"), remote_main);
     try w.git("lib", &.{ "reset", "--quiet", "--hard", start });
+    // A retraction no bay could read.
+    try w.f.write("lib", "build.zig.zon", try std.mem.replaceOwned(u8, w.f.a, try w.read("lib", "build.zig.zon"), "    .dependencies = .{},\n", "    .dependencies = .{},\n    .retracted = .{ \"0.0.1: slow\", \"0.0.3 - 0.0.2\" },\n"));
+    try w.git("lib", &.{ "commit", "--quiet", "-am", "Retract" });
+    try Expect.refusal(&w, "build.zig.zon's .retracted entry \"0.0.3 - 0.0.2\" is no version", try w.head("lib"), remote_main);
+    try w.git("lib", &.{ "reset", "--quiet", "--hard", start });
     // An entry under no group.
     try w.change("lib", "- Loose.\n");
     try Expect.refusal(&w, "CHANGELOG.md:5: an entry under no group", try w.head("lib"), remote_main);

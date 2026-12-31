@@ -258,14 +258,53 @@ fn newestWhere(list: []const Tag, line: ?std.SemanticVersion, retracted: []const
     return newest_release orelse newest;
 }
 
-/// Whether `version` is one of the versions `retracted` names.
-pub fn isRetracted(retracted: []const []const u8, version: std.SemanticVersion) bool {
-    for (retracted) |text| {
-        // A malformed entry retracts nothing.
-        const named = semantic(text) orelse continue;
-        if (named.order(version) == .eq) return true;
+/// An entry of a manifest's `.retracted`: a version, `"0.4.0"`, or a range with both its ends in it,
+/// `"0.4.0 - 0.4.3"`, and after a colon why, `"0.4.0 - 0.4.3: a write past 4 GiB is lost"`. A text and
+/// not a struct: a bay that knows versions alone passes over an entry that is none, where it
+/// would refuse the whole manifest for a struct, and so every build with that package in it.
+pub const Retraction = struct {
+    from: std.SemanticVersion,
+    to: std.SemanticVersion,
+    /// The package's words, on one line; null where it gives none, or none that is text.
+    reason: ?[]const u8 = null,
+
+    /// Null for a text that is no such entry.
+    pub fn parse(text: []const u8) ?Retraction {
+        const colon = std.mem.findScalar(u8, text, ':');
+        const versions = text[0 .. colon orelse text.len];
+        const dash = " - ";
+        const at = std.mem.find(u8, versions, dash);
+        const from = semantic(versions[0 .. at orelse versions.len]) orelse return null;
+        const to = if (at) |end| semantic(versions[end + dash.len ..]) orelse return null else from;
+        if (from.order(to) == .gt) return null;
+        const words = std.mem.trim(u8, text[if (colon) |end| end + 1 else text.len..], " ");
+        return .{ .from = from, .to = to, .reason = if (words.len != 0 and printable(words)) words else null };
     }
-    return false;
+
+    pub fn holds(retraction: Retraction, version: std.SemanticVersion) bool {
+        return retraction.from.order(version) != .gt and version.order(retraction.to) != .gt;
+    }
+
+    /// Whether `words`, another's, can stand in a line bay prints.
+    fn printable(words: []const u8) bool {
+        for (words) |byte| if (std.ascii.isControl(byte)) return false;
+        return std.unicode.utf8ValidateSlice(words);
+    }
+};
+
+/// The first entry of `retracted` that holds `version`; null where none does. A malformed entry
+/// retracts nothing.
+pub fn retractionOf(retracted: []const []const u8, version: std.SemanticVersion) ?Retraction {
+    for (retracted) |text| {
+        const retraction = Retraction.parse(text) orelse continue;
+        if (retraction.holds(version)) return retraction;
+    }
+    return null;
+}
+
+/// Whether `retracted` withdraws `version`.
+pub fn isRetracted(retracted: []const []const u8, version: std.SemanticVersion) bool {
+    return retractionOf(retracted, version) != null;
 }
 
 const testing = std.testing;
@@ -369,6 +408,28 @@ test "the newest on a line stays on it; a version's tag is found with or without
     try testing.expectEqualStrings("v0.2.0", newestOnLine(&list, .{ .major = 0, .minor = 2, .patch = 0 }, &.{"0.2.3"}).?.tag.name);
     try testing.expectEqualStrings("1.4.0", tagOf(&list, .{ .major = 1, .minor = 4, .patch = 0 }).?.name);
     try testing.expectEqual(null, tagOf(&list, .{ .major = 1, .minor = 4, .patch = 1 }));
+}
+
+test "a retraction is a version or a range with its ends, each with why or without" {
+    const Case = struct { text: []const u8, in: []const []const u8 = &.{}, out: []const []const u8 = &.{}, reason: ?[]const u8 = null };
+    for ([_]Case{
+        .{ .text = "0.4.0", .in = &.{"0.4.0"}, .out = &.{ "0.4.1", "0.3.9", "0.4.0-rc.1" } },
+        .{ .text = "0.4.0: loses writes", .in = &.{"0.4.0"}, .out = &.{"0.4.1"}, .reason = "loses writes" },
+        .{ .text = "0.4.0 - 0.4.3", .in = &.{ "0.4.0", "0.4.1", "0.4.3", "0.4.3-rc.1" }, .out = &.{ "0.3.9", "0.4.4", "0.4.0-rc.1" } },
+        .{ .text = "0.4.0-rc.1 - 0.5.0: slow: see #12", .in = &.{ "0.4.0-rc.1", "0.4.9", "0.5.0" }, .out = &.{"0.5.1"}, .reason = "slow: see #12" },
+        // Why is another's word: with what no line holds it is left out, and the version withdrawn.
+        .{ .text = "0.4.0: a\x1b[2J", .in = &.{"0.4.0"} },
+        .{ .text = "0.4.0: \xff", .in = &.{"0.4.0"} },
+        .{ .text = "0.4.0:", .in = &.{"0.4.0"} },
+    }) |case| {
+        for (case.in) |version| {
+            const found = retractionOf(&.{ "none", case.text }, semantic(version).?) orelse return error.TestExpectedRetraction;
+            if (case.reason) |why| try testing.expectEqualStrings(why, found.reason.?) else try testing.expectEqual(null, found.reason);
+        }
+        for (case.out) |version| try testing.expectEqual(null, retractionOf(&.{case.text}, semantic(version).?));
+    }
+    for ([_][]const u8{ "", "none", "0.4", "0.4.3 - 0.4.0", "0.4.0 - ", " - 0.4.0", "0.4.0-0.4.3 - x", "0.4.0 - 0.4.1 - 0.4.2", ": why" }) |malformed|
+        try testing.expectEqual(null, Retraction.parse(malformed));
 }
 
 test "a git ls-remote listing gives each tag and the commit an annotated one peels to" {

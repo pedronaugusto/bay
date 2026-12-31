@@ -233,7 +233,7 @@ built with in either; one from a directory is named by its path from the package
 `bay tree` (`--why`, `--duplicates`), the package's graph and then each tool's; `--locked` refuses to change a manifest
 (reading remotes is allowed); `bay outdated` reads newer tags; `bay vendor` writes the whole graph into `zig-pkg`, which
 Zig reads before any network; `bay licenses [--dev]` lists the license each package's files state (an SPDX line, else
-the wording). `.retracted` in a package's newest release names its bad versions, read as Go reads `retract`: `outdated`
+the wording). `.retracted` in a package's newest release names its bad versions, alone or as a range and with why, read as Go reads `retract`: `outdated`
 reports one in use and `update` never moves to one; builds do not consult the network. With no advisory database for
 Zig, `bay audit` reads each selected package's published security advisories from its repository's forge, matches them
 against the version selected, in the package's graph and in each tool's, naming the tool that brings one, adds any

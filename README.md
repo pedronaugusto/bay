@@ -237,7 +237,15 @@ stays as it is and bay says so.
 A version names one content, so every published change gets its own `.version`. A
 release that is bad is withdrawn with `.retracted` in a newer release's manifest, as
 Go's `retract`: `bay outdated` says when a build uses a withdrawn version, and `bay
-update` never moves to one.
+update` never moves to one. An entry is a version or a range with both its ends in it, and after a
+colon why, which `bay outdated` and `bay audit` say too:
+
+```zig
+.retracted = .{ "0.3.1", "0.4.0 - 0.4.3: a write past 4 GiB is lost" },
+```
+
+A bay up to 0.5.5 knows versions alone and passes over an entry with a range or a reason. `bay
+release` refuses an entry that is none of these.
 
 ## Workspaces
 
@@ -731,7 +739,7 @@ All are ignored by Zig.
 | `.tools` | What the development build runs, each in a graph of its own |
 | `.overrides` | Packages replaced for the whole graph when this package is built |
 | `.coexist = .{ .name }` | Packages whose incompatible lines may be selected side by side |
-| `.retracted = .{ "0.4.0" }` | Versions of this package a newer release withdraws: `outdated` names them in use, `update` skips them |
+| `.retracted = .{ "0.4.0 - 0.4.3: why" }` | Versions of this package a newer release withdraws, each entry a version or a range, with why or without: `outdated` names them in use, `update` skips them |
 | `.zig_version` | The exact Zig to build with; `.minimum_zig_version` when absent |
 | `.policy` | What the package lets in ([Policy](#policy)) |
 | `.sha256`, `.size`, `.publisher`, `.license` | A prebuilt pin's (a `bay+` URL's): the archive's digest and size, who vouches for it, and the file in it that states its licence |

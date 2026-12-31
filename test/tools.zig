@@ -288,14 +288,14 @@ test "an audit reads each tool's graph and names the tool that brings what it fi
     defer f.deinit();
     const repository = try resolution_world.gitRepository(&f);
     const old = try resolution_world.gitPin(&f, "lib", try f.a.print("{s}#v0.1.0", .{repository.url}));
-    try resolution_world.releaseLib(&f, &.{"0.1.1"}, "0.1.0");
+    try resolution_world.releaseLib(&f, &.{"0.1.1"}, "0.1.0: loses writes");
     try f.package("gate", "gate", "0.1.0", old, &.{}, "");
     const new = try resolution_world.gitPin(&f, "lib", try f.a.print("{s}#v0.1.1", .{repository.url}));
     try f.application("app", new, &.{}, "pub fn main() void {}");
     try develop(&f, "app", try f.a.print(".tools = .{{ {s} }}", .{try f.pin("gate", "gate")}), idle);
     const audited = try f.bay("app", &.{"audit"});
     try std.testing.expect(refused(audited));
-    try std.testing.expectEqualStrings("lib 0.1.0 (tool gate): retracted by its release 0.1.1\n", audited.stdout);
+    try std.testing.expectEqualStrings("lib 0.1.0 (tool gate): retracted by its release 0.1.1: loses writes\n", audited.stdout);
     // A tool's pin names a tag its repository has not.
     try f.application("claims", "", &.{}, "pub fn main() void {}");
     try develop(&f, "claims", try f.a.print(".tools = .{{ {s} }}", .{try std.mem.replaceOwned(u8, f.a, new, "?ref=v0.1.1#", "?ref=v0.9.0#")}), idle);

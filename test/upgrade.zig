@@ -90,7 +90,7 @@ test "a repository's release line is followed by update, a new line and a retrac
     const repository = try gitRepository(&f);
     // A release on the line is taken by update, unless the newest release retracts it;
     // a new line is not taken.
-    try releaseLib(&f, &.{ "0.1.1", "0.1.2", "0.2.0" }, "0.1.2");
+    try releaseLib(&f, &.{ "0.1.1", "0.1.2", "0.1.3", "0.2.0" }, "0.1.2 - 0.1.3: loses writes");
     try std.testing.expect(succeeded(try f.bay("app", &.{"update"})));
     try std.testing.expect(std.mem.find(u8, try f.tmp.dir.readFileAlloc(f.io, "app/build.zig.zon", f.a, .limited(1 << 16)), "?ref=v0.1.1#") != null);
     const outdated = try f.bay("app", &.{"outdated"});
@@ -104,7 +104,7 @@ test "a repository's release line is followed by update, a new line and a retrac
     , written.stdout);
     // A version the newest release retracts is said to be, once a build uses it.
     try std.testing.expect(succeeded(try f.bay("app", &.{ "add", try f.a.print("{s}#v0.1.2", .{repository.url}) })));
-    try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"outdated"})).stdout, "lib 0.1.2 is retracted by its release 0.2.0") != null);
+    try std.testing.expect(std.mem.find(u8, (try f.bay("app", &.{"outdated"})).stdout, "lib 0.1.2 is retracted by its release 0.2.0: loses writes\n") != null);
 }
 
 test "a release younger than the policy's release_age is left out of update, outdated and add, and taken where it is named" {

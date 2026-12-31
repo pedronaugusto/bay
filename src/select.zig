@@ -69,7 +69,7 @@ pub const Revision = struct {
     version: Version,
     place: Place,
     pins: []const Pin,
-    /// Versions of this package its manifest says no selection may pick.
+    /// Versions of this package its manifest says no selection may pick (`remote.Retraction`).
     retracted: []const []const u8 = &.{},
     /// The commit a git pin holds, by which a commit pin is ordered: null for a pin that names none.
     commit: ?Commit = null,

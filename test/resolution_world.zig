@@ -120,8 +120,8 @@ pub fn gitRepository(f: *Fixture) !Repository {
     return .{ .url = url, .expected = expected };
 }
 
-/// Releases `versions` of `lib` in order, each tagged; `retracting` names a version
-/// the last of them retracts.
+/// Releases `versions` of `lib` in order, each tagged; `retracting` is what
+/// the last of them retracts, an entry of its `.retracted`.
 pub fn releaseLib(f: *Fixture, versions: []const []const u8, retracting: ?[]const u8) !void {
     var previous: []const u8 = "0.1.0";
     for (versions, 0..) |version, i| {

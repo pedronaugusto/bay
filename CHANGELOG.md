@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- `.retracted` takes a range and a reason: `"0.4.0 - 0.4.3: a write past 4 GiB is lost"`. `bay outdated` and `bay audit`
+  say the reason, in their JSON too. A bay up to 0.5.5 passes over such an entry, so a version that every bay is to
+  avoid is also listed alone. `bay release` refuses an entry that is no version, range or either with a reason.
+
 ## [0.5.5] - 2026-12-29
 
 ### Added

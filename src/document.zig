@@ -91,6 +91,8 @@ pub const Outdated = struct {
         new_line: bool = false,
         /// The release that withdraws the version built.
         retracted_by: ?[]const u8 = null,
+        /// Why, where that release says.
+        reason: ?[]const u8 = null,
         /// Whether it is an upstream with no manifest, compared by its tags.
         upstream: bool = false,
         /// How many patches the package keeps over it.
@@ -226,8 +228,8 @@ test "each document is written in the form it is stated in" {
             ,
         },
         .{
-            Outdated{ .package = "app", .packages = &.{.{ .name = "a", .version = "0.1.0", .newest = "0.2.0", .tag = "v0.2.0", .new_line = true, .retracted_by = "0.2.0" }}, .unchecked = &.{.{ .name = "c", .why = "its URL names no tag" }}, .prebuilts = &.{"p"} },
-            \\{"form":1,"command":"outdated","package":"app","packages":[{"name":"a","version":"0.1.0","newest":"0.2.0","tag":"v0.2.0","new_line":true,"retracted_by":"0.2.0","upstream":false}],"unchecked":[{"name":"c","why":"its URL names no tag"}],"prebuilts":["p"]}
+            Outdated{ .package = "app", .packages = &.{.{ .name = "a", .version = "0.1.0", .newest = "0.2.0", .tag = "v0.2.0", .new_line = true, .retracted_by = "0.2.0", .reason = "loses writes" }}, .unchecked = &.{.{ .name = "c", .why = "its URL names no tag" }}, .prebuilts = &.{"p"} },
+            \\{"form":1,"command":"outdated","package":"app","packages":[{"name":"a","version":"0.1.0","newest":"0.2.0","tag":"v0.2.0","new_line":true,"retracted_by":"0.2.0","reason":"loses writes","upstream":false}],"unchecked":[{"name":"c","why":"its URL names no tag"}],"prebuilts":["p"]}
             ,
         },
         .{
