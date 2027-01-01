@@ -15,6 +15,7 @@ const git = @import("git.zig");
 const published = @import("published.zig");
 const each = @import("each.zig");
 const store = @import("store.zig");
+const select = @import("select.zig");
 const nuget_signature = @import("nuget_signature.zig");
 const prebuilt = @import("prebuilt.zig");
 const licenses = @import("licenses.zig");
@@ -743,11 +744,13 @@ fn bringTaken(builds: *Builds, where: Where) !takes.Lazy {
     // A tool is built as it ships.
     for (try builds.tools(where)) |tool| try takes.bring(tool.resolution, false, &lazy);
     const packages = builds.own.store;
-    try packages.fill(try builds.own.unpacked(if (where == .development) .development else .package));
+    var unpacked: std.ArrayList(select.Place.Remote) = .empty;
+    try unpacked.appendSlice(packages.a, try builds.own.unpacked(if (where == .development) .development else .package));
     // A tool's packages are copied, but for those with no manifest, which its copies still pin.
     for (try builds.tools(where)) |tool| for (try tool.resolution.unpacked(.package)) |remote| {
-        if (store.unnamed(remote.hash)) try packages.fill(&.{remote});
+        if (store.unnamed(remote.hash)) try unpacked.append(packages.a, remote);
     };
+    try packages.fill(unpacked.items);
     return lazy;
 }
 

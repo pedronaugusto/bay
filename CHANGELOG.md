@@ -6,8 +6,9 @@
 
 - Each package is unpacked once on a machine, where its file system makes copy-on-write clones (APFS; btrfs and xfs on
   Linux): bay keeps one copy in its data directory, made from Zig's archive of the package, and fills every project's
-  `zig-pkg` with clones of it, each hashed before Zig reads it. The files are the project's own to edit, and what is in a
-  `zig-pkg` already is left as it is. Elsewhere, and where that fails, Zig unpacks as before.
+  `zig-pkg`, and the folder bay reads packages from, with clones of it, each hashed before anything reads it. The files
+  are the project's own to edit, and what is in a `zig-pkg` already is left as it is. Elsewhere, and where that fails,
+  each is unpacked there as before.
 - A package's copy that filled no project for 14 days is removed when bay adds another, and `bay clean --global` removes
   them all, named with their size.
 - `bay new` writes a `.gitignore` with `.zig-cache/`, `zig-out/` and `zig-pkg/`, so a first `git add` takes none of them,

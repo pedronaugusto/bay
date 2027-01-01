@@ -264,6 +264,47 @@ test "an upstream with no manifest is known by its key and tag: outdated compare
     try std.testing.expect(std.mem.find(u8, audit.stderr, "no version to match advisories against: blob (its URL names no tag)") != null);
 }
 
+test "a build, a fetch and a vendoring each fill zig-pkg from the machine's one copy of a package, and so does bay what it reads" {
+    // The tests' own disk makes clones there (APFS); elsewhere it need not.
+    if (@import("builtin").target.os.tag != .macos) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.package("lib", "lib", "0.1.0", "", &.{}, "pub const lib = true;");
+    // No manifest: only Zig reads it, and only from zig-pkg.
+    try f.tmp.dir.createDirPath(f.io, "plain");
+    try f.write("plain", "said", "plain");
+    const lib = try f.pin("lib", "lib");
+    const plain = try f.pin("plain", "plain");
+    try f.package("app", "app", "0.1.0", try f.a.print("{s} {s}", .{ lib, plain }), &.{}, "");
+    try f.write("app", "build.zig",
+        \\const std = @import("std");
+        \\pub fn build(b: *std.Build) void {
+        \\    _ = b.dependency("lib", .{}).module("lib");
+        \\    b.getInstallStep().dependOn(&b.addInstallFile(b.dependency("plain", .{}).path("said"), "said").step);
+        \\}
+        \\
+    );
+    const Held = struct { hash: []const u8, file: []const u8 };
+    const held = [_]Held{ .{ .hash = hashIn(lib), .file = "src/root.zig" }, .{ .hash = hashIn(plain), .file = "said" } };
+    for ([_][]const u8{ "build", "fetch", "vendor" }) |command| {
+        try f.tmp.dir.deleteTree(f.io, "app/zig-pkg");
+        try std.testing.expect(succeeded(try f.bay("app", &.{command})));
+        for (held) |one| std.testing.expect(try f.cloned("app/zig-pkg", one.hash, one.file)) catch |err| {
+            std.debug.print("bay {s} left {s} to Zig\n", .{ command, one.hash });
+            return err;
+        };
+    }
+    try std.testing.expect(try f.cloned("app/.zig-cache/bay/packages", held[0].hash, held[0].file));
+}
+
+/// The hash in `pin`, a dependency entry of the fixture's.
+fn hashIn(pin: []const u8) []const u8 {
+    const at = std.mem.find(u8, pin, ".hash = \"").? + ".hash = \"".len; // safe: `Fixture.pin` writes one
+    return pin[at..][0..std.mem.findScalar(u8, pin[at..], '"').?]; // safe: and closes it
+}
+
 test "a dependency's lazy pin with no manifest is never fetched: the development build configures, fetches and vendors without it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

@@ -664,8 +664,9 @@ every package below the graph, lazy ones included, for a bundle any host builds 
 A package that commits what it vendors takes `zig-pkg/` out of its `.gitignore`.
 
 On macOS (APFS) and on Linux with btrfs or xfs, bay unpacks a package once on a machine, in
-its data directory, and fills each project's `zig-pkg` from there with copy-on-write clones:
-many checkouts of a project share the disk blocks of their packages. The files are each
+its data directory, and fills each project's `zig-pkg`, and the folder it reads packages from
+itself (`.zig-cache/bay/packages`), from there with copy-on-write clones: many checkouts of a
+project share the disk blocks of their packages. The files are each
 project's own, so one may be edited there and no other project sees it. A copy that filled no
 project for 14 days is removed when bay adds another. Elsewhere Zig unpacks each, as ever.
 

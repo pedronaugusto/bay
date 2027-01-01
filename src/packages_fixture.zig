@@ -71,6 +71,8 @@ pub const Packages = struct {
     pub fn stored(p: *Packages) !*store.Store {
         const unpacked = try std.Io.Dir.path.join(p.a, &.{ try p.path("app"), store.unpacked_directory });
         const made = try p.a.create(store.Store);
+        const filling = try p.a.create(store.Filling);
+        filling.* = .{};
         made.* = .{
             .io = p.io,
             .a = p.a,
@@ -79,6 +81,7 @@ pub const Packages = struct {
             .directories = try p.a.dupe([]const u8, &.{ try p.path("app/zig-pkg"), unpacked }),
             .global = try p.path("global"),
             .unpacked = unpacked,
+            .filling = filling,
             .network = try .read(p.io, &p.environ),
         };
         return made;

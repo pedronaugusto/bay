@@ -581,10 +581,13 @@ fn windowOf(io: Io, file: Io.File) !struct { size: usize, block: usize } {
 /// The largest xz dictionary bay decodes, as `zstd_window_max`: xz's own presets reach 64 MiB.
 pub const xz_dictionary_max: u64 = 128 << 20;
 
+/// What an extraction fails with: the archive's faults and the disk's.
+pub const ExtractError = hold.Extract.Error;
+
 /// Extracts the tar `input` gives into `dir` under hold's hostile-input rules: names kept
 /// inside, links only where they stay inside, no devices, permissions as Python's `data`
 /// filter leaves them. Zig's own archives (a toolchain, a package Zig keeps) are read so.
-pub fn extractTar(io: Io, a: std.mem.Allocator, dir: Io.Dir, input: *Io.Reader, diagnostic: ?*hold.Diagnostic) hold.Extract.Error!void {
+pub fn extractTar(io: Io, a: std.mem.Allocator, dir: Io.Dir, input: *Io.Reader, diagnostic: ?*hold.Diagnostic) ExtractError!void {
     var buffer: [16 * 1024]u8 = undefined;
     var tar: hold.tar.Reader = .init(a, input, &buffer, .{ .diagnostic = diagnostic });
     defer tar.deinit();

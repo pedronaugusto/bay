@@ -261,6 +261,9 @@ test "a build brings the prebuilts it takes: one not lazy before it runs, a lazy
     try std.testing.expect(succeeded(asking));
     try std.testing.expect(std.mem.find(u8, asking.stderr, "from the one asked for") != null);
     try std.testing.expect(asked.kept(&f));
+    // Where the tests' own disk makes clones, both are the machine's one copy of each.
+    if (@import("builtin").target.os.tag == .macos) for ([_]Published{ always, asked }) |published|
+        try std.testing.expect(try f.cloned("app/zig-pkg", published.hash, "lib/data.zig"));
 }
 
 test "a development build brings the prebuilts its tools are built from, a lazy one only when a tool's configuration asks for it, and the package's build none of them" {

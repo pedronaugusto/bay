@@ -100,12 +100,23 @@ so a machine with many clones and worktrees held each package as many times.
   a tree's files may be anything by now. And it is never trusted for being there: each clone is hashed as Zig hashes a
   package, in the tree, before it takes its name. Hashing reads the files once, less than the unpacking it saves. A copy
   someone edited, or that is half gone, is so found at its next use, and made again.
+- **bay's own reading folder, `.zig-cache/bay/packages`, is filled the same way**, so a package bay reads costs no blocks
+  there either. It stays a folder of its own: selection reads revisions no build takes, and `bay outdated` and
+  `bay upgrade` read candidates, and in `zig-pkg` those would be files of a package that commits what it vendors.
 - What Zig has no archive of is left to Zig, and so is every lazy package it would have had to fetch: what a build finds in
   `zig-pkg` is what it found before.
-- A package is put together as `zig-pkg/.tmp-bay` and a copy as `<hash>.partial`, and renamed when whole. In the tree the
-  rename replaces nothing. What a killed bay left goes at the next fill.
+- A package is put together in a folder of a random name, `.tmp-bay-<random>`, beside the one it is then given, and
+  a copy as `<hash>.partial` under its lock; each is renamed when whole. In a tree the rename replaces nothing. The random
+  name is what keeps two bays in one tree apart: the tree's lock is a file in `.zig-cache`, which a person may remove
+  while a bay works. What a killed bay left in a tree goes at a later run there, once it is a day old, whether or not a
+  package is lacking; a half made copy goes when the copy is next made.
+- **An archive that is not its package is told from a machine that fails.** A damaged archive, or one with other content,
+  is named with what is wrong with it, and the other packages are still filled. A full disk, or a folder one may not write
+  to, is said as that, and no archive is called bad for it. An archive with a link that leads out of the package is left
+  to Zig without a word, since Zig takes it.
 - **Each copy has a lock**, `<hash>.lock`, held while the copy is made, cloned from or removed: a second bay that wants it
-  waits, then finds it. A bay holds one of them at a time, and its tree's before it, so two never wait for each other.
+  waits, then finds it. A bay holds one of them at a time, and its tree's store lock before it, so two never wait for
+  each other.
   `bay clean --global` needs `use.lock`, which every bay at work shares. Should a copy go all the same, by hand, while a
   tree is filled from it, the clone does not hash to its name.
 - **A copy that filled no tree for 14 days goes** when bay adds another. The time of its last use is its lock file's,
@@ -116,7 +127,7 @@ so a machine with many clones and worktrees held each package as many times.
   stops nothing: the others still go, and the tree is filled.
 - **Where the disk makes no clones there is no copy**, as a second whole one would save nothing: a small file is cloned
   first to learn it. There, and on Windows, FreeBSD and NetBSD, Zig unpacks as it does without bay. So it does after any
-  failure here, which bay names in a line and which fails no command.
+  failure here, which bay names in one line for the whole run and which fails no command.
 
 ## Workspaces and overrides
 
