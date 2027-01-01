@@ -663,12 +663,13 @@ only another host's build asks for is not fetched; `bay vendor --all-hosts` fetc
 every package below the graph, lazy ones included, for a bundle any host builds from.
 A package that commits what it vendors takes `zig-pkg/` out of its `.gitignore`.
 
-On macOS (APFS) and on Linux with btrfs or xfs, bay unpacks a package once on a machine, in
+Where the file system makes copy-on-write clones, bay unpacks a package once on a machine, in
 its data directory, and fills each project's `zig-pkg`, and the folder it reads packages from
-itself (`.zig-cache/bay/packages`), from there with copy-on-write clones: many checkouts of a
-project share the disk blocks of their packages. The files are each
-project's own, so one may be edited there and no other project sees it. A copy that filled no
-project for 14 days is removed when bay adds another. Elsewhere Zig unpacks each, as ever.
+itself (`.zig-cache/bay/packages`), from there with clones: many checkouts of a project share
+the disk blocks of their packages. The files are each project's own, so one may be edited there
+and no other project sees it. A copy that filled no project for 14 days is removed when bay adds
+another. The clones were run on macOS, on APFS. On Linux bay asks the file system for one, and
+where it gets none, there or elsewhere, it leaves the unpacking to Zig.
 
 ## Commands
 

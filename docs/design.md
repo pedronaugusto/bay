@@ -93,9 +93,9 @@ Zig 0.17 unpacks every package into each project's own `zig-pkg`, lazy ones no b
 so a machine with many clones and worktrees held each package as many times.
 
 - bay keeps one unpacked copy of each package, `packages/<hash>` in its data directory, and fills a tree's `zig-pkg` from
-  it by copy-on-write clones: `clonefile` on APFS, `FICLONE` on btrfs and xfs, through airlock. The trees share the blocks
-  of what none of them changed. The files are each tree's own: no links and no hard links, since a person may edit what is
-  in `zig-pkg`, and the edit must reach nothing else.
+  it by copy-on-write clones, through airlock: `clonefile` on macOS, run on APFS, and on Linux `FICLONE`, by which bay
+  asks the file system for one. The trees share the blocks of what none of them changed. The files are each tree's own: no
+  links and no hard links, since a person may edit what is in `zig-pkg`, and the edit must reach nothing else.
 - **A copy is made only from Zig's archive** (`p/<hash>.tar.gz`), never from a tree: Zig does not hash `zig-pkg` again, so
   a tree's files may be anything by now. And it is never trusted for being there: each clone is hashed as Zig hashes a
   package, in the tree, before it takes its name. Hashing reads the files once, less than the unpacking it saves. A copy
