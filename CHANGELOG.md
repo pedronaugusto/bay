@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Each package is unpacked once on a machine, where its file system makes copy-on-write clones (APFS; btrfs and xfs on
+  Linux): bay keeps one copy in its data directory, made from Zig's archive of the package, and fills every project's
+  `zig-pkg` with clones of it, each hashed before Zig reads it. The files are the project's own to edit, and what is in a
+  `zig-pkg` already is left as it is. Elsewhere, and where that fails, Zig unpacks as before.
+- A package's copy that filled no project for 14 days is removed when bay adds another, and `bay clean --global` removes
+  them all, named with their size.
+
 ## [0.6.0] - 2027-01-01
 
 ### Breaking
@@ -14,12 +23,6 @@
 - `.retracted` takes a range and a reason: `"0.4.0 - 0.4.3: a write past 4 GiB is lost"`. `bay outdated` and `bay audit`
   say the reason, in their JSON too. A bay up to 0.5.5 passes over such an entry, so a version that every bay is to
   avoid is also listed alone. `bay release` refuses an entry that is no version, range or either with a reason.
-- Each package is unpacked once on a machine, where its file system makes copy-on-write clones (APFS; btrfs and xfs on
-  Linux): bay keeps one copy in its data directory, made from Zig's archive of the package, and fills every project's
-  `zig-pkg` with clones of it, each hashed before Zig reads it. The files are the project's own to edit, and what is in a
-  `zig-pkg` already is left as it is. Elsewhere, and where that fails, Zig unpacks as before.
-- A package's copy that filled no project for 14 days is removed when bay adds another, and `bay clean --global` removes
-  them all, named with their size.
 
 ### Changed
 
