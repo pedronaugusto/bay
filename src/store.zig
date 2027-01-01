@@ -14,13 +14,10 @@ const say = @import("say.zig");
 const git = @import("git.zig");
 const fetch_source = @import("fetch.zig");
 const prebuilt = @import("prebuilt.zig");
-const tree = @import("tree.zig");
-const archive_ = @import("archive.zig");
+const copies = @import("copies.zig");
 const aegis = @import("aegis");
-const warp = @import("warp");
 const dirs = @import("dirs.zig");
 const scratchManifest = @import("root.zig").scratchManifest;
-const zig_store = @import("zig_store.zig");
 const policy = @import("policy.zig");
 const refs = @import("remote.zig");
 
@@ -43,6 +40,8 @@ pub const Store = struct {
     cloak: ?nuget_signature.Cloak = null,
     /// Package directories by hash, once found.
     found: std.array_hash_map.String([]const u8) = .empty,
+    /// Whether `fill` still tries: it ends where the disk makes no clones, and at a failure.
+    filling: enum { on, ended } = .on,
     /// How the network is reached (network.zig).
     network: network.Settings,
     /// What the package bay runs in lets in, whichever root is resolved for it.
@@ -304,17 +303,44 @@ pub const Store = struct {
     /// project's zig-pkg, or kept in Zig's cache as its archive (`p/<hash>.tar.gz`, the one
     /// form Zig 0.17 keeps a package in there).
     pub fn withZig(store: *Store, hash: []const u8) !bool {
-        const places = [_][]const u8{
-            try std.Io.Dir.path.join(store.a, &.{ store.directories[0], hash }),
-            try std.Io.Dir.path.join(store.a, &.{ store.global, "p", try store.a.print("{s}.tar.gz", .{hash}) }),
+        return try store.inTree(hash) or try store.archived(hash);
+    }
+
+    fn inTree(store: *Store, hash: []const u8) !bool {
+        return copies.present(store.io, try std.Io.Dir.path.join(store.a, &.{ store.directories[0], hash }));
+    }
+
+    fn archived(store: *Store, hash: []const u8) !bool {
+        return copies.present(store.io, try std.Io.Dir.path.join(store.a, &.{ store.global, "p", try store.a.print("{s}.tar.gz", .{hash}) }));
+    }
+
+    /// Fills the project's zig-pkg with those of `remotes` it lacks and Zig keeps archived, from the
+    /// machine's one copy of each (copies.zig), before a Zig that would unpack them there runs: it
+    /// reads zig-pkg first. What is there already stays as it is. It changes what the disk holds
+    /// twice, never what a build takes: where the disk makes no clones, and where this fails, which
+    /// is said, the rest of this run's packages are Zig's to unpack.
+    pub fn fill(store: *Store, remotes: []const select.Place.Remote) !void {
+        if (!copies.supported or store.filling == .ended) return;
+        store.filled(remotes) catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => |e| return e,
+            error.CloneUnsupported => store.filling = .ended,
+            else => {
+                store.filling = .ended;
+                try say.note(store.io, "bay could not fill {s} from its own copies of the packages ({t}): Zig unpacks them there itself", .{ store.directories[0], err });
+            },
         };
-        for (places) |place| {
-            if (Io.Dir.cwd().access(store.io, place, .{})) |_| return true else |err| switch (err) {
-                error.FileNotFound => {},
-                else => |e| return e,
-            }
-        }
-        return false;
+    }
+
+    fn filled(store: *Store, remotes: []const select.Place.Remote) !void {
+        var hashes: std.ArrayList([]const u8) = .empty;
+        for (remotes) |remote| if (!try store.inTree(remote.hash) and try store.archived(remote.hash)) try hashes.append(store.a, remote.hash);
+        if (hashes.items.len == 0) return;
+        // No home, and so nowhere to keep them.
+        const data = try dirs.known(store.a, store.environ) orelse return;
+        const held = try store.lock();
+        defer held.close(store.io);
+        const machine: copies.Copies = .{ .io = store.io, .a = store.a, .global = store.global, .directory = try std.Io.Dir.path.join(store.a, &.{ data, copies.directory_name }) };
+        try machine.fill(store.directories[0], hashes.items);
     }
 
     /// The package's store lock, held: `packages.lock` beside the unpacked packages. The system
@@ -340,40 +366,12 @@ pub const Store = struct {
     /// place and then renamed, so no reader sees half a package; null when Zig
     /// has no archive of it.
     fn unpack(store: *Store, hash: []const u8) !?[]const u8 {
-        const io = store.io;
-        const archive_path = try std.Io.Dir.path.join(store.a, &.{ store.global, "p", try store.a.print("{s}.tar.gz", .{hash}) });
-        const archive = Io.Dir.cwd().openFile(io, archive_path, .{}) catch |err| switch (err) {
-            error.FileNotFound => return null,
-            else => |e| return e,
-        };
-        defer archive.close(io);
         const destination = try std.Io.Dir.path.join(store.a, &.{ store.unpacked, hash });
-        const partial = try store.a.print("{s}.partial", .{destination});
-        try Io.Dir.cwd().deleteTree(io, partial);
-        try Io.Dir.cwd().createDirPath(io, partial);
-        var out = try Io.Dir.cwd().openDir(io, partial, .{});
-        defer out.close(io);
-        var buffer: [16 * 1024]u8 = undefined;
-        var reader = intake.reader(archive, io, &buffer);
-        const options: warp.Inflate.Options = .{ .accept = .gzip };
-        var decompress = warp.Inflate.Reader.init(&reader.interface, try store.a.alloc(u8, options.windowLen() + 4096), options) catch |err| switch (err) {
-            error.InvalidOptions, error.BufferTooSmall => aegis.assert.never("gzip at the default window, in a buffer of its length and the reader's 4 KiB"),
+        return switch (try copies.unpack(store.io, store.a, store.global, hash, destination)) {
+            .none => null,
+            .placed => destination,
+            .refused => |why| try say.fail(store.io, "{s}", .{why}),
         };
-        archive_.extractTar(io, store.a, out, &decompress.interface, null) catch |err| switch (err) {
-            error.ReadFailed => if (reader.err) |cause| return cause else try say.fail(io, "{s} did not unpack: {t}", .{ archive_path, decompress.err() orelse err }),
-            else => try say.fail(io, "{s} did not unpack: {t}", .{ archive_path, err }),
-        };
-        // An archive holding one directory holds the package in it: `<hash>/`, as Zig keeps one.
-        const root = if (try zig_store.onlyDirectory(io, store.a, partial)) |top| try std.Io.Dir.path.join(store.a, &.{ partial, top }) else partial;
-        // Hashed again, as every build that reads it hashes it: an entry whose content is not
-        // its name (`zig fetch` of an archive under one top directory keeps one so) is named
-        // here, never left for each build to refuse.
-        const held = zig_store.hashTree(io, store.a, root) catch |err| try say.fail(io, "{s} holds no package Zig can hash ({t}): remove it, and bay fetches the pin again", .{ archive_path, err });
-        if (!std.mem.eql(u8, held.hash, hash)) try say.fail(io, "{s} holds a package whose content hashes to {s}, not {s}, its name: every build that reads it refuses the pin. Remove it, and bay fetches the pin again", .{ archive_path, held.hash, hash });
-        try tree.markExecutables(io, store.a, root);
-        try dirs.settle(io, root, destination);
-        if (root.len != partial.len) try Io.Dir.cwd().deleteTree(io, partial);
-        return destination;
     }
 };
 
@@ -514,6 +512,60 @@ test "Zig finds a package unpacked in the project's zig-pkg or kept as its archi
     try tmp.dir.deleteFile(io, "global/p/" ++ hash ++ ".tar.gz");
     try tmp.dir.createDirPath(io, "zig-pkg/" ++ hash);
     try std.testing.expect(try store.withZig(hash));
+}
+
+test "a project's zig-pkg is filled with what it lacks and Zig keeps, an edited package left as it is, and a failure stops nothing" {
+    if (!copies.supported) return error.SkipZigTest;
+    const zig_store = @import("zig_store.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("XDG_DATA_HOME", try std.Io.Dir.path.join(a, &.{ root, "data" }));
+    const global = try std.Io.Dir.path.join(a, &.{ root, "global" });
+    var remotes: [3]select.Place.Remote = undefined;
+    for (remotes[0..2], [_][]const u8{ "one", "two" }) |*remote, text| {
+        const from = try std.Io.Dir.path.join(a, &.{ root, "made", text });
+        try tmp.dir.createDirPath(io, try a.print("made/{s}", .{text}));
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("made/{s}/said", .{text}), .data = text });
+        const named = try zig_store.hashTree(io, a, from);
+        try zig_store.place(io, a, global, from, named.hash);
+        remote.* = .{ .url = "https://example.invalid/package.tar.gz", .hash = named.hash };
+    }
+    // One Zig does not have: filling brings nothing from anywhere.
+    remotes[2] = .{ .url = "https://example.invalid/package.tar.gz", .hash = "N-V-nowhere" };
+    const edited = try a.print("zig-pkg/{s}", .{remotes[1].hash});
+    try tmp.dir.createDirPath(io, edited);
+    try tmp.dir.writeFile(io, .{ .sub_path = try a.print("{s}/said", .{edited}), .data = "edited" });
+    var store: Store = .{
+        .io = io,
+        .a = a,
+        .zig = "zig",
+        .environ = &environ,
+        .directories = &.{ try std.Io.Dir.path.join(a, &.{ root, "zig-pkg" }), try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }) },
+        .global = global,
+        .unpacked = try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }),
+        .network = .{},
+    };
+    // bay's data is where a file is: said, and what is missing is left for Zig.
+    try tmp.dir.writeFile(io, .{ .sub_path = "data", .data = "" });
+    try store.fill(&remotes);
+    try std.testing.expect(store.filling == .ended);
+    try std.testing.expect(!try store.inTree(remotes[0].hash));
+    try tmp.dir.deleteFile(io, "data");
+    store.filling = .on;
+    try store.fill(&remotes);
+    // A disk with no clones: Zig unpacks there.
+    if (store.filling == .ended) return error.SkipZigTest;
+    try std.testing.expect(try zig_store.holds(io, a, try std.Io.Dir.path.join(a, &.{ store.directories[0], remotes[0].hash }), remotes[0].hash));
+    try std.testing.expectEqualStrings("edited", try tmp.dir.readFileAlloc(io, try a.print("{s}/said", .{edited}), a, .limited(64)));
+    try std.testing.expect(!try store.inTree(remotes[2].hash));
+    // Nothing was made of the package the project had already.
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try a.print("data/bay/packages/{s}", .{remotes[1].hash}), .{}));
 }
 
 test "a package Zig fetches for the store is named as its fetch starts, and stopped, named, at its last try's deadline" {
