@@ -419,6 +419,28 @@ test "bay names its version, the one its manifest gives" {
     }
 }
 
+test "a new package's .gitignore names what Zig and bay write in it, and init leaves one that is there alone" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    const names = ".zig-cache/\nzig-out/\nzig-pkg/\n";
+    try std.testing.expect(succeeded(try f.bay(".", &.{ "new", "fresh" })));
+    try std.testing.expectEqualStrings(names, try f.tmp.dir.readFileAlloc(f.io, "fresh/.gitignore", f.a, .limited(1 << 10)));
+    // What a newcomer's first `git add` takes once the package was built.
+    for ([_][]const u8{ ".zig-cache/o/made", "zig-out/bin/made", "zig-pkg/fetched" }) |made| try f.write("fresh", made, "");
+    _ = try git(&f, "fresh", &.{ "init", "--quiet", "--initial-branch=main" });
+    _ = try git(&f, "fresh", &.{ "add", "--all" });
+    try std.testing.expectEqualStrings(".gitignore\nbuild.zig\nbuild.zig.zon\nsrc/main.zig\nsrc/root.zig", std.mem.trim(u8, try git(&f, "fresh", &.{"ls-files"}), "\r\n"));
+    try f.application("own", "", &.{}, "pub fn main() void {}");
+    try f.write("own", ".gitignore", "notes/\n");
+    try std.testing.expect(succeeded(try f.bay("own", &.{"init"})));
+    try std.testing.expectEqualStrings("notes/\n", try f.tmp.dir.readFileAlloc(f.io, "own/.gitignore", f.a, .limited(1 << 10)));
+    try f.application("bare", "", &.{}, "pub fn main() void {}");
+    try std.testing.expect(succeeded(try f.bay("bare", &.{"init"})));
+    try std.testing.expectEqualStrings(names, try f.tmp.dir.readFileAlloc(f.io, "bare/.gitignore", f.a, .limited(1 << 10)));
+}
+
 test "bay writes its manual: a command's page, or every page into a directory as man finds them" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

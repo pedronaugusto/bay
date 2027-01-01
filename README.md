@@ -71,7 +71,8 @@ bay update                                             # library to its newest v
 ```
 
 An existing package adopts bay with `bay init` at its root, which adds an empty
-`.dev_dependencies` and a `dev` function and changes nothing else. Move a tool out of
+`.dev_dependencies`, a `dev` function and, where there is no `.gitignore`, one that names
+`.zig-cache/`, `zig-out/` and `zig-pkg/`, and changes nothing else. Move a tool out of
 `.dependencies` with `bay remove <name>` and `bay add --tool <url>`, and its steps
 from `build` into `dev`. Projects that depend on yours never see the difference.
 
@@ -660,6 +661,7 @@ the graph reads, and every package the builds take on this host, into the projec
 network, so the project resolves and builds with no remote reachable. A lazy package
 only another host's build asks for is not fetched; `bay vendor --all-hosts` fetches
 every package below the graph, lazy ones included, for a bundle any host builds from.
+A package that commits what it vendors takes `zig-pkg/` out of its `.gitignore`.
 
 On macOS (APFS) and on Linux with btrfs or xfs, bay unpacks a package once on a machine, in
 its data directory, and fills each project's `zig-pkg` from there with copy-on-write clones:
@@ -671,7 +673,7 @@ project for 14 days is removed when bay adds another. Elsewhere Zig unpacks each
 
 | Command | Does |
 | --- | --- |
-| `bay new <name>` | A new package in a new directory: `zig init`, then the empty dev list and a `dev` function |
+| `bay new <name>` | A new package in a new directory: `zig init`, then the empty dev list, a `dev` function and a `.gitignore` |
 | `bay init` | The same for the package here, adding only what is missing |
 | `bay build [args]` | `zig build` of the package, the arguments passed on as given |
 | `bay <step> [args]` | The step from the package's build, or else its development build |

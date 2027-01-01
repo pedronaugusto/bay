@@ -10,6 +10,8 @@
   `zig-pkg` already is left as it is. Elsewhere, and where that fails, Zig unpacks as before.
 - A package's copy that filled no project for 14 days is removed when bay adds another, and `bay clean --global` removes
   them all, named with their size.
+- `bay new` writes a `.gitignore` with `.zig-cache/`, `zig-out/` and `zig-pkg/`, so a first `git add` takes none of them,
+  and `bay init` writes it where there is none.
 
 ### Changed
 

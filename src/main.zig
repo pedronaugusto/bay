@@ -322,7 +322,7 @@ const Man = struct {
 const New = struct {
     name: []const u8,
     pub const spec: ensign.Spec(@This()) = .{
-        .about = "A new package in a new directory: zig init, then the empty dev list and a `dev` function",
+        .about = "A new package in a new directory: zig init, then the empty dev list, a `dev` function and a `.gitignore`",
         .options = .{ .name = .{ .positional = true, .hint = .directory } },
     };
 };
@@ -1602,9 +1602,13 @@ const dev_function =
     \\
 ;
 
+/// What git passes over in a package: what Zig and bay write there.
+const ignored = ".zig-cache/\nzig-out/\nzig-pkg/\n";
+
 /// `bay init`: the package here becomes a bay package. Where there is none yet,
-/// Zig's own template makes one; then the empty dev list and a `dev` function,
-/// each only when it is missing. Inside a package but not at its root, nothing.
+/// Zig's own template makes one; then the empty dev list, a `dev` function and a
+/// `.gitignore`, each only when it is missing. Inside a package but not at its root,
+/// nothing.
 fn initCommand(io: Io, a: std.mem.Allocator, zig: []const u8) !u8 {
     const here = try Io.Dir.cwd().realPathFileAlloc(io, ".", a);
     if (Io.Dir.cwd().access(io, "build.zig.zon", .{})) |_| {} else |err| switch (err) {
@@ -1654,6 +1658,11 @@ fn prepare(io: Io, a: std.mem.Allocator, zig: []const u8, path: []const u8) !u8 
     };
     if (std.mem.find(u8, build, "pub fn dev(") == null) {
         _ = try airlock.writeFile(io, dir, "build.zig", try std.mem.concat(a, u8, &.{ build, dev_function }), .{});
+    }
+    // A `.gitignore` that is a link is the package's own too, wherever it leads.
+    if (dir.access(io, ".gitignore", .{ .follow_symlinks = false })) |_| {} else |missing| {
+        if (missing != error.FileNotFound) return missing;
+        _ = try airlock.writeFile(io, dir, ".gitignore", ignored, .{});
     }
     try say.note(io, "{s} is ready; bay add --dev <url> pins a library its tests compile against, bay add --tool <url> a program or build helper its development runs, bay <step> runs its steps", .{path});
     return 0;
