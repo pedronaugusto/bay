@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Breaking
 
 - bay is on strand 0.21 and ensign 0.7: a program that uses either beside bay's modules moves to it. Migration: pin the
@@ -15,7 +17,9 @@
 
 ### Changed
 
-- Pins ensign 0.7.0, strand 0.21.0 and hold 0.6.0.
+- The `zig_store` module takes hold, whose tar writer writes what it keeps. Nothing changes for a build that has the module
+  from bay's own.
+- Pins ensign 0.7.0, strand 0.21.0 and hold 0.6.1; developed on preflight 0.28.1.
 
 ## [0.5.5] - 2026-12-29
 
@@ -815,7 +819,8 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/pedronaugusto/bay/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/pedronaugusto/bay/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/pedronaugusto/bay/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/pedronaugusto/bay/compare/v0.5.2...v0.5.3
