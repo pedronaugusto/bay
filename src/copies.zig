@@ -68,7 +68,11 @@ pub const Copies = struct {
         const outcome = copies.fillEach(packages, staging, hashes);
         // What a cancel leaves goes at the next fill, as what a kill leaves does.
         if (outcome) |_| {} else |err| if (err == error.Canceled) return err;
-        try Io.Dir.cwd().deleteTree(copies.io, staging);
+        // So does what cannot be removed now, which changes nothing of what was filled.
+        Io.Dir.cwd().deleteTree(copies.io, staging) catch |err| switch (err) {
+            error.Canceled => |e| return e,
+            else => try say.note(copies.io, "bay could not remove {s} ({t}): it tries again when it next fills that folder", .{ staging, err }),
+        };
         return outcome;
     }
 
@@ -154,7 +158,8 @@ pub const Copies = struct {
     /// keeps none, or one that is not that package, said, which Zig then judges. The caller holds
     /// its lock.
     fn make(copies: Copies, hash: []const u8) !bool {
-        try copies.discard(hash);
+        var at = try copies.pathOf(hash);
+        try copies.discard(hash, &at);
         switch (try unpack(copies.io, copies.a, copies.global, hash, try copies.pathOf(hash))) {
             .none => return false,
             .placed => return true,
@@ -167,37 +172,70 @@ pub const Copies = struct {
 
     /// Removes the copy of `hash`, and what an unpacking of it that stopped left: under another
     /// name first, so what has a package's name is never a part of it. The caller holds its lock.
-    fn discard(copies: Copies, hash: []const u8) !void {
+    /// Where it fails, `at` is the path it failed on.
+    fn discard(copies: Copies, hash: []const u8, at: *[]const u8) !void {
         const copy = try copies.pathOf(hash);
         const going = try copies.a.print("{s}" ++ partial_ending, .{copy});
+        at.* = going;
         try Io.Dir.cwd().deleteTree(copies.io, going);
+        at.* = copy;
         dirs.settle(copies.io, copy, going) catch |err| switch (err) {
             error.FileNotFound => return,
             else => |e| return e,
         };
+        at.* = going;
         try Io.Dir.cwd().deleteTree(copies.io, going);
     }
 
     /// Removes each copy that filled no tree for `kept_unused`, and what an unpacking that stopped
-    /// left as long ago. One whose lock another bay holds is in use. The caller holds none.
+    /// left as long ago. The caller holds no copy's lock. What cannot be removed is said, in one
+    /// note, and tried again when the next copy is added: it stops neither the others' removal nor
+    /// a fill.
     fn removeUnused(copies: Copies) !void {
+        var stuck: std.ArrayList([]const u8) = .empty;
+        const hashes: []const []const u8 = copies.kept() catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => |e| return e,
+            else => none: {
+                try stuck.append(copies.a, try copies.a.print("{s} ({t})", .{ copies.directory, err }));
+                break :none &.{};
+            },
+        };
+        for (hashes) |hash| {
+            var at = try copies.pathOf(hash);
+            copies.removeIfUnused(hash, &at) catch |err| switch (err) {
+                error.Canceled, error.OutOfMemory => |e| return e,
+                else => try stuck.append(copies.a, try copies.a.print("{s} ({t})", .{ at, err })),
+            };
+        }
+        if (stuck.items.len != 0) try say.note(copies.io, "bay could not remove packages' copies that fill no project any more: {s}", .{try std.mem.join(copies.a, ", ", stuck.items)});
+    }
+
+    /// The hash of each copy there is, whole or not.
+    fn kept(copies: Copies) ![]const []const u8 {
         const io = copies.io;
         var dir = try Io.Dir.cwd().openDir(io, copies.directory, .{ .iterate = true });
         defer dir.close(io);
-        // Read before any is removed.
-        var names: std.ArrayList([]const u8) = .empty;
+        var hashes: std.array_hash_map.String(void) = .empty;
         var entries = dir.iterate();
-        while (try entries.next(io)) |entry| if (entry.kind == .directory) try names.append(copies.a, try copies.a.dupe(u8, entry.name));
-        for (names.items) |name| {
-            const hash = std.mem.cutSuffix(u8, name, partial_ending) orelse name;
-            const held = copies.lock(hash, .now) catch |err| switch (err) {
-                error.WouldBlock => continue,
-                else => |e| return e,
-            };
-            defer held.close(io);
-            const unused = (try held.stat(io)).mtime.durationTo(Io.Clock.real.now(io));
-            if (unused.nanoseconds > kept_unused.nanoseconds) try copies.discard(hash);
+        while (try entries.next(io)) |entry| {
+            if (entry.kind != .directory) continue;
+            const name = try copies.a.dupe(u8, entry.name);
+            try hashes.put(copies.a, std.mem.cutSuffix(u8, name, partial_ending) orelse name, {});
         }
+        return hashes.keys();
+    }
+
+    /// Removes the copy of `hash` if it filled no tree for `kept_unused`; one whose lock another bay
+    /// holds is in use. `at` is as `discard` sets it.
+    fn removeIfUnused(copies: Copies, hash: []const u8, at: *[]const u8) !void {
+        const io = copies.io;
+        const held = copies.lock(hash, .now) catch |err| switch (err) {
+            error.WouldBlock => return,
+            else => |e| return e,
+        };
+        defer held.close(io);
+        const unused = (try held.stat(io)).mtime.durationTo(Io.Clock.real.now(io));
+        if (unused.nanoseconds > kept_unused.nanoseconds) try copies.discard(hash, at);
     }
 
     /// The lock of the copy of `hash`, held. It stays when the copy goes: removed, one bay could hold

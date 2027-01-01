@@ -112,7 +112,8 @@ so a machine with many clones and worktrees held each package as many times.
   set at each fill. Age rather than a limit on the size: a copy's blocks are mostly shared with the trees filled from
   it, so the sizes of files say little of what a copy costs, while what piles up is releases nothing pins any more,
   which age finds with one look at one file each. One taken away too soon costs one unpacking. The lock files stay,
-  empty: removed, two bays could each hold one of the same name.
+  empty: removed, two bays could each hold one of the same name. A copy that cannot be removed is named with why, and
+  stops nothing: the others still go, and the tree is filled.
 - **Where the disk makes no clones there is no copy**, as a second whole one would save nothing: a small file is cloned
   first to learn it. There, and on Windows, FreeBSD and NetBSD, Zig unpacks as it does without bay. So it does after any
   failure here, which bay names in a line and which fails no command.

@@ -568,6 +568,73 @@ test "a project's zig-pkg is filled with what it lacks and Zig keeps, an edited 
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try a.print("data/bay/packages/{s}", .{remotes[1].hash}), .{}));
 }
 
+test "an old copy that cannot be removed stops neither the removal of the others nor the filling" {
+    if (!copies.supported) return error.SkipZigTest;
+    const zig_store = @import("zig_store.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("XDG_DATA_HOME", try std.Io.Dir.path.join(a, &.{ root, "data" }));
+    const global = try std.Io.Dir.path.join(a, &.{ root, "global" });
+    var remotes: [3]select.Place.Remote = undefined;
+    for (&remotes, [_][]const u8{ "stuck", "old", "added" }) |*remote, text| {
+        const from = try std.Io.Dir.path.join(a, &.{ root, "made", text });
+        try tmp.dir.createDirPath(io, try a.print("made/{s}/folder", .{text}));
+        try tmp.dir.writeFile(io, .{ .sub_path = try a.print("made/{s}/folder/said", .{text}), .data = text });
+        const named = try zig_store.hashTree(io, a, from);
+        try zig_store.place(io, a, global, from, named.hash);
+        remote.* = .{ .url = "https://example.invalid/package.tar.gz", .hash = named.hash };
+    }
+    var store: Store = .{
+        .io = io,
+        .a = a,
+        .zig = "zig",
+        .environ = &environ,
+        .directories = &.{ try std.Io.Dir.path.join(a, &.{ root, "zig-pkg" }), try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }) },
+        .global = global,
+        .unpacked = try std.Io.Dir.path.join(a, &.{ root, unpacked_directory }),
+        .network = .{},
+    };
+    try store.fill(remotes[0..2]);
+    // A disk with no clones: there are no copies to remove.
+    if (store.filling == .ended) return error.SkipZigTest;
+    const long_ago = Io.Clock.real.now(io).subDuration(copies.kept_unused).subDuration(.fromSeconds(60));
+    for (remotes[0..2]) |remote| {
+        const file = try tmp.dir.openFile(io, try a.print("data/bay/packages/{s}.lock", .{remote.hash}), .{ .mode = .read_write });
+        defer file.close(io);
+        try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = long_ago } });
+    }
+    // Nothing in a folder one may not write to can be removed, but by who may do anything.
+    const stuck = try a.print("data/bay/packages/{s}", .{remotes[0].hash});
+    const shut = try a.print("{s}/folder", .{stuck});
+    try tmp.dir.setFilePermissions(io, shut, .fromMode(0o500), .{});
+    const removed = tmp.dir.deleteFile(io, try a.print("{s}/said", .{shut}));
+    const filled = if (removed) |_| {} else |_| store.fill(remotes[2..]);
+    // Open again before anything is judged, so the test's directory can go.
+    for ([_][]const u8{ shut, try a.print("{s}.partial/folder", .{stuck}) }) |folder| {
+        tmp.dir.setFilePermissions(io, folder, .default_dir, .{}) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => |e| return e,
+        };
+    }
+    if (removed) |_| return error.SkipZigTest else |err| switch (err) {
+        error.AccessDenied, error.PermissionDenied => {},
+        else => |e| return e,
+    }
+    try filled;
+    try std.testing.expect(store.filling == .on);
+    try std.testing.expect(try zig_store.holds(io, a, try std.Io.Dir.path.join(a, &.{ store.directories[0], remotes[2].hash }), remotes[2].hash));
+    try tmp.dir.access(io, try a.print("{s}.partial/folder/said", .{stuck}), .{});
+    for ([_][]const u8{ "", ".partial" }) |ending| {
+        try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, try a.print("data/bay/packages/{s}{s}", .{ remotes[1].hash, ending }), .{}));
+    }
+}
+
 test "a package Zig fetches for the store is named as its fetch starts, and stopped, named, at its last try's deadline" {
     // A program that sleeps on the system's own shell.
     if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
