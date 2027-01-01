@@ -90,10 +90,14 @@ test "bay clean empties the package's cache or the machine's, and leaves the ins
     try std.testing.expect(succeeded(try f.bay("app", &.{"build"})));
     try std.testing.expect(succeeded(try f.bay("app", &.{ "install", "--prefix", try std.Io.Dir.path.join(f.a, &.{ f.root, "prefix" }) })));
     try f.write(try f.dataDir(&.{"history"}), "x.git/HEAD", "ref: refs/heads/main\n");
+    try f.write(try f.dataDir(&.{"packages"}), "x/file", "0123456789");
     try f.write(try f.dataDir(&.{"zig"}), "0.17.0/zig", "");
     const kept = try f.dataDir(&.{ "zig", @import("builtin").zig_version_string });
     try f.write(try f.dataDir(&.{"zig"}), @import("builtin").zig_version_string ++ "/mark", "");
-    try std.testing.expect(succeeded(try f.bay(".", &.{ "clean", "--global", "--zig" })));
+    const emptied = try f.bay(".", &.{ "clean", "--global", "--zig" });
+    try std.testing.expect(succeeded(emptied));
+    try std.testing.expect(std.mem.find(u8, emptied.stdout, "packages") != null);
+    try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try f.dataDir(&.{ "packages", "x" }), .{}));
     try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try f.dataDir(&.{ "history", "x.git" }), .{}));
     try std.testing.expectError(error.FileNotFound, f.tmp.dir.access(f.io, try f.dataDir(&.{ "zig", "0.17.0" }), .{}));
     try f.tmp.dir.access(f.io, try std.Io.Dir.path.join(f.a, &.{ kept, "mark" }), .{});
