@@ -11,6 +11,11 @@
 - A package's copy that filled no project for 14 days is removed when bay adds another, and `bay clean --global` removes
   them all, named with their size.
 
+### Changed
+
+- An entry bay keeps in Zig's package store is compressed by warp, which the `zig_store` module now imports beside aegis,
+  airlock and hold. The archive's bytes differ from before; the files in it and the package's hash do not.
+
 ## [0.6.0] - 2027-01-01
 
 ### Breaking

@@ -4,7 +4,7 @@ const airlock_build = @import("airlock");
 const zon = @import("build.zig.zon");
 
 /// The bay program: std, aegis, airlock, almanac, ensign, hold, strand and warp; the `changelog`
-/// module, std and aegis; and `zig_store`, aegis, airlock and hold. Its tests are its
+/// module, std and aegis; and `zig_store`, aegis, airlock, hold and warp. Its tests are its
 /// development build's (`bay test`).
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -25,6 +25,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "aegis", .module = b.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis") },
         .{ .name = "airlock", .module = b.dependency("airlock", .{ .target = target, .optimize = optimize }).module("airlock") },
         .{ .name = "hold", .module = b.dependency("hold", .{ .target = target, .optimize = optimize }).module("hold") },
+        .{ .name = "warp", .module = b.dependency("warp", .{ .target = target, .optimize = optimize }).module("warp") },
     } });
 }
 

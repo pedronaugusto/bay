@@ -25,7 +25,8 @@
             .hash = "hold-0.6.2-jtBieiS_DQABs9OShthP_dRNW2JVXtwQ4mHPEhxypg3o",
         },
 
-        // The gzip, xz and zstd archives bay unpacks, and the CRC-32 in a package's fingerprint.
+        // The gzip, xz and zstd archives bay unpacks, the gzip it keeps a package in, and the CRC-32 in a
+        // package's fingerprint.
         .warp = .{
             .url = "git+https://github.com/pedronaugusto/warp?ref=v0.8.0#7aaeb5c8c4f82403d979364047096488cfb7a12e",
             .hash = "warp-0.8.0-JASxFUo7OwCUVNwBbaF5IUVum2Gi7jtHsDWCp_WlsvLs",

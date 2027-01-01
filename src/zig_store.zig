@@ -15,6 +15,7 @@ const Ast = std.zig.Ast;
 const aegis = @import("aegis");
 const airlock = @import("airlock");
 const hold = @import("hold");
+const warp = @import("warp");
 const intake = @import("intake.zig");
 const Tree = @import("zon.zig").Tree;
 
@@ -106,11 +107,16 @@ pub fn place(io: Io, a: std.mem.Allocator, global: []const u8, root: []const u8,
     defer pending.discard(io);
     var write_buffer: [4096]u8 = undefined;
     const out = pending.writer(io, &write_buffer);
-    const window = try a.alloc(u8, std.compress.flate.max_window_len);
-    var compress: std.compress.flate.Compress = try .init(out, window, .gzip, .level_9);
+    var deflate = warp.Deflate.init(a, .{ .level = 9, .container = .gzip }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidOptions => aegis.assert.never("gzip at level 9, in the default window"),
+    };
+    defer deflate.deinit();
+    var deflate_buffer: [16 * 1024]u8 = undefined;
+    var compress = warp.Deflate.Writer.init(&deflate, out, &deflate_buffer) catch aegis.assert.never("16 KiB is past the writer's least");
     var staged: [4096]u8 = undefined;
     // GNU's, which keeps a name of any length as its bytes are.
-    var archive: hold.tar.Writer = .init(&compress.writer, &staged, .{ .format = .gnu });
+    var archive: hold.tar.Writer = .init(&compress.interface, &staged, .{ .format = .gnu });
     var read_buffer: [4096]u8 = undefined;
     var link_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     for (entries.items) |entry| {
@@ -226,7 +232,7 @@ fn identityIn(a: std.mem.Allocator, source: [:0]const u8) Error!Identity {
     if (identity.name.len > name_limit) return error.InvalidManifest;
     // Its high half is the name's checksum, and two ids name no package.
     if (identity.id == 0 or identity.id == std.math.maxInt(u32)) return error.InvalidManifest;
-    if (std.hash.Crc32.hash(identity.name) != fingerprint.? >> 32) return error.InvalidManifest; // safe: refused above when absent
+    if (warp.Crc32.hash(identity.name) != fingerprint.? >> 32) return error.InvalidManifest; // safe: refused above when absent
     return identity;
 }
 
