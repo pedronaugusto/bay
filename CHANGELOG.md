@@ -4,7 +4,7 @@
 
 ### Breaking
 
-- bay is on strand 0.20 and ensign 0.7: a program that uses either beside bay's modules moves to it. Migration: pin the
+- bay is on strand 0.21 and ensign 0.7: a program that uses either beside bay's modules moves to it. Migration: pin the
   same in its manifest.
 
 ### Added
@@ -15,7 +15,7 @@
 
 ### Changed
 
-- Pins ensign 0.7.0 and strand 0.20.0.
+- Pins ensign 0.7.0, strand 0.21.0 and hold 0.6.0.
 
 ## [0.5.5] - 2026-12-29
 
