@@ -729,26 +729,15 @@ const Member = struct {
     data: []const u8 = "",
 };
 
-/// A tar of `members`, as std's tar writer writes one; a hard link by hand, which it does not write.
+/// A tar of `members`, without the blocks that end an archive.
 fn tarOf(a: std.mem.Allocator, members: []const Member) ![]u8 {
     var out: Io.Writer.Allocating = .init(a);
-    var writer: std.tar.Writer = .{ .underlying_writer = &out.writer };
+    var writer: hold.tar.Writer = .init(&out.writer, &.{}, .{ .format = .gnu });
     for (members) |member| switch (member.kind) {
-        .file => try writer.writeFileBytes(member.name, member.data, .{}),
-        .directory => try writer.writeDir(member.name, .{}),
-        .link => try writer.writeLink(member.name, member.data, .{}),
-        .hard_link => {
-            // A link's header with its type made a hard link's ('1') and its checksum summed again.
-            var header: std.tar.Writer.Header = .init(.symbolic_link);
-            try header.setPath("", member.name);
-            try header.setLinkname(member.data);
-            const bytes = std.mem.asBytes(&header);
-            bytes[156] = '1';
-            var sum: u32 = ' '; // the checksum field counts as spaces, its last byte too
-            for (bytes) |byte| sum += byte;
-            _ = try std.mem.print(bytes[148..156], "{o:0>6}\x00 ", .{sum});
-            try out.writer.writeAll(bytes);
-        },
+        .file => try writer.add(.{ .entry = .{ .name = member.name } }, member.data),
+        .directory => try writer.add(.{ .entry = .{ .kind = .directory, .name = member.name } }, ""),
+        .link => try writer.add(.{ .entry = .{ .kind = .symlink, .name = member.name, .link = member.data } }, ""),
+        .hard_link => try writer.add(.{ .entry = .{ .kind = .hardlink, .name = member.name, .link = member.data } }, ""),
     };
     return out.written();
 }

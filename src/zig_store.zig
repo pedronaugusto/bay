@@ -14,6 +14,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const Ast = std.zig.Ast;
 const aegis = @import("aegis");
 const airlock = @import("airlock");
+const hold = @import("hold");
 const intake = @import("intake.zig");
 const Tree = @import("zon.zig").Tree;
 
@@ -107,24 +108,32 @@ pub fn place(io: Io, a: std.mem.Allocator, global: []const u8, root: []const u8,
     const out = pending.writer(io, &write_buffer);
     const window = try a.alloc(u8, std.compress.flate.max_window_len);
     var compress: std.compress.flate.Compress = try .init(out, window, .gzip, .level_9);
-    var archive: std.tar.Writer = .{ .underlying_writer = &compress.writer, .prefix = hash };
+    var staged: [4096]u8 = undefined;
+    // GNU's, which keeps a name of any length as its bytes are.
+    var archive: hold.tar.Writer = .init(&compress.writer, &staged, .{ .format = .gnu });
     var read_buffer: [4096]u8 = undefined;
     var link_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
-    for (entries.items) |entry| switch (entry.kind) {
-        .link => {
-            const target = link_buffer[0..try intake.readLink(dir, io, entry.fs_path, &link_buffer)];
-            try archive.writeLink(entry.path, target, .{});
-        },
-        .file => {
-            var file = try dir.openFile(io, entry.fs_path, .{});
-            defer file.close(io);
-            var reader = intake.reader(file, io, &read_buffer);
-            archive.writeFile(entry.path, &reader, 0) catch |err| switch (err) {
-                error.ReadFailed => return reader.err.?,
-                else => |e| return e,
-            };
-        },
-    };
+    for (entries.items) |entry| {
+        const kept = try std.mem.concat(a, u8, &.{ hash, "/", entry.path });
+        switch (entry.kind) {
+            .link => {
+                const target = link_buffer[0..try intake.readLink(dir, io, entry.fs_path, &link_buffer)];
+                try archive.add(.{ .entry = .{ .kind = .symlink, .name = kept, .link = target } }, "");
+            },
+            .file => {
+                var file = try dir.openFile(io, entry.fs_path, .{});
+                defer file.close(io);
+                var reader = intake.reader(file, io, &read_buffer);
+                const size = try reader.getSize();
+                try archive.begin(.{ .entry = .{ .name = kept, .size = size } });
+                reader.interface.streamExact64(archive.contents(), size) catch |err| switch (err) {
+                    error.ReadFailed => return reader.err.?,
+                    else => |e| return e,
+                };
+                try archive.end();
+            },
+        }
+    }
     // No end-of-archive blocks, as Zig writes none.
     try compress.finish();
     try out.flush();
