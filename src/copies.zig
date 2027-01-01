@@ -38,7 +38,7 @@ pub const directory_name = "packages";
 
 /// How long a copy that fills no tree is kept. Each release a package is moved past leaves one
 /// that nothing asks for again, and one taken away too soon costs one unpacking.
-pub const kept_unused: Io.Duration = .fromSeconds(14 * std.time.s_per_day);
+pub const kept_unused: Io.Duration = aegis.units.Duration(.day, u16).fromRaw(14).toIoDuration();
 
 /// Where a package is put together in a tree's `zig-pkg`, beside the name it is then given.
 const staging_name = ".tmp-bay";
@@ -97,7 +97,9 @@ pub const Copies = struct {
         defer from.close(io);
         var to = try Io.Dir.cwd().createDirPathOpen(io, staging, .{});
         defer to.close(io);
-        try from.writeFile(io, .{ .sub_path = probe_name, .data = "bay\n" });
+        // Another bay may write it at this moment: put there whole, by a rename. On macOS a plain create
+        // through a directory's handle finds no file where another makes the same name.
+        _ = try airlock.writeFile(io, from, probe_name, "bay\n", .{ .commit = .{ .level = .none } });
         _ = try airlock.copyFile(io, from, probe_name, to, probe_name, as_clone);
     }
 
@@ -234,8 +236,8 @@ pub const Copies = struct {
             else => |e| return e,
         };
         defer held.close(io);
-        const unused = (try held.stat(io)).mtime.durationTo(Io.Clock.real.now(io));
-        if (unused.nanoseconds > kept_unused.nanoseconds) try copies.discard(hash, at);
+        const last_used = (try held.stat(io)).mtime;
+        if (last_used.addDuration(kept_unused).compare(.lt, Io.Clock.real.now(io))) try copies.discard(hash, at);
     }
 
     /// The lock of the copy of `hash`, held. It stays when the copy goes: removed, one bay could hold

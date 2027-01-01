@@ -35,6 +35,7 @@ pub const layers: []const gantry.rules.Layer = &.{
     } },
     .{ .name = "archives and requests", .patterns = &.{
         "src/archive.zig",
+        "src/copies.zig",
         "src/download.zig",
     } },
     .{ .name = "toolchains, gits and forges", .patterns = &.{
