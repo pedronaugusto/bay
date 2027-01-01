@@ -47,7 +47,7 @@
       "name": "release",
       "dispatch": true,
       "at_once": {
-        "jobs": 8,
+        "jobs": 9,
         "macos": 1
       },
       "jobs": [
@@ -82,14 +82,19 @@
           "work": "3315ad078f0c88d899b06658ed7ca9790c1379a0fc160d969057891bc7e632f0"
         },
         {
-          "name": "Linux release legs (ReleaseSafe, hardened)",
+          "name": "test (ubuntu-latest, ReleaseSafe)",
           "os": "ubuntu-latest",
-          "work": "c79ddd8029dfd7e324bd6d54a41fa4fc458d407427ec6e3820150b2188a6d19f"
+          "work": "aacfad74221beb38d623539bca03a543db7354c91b16f83bdedff72068de260c"
         },
         {
           "name": "test (ubuntu-latest, ReleaseFast)",
           "os": "ubuntu-latest",
           "work": "a3224021f8726d0112d31fb2fcb1b7b18eebdfead497797f3bf653df6fabbe2a"
+        },
+        {
+          "name": "hardened",
+          "os": "ubuntu-latest",
+          "work": "07057fe5d655ce202634d4db17a80851e99531bb2202981303b9d33c9e4f9c24"
         }
       ]
     },
