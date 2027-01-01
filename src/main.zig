@@ -734,13 +734,20 @@ fn built(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, bef
 }
 
 /// What a build of `where` always takes and Zig is not to fetch, its tools' among it, brought into
-/// Zig's cache before it configures (takes.zig); the lazy ones not there yet are returned, for
-/// `listingOf` to bring as the build asks for them.
+/// Zig's cache before it configures (takes.zig), and `zig-pkg` filled with what Zig would unpack
+/// there from that cache (`Store.fill`); the lazy ones not there yet are returned, for `listingOf`
+/// to bring as the build asks for them.
 fn bringTaken(builds: *Builds, where: Where) !takes.Lazy {
     var lazy: takes.Lazy = .empty;
     try takes.bring(builds.own, where == .development, &lazy);
     // A tool is built as it ships.
     for (try builds.tools(where)) |tool| try takes.bring(tool.resolution, false, &lazy);
+    const packages = builds.own.store;
+    try packages.fill(try builds.own.unpacked(if (where == .development) .development else .package));
+    // A tool's packages are copied, but for those with no manifest, which its copies still pin.
+    for (try builds.tools(where)) |tool| for (try tool.resolution.unpacked(.package)) |remote| {
+        if (store.unnamed(remote.hash)) try packages.fill(&.{remote});
+    };
     return lazy;
 }
 
@@ -1794,6 +1801,7 @@ test {
     _ = document;
     _ = clean;
     _ = exec;
+    _ = @import("copies.zig");
     _ = sbom;
     _ = policy;
     _ = @import("prefix.zig");

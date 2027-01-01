@@ -384,9 +384,8 @@ pub const Hosts = enum {
 };
 
 /// `bay vendor`'s first half: every revision selection reads to choose the graph and the graph
-/// of each of `tools`, unpacked by Zig itself into the project's `zig-pkg`, which both its
-/// builds use and Zig reads before any network, so the project resolves with no remote
-/// reachable.
+/// of each of `tools`, unpacked into the project's `zig-pkg`, which both its builds use and Zig
+/// reads before any network, so the project resolves with no remote reachable.
 pub fn vendor(r: resolve.Resolution, tools: []const tool_graph.Tool, hosts: Hosts) !void {
     var unpacked: std.array_hash_map.String(void) = .empty;
     try unpackGraph(r, r.graph.read.values(), hosts, &unpacked);
@@ -413,10 +412,14 @@ fn unpackTools(tools: []const tool_graph.Tool, hosts: Hosts, unpacked: *std.arra
 }
 
 /// The packages of `revisions`, of the graph `r`, that are not in `unpacked`, unpacked into
-/// `zig-pkg` and put in it.
+/// `zig-pkg` and put in it: what Zig would unpack from its cache is filled from the machine's own
+/// copies where it can be (`Store.fill`), the packages with no manifest they pin among it; Zig then
+/// runs over them all and brings the rest.
 fn unpackGraph(r: resolve.Resolution, revisions: []const select.Revision, hosts: Hosts, unpacked: *std.array_hash_map.String(void)) !void {
     const a = r.input.a;
-    var dependencies: Io.Writer.Allocating = .init(a);
+    const Listed = struct { entry: []const u8, name: []const u8 };
+    var listed: std.ArrayList(Listed) = .empty;
+    var fillable: std.ArrayList(select.Place.Remote) = .empty;
     // A package with no manifest is read by no selection, so nothing brought it yet: what the
     // builds below take of them is brought by bay, which gives up a connection gone silent.
     var unread: std.ArrayList(select.Place.Remote) = .empty;
@@ -438,13 +441,23 @@ fn unpackGraph(r: resolve.Resolution, revisions: []const select.Revision, hosts:
         if ((try unpacked.getOrPut(a, remote.hash)).found_existing) continue;
         // Zig fetches what only git reaches from its cache, where resolution put it.
         if (!unnamed or remote.prebuilt != null) _ = try r.store.directoryOf(remote);
-        const entry = try a.print(".p{d} = .{{ .url = \"{f}\", .hash = \"{f}\" }}, ", .{ unpacked.count(), std.zig.fmtString(remote.url), std.zig.fmtString(remote.hash) });
-        switch (hosts) {
-            .this_host => try dependencies.writer.writeAll(entry),
-            .all_hosts => try unpack(r, entry, "--fetch=all", revision.identity.name),
-        }
+        try fillable.append(a, remote);
+        for (revision.pins) |pin| if (pin.place == .remote and store.unnamed(pin.place.remote.hash)) try fillable.append(a, pin.place.remote);
+        try listed.append(a, .{
+            .entry = try a.print(".p{d} = .{{ .url = \"{f}\", .hash = \"{f}\" }}, ", .{ unpacked.count(), std.zig.fmtString(remote.url), std.zig.fmtString(remote.hash) }),
+            .name = revision.identity.name,
+        });
     }
-    if (dependencies.written().len != 0) try unpack(r, dependencies.written(), "--fetch", null);
+    if (listed.items.len == 0) return;
+    try r.store.fill(fillable.items);
+    switch (hosts) {
+        .this_host => {
+            var dependencies: Io.Writer.Allocating = .init(a);
+            for (listed.items) |one| try dependencies.writer.writeAll(one.entry);
+            try unpack(r, dependencies.written(), "--fetch", null);
+        },
+        .all_hosts => for (listed.items) |one| try unpack(r, one.entry, "--fetch=all", one.name),
+    }
 }
 
 /// Zig unpacks the packages `dependencies` lists, fetched by `mode`, into the project's

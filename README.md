@@ -654,12 +654,18 @@ bay --locked tidy     # fails if a manifest is not what the selection says
 bay --locked test     # runs the step; nothing is written
 ```
 
-`--locked` refuses any change to a manifest. `bay vendor` has Zig unpack every package
+`--locked` refuses any change to a manifest. `bay vendor` unpacks every package
 the graph reads, and every package the builds take on this host, into the project's
 `zig-pkg`, which the package's build and its development build both read before the
 network, so the project resolves and builds with no remote reachable. A lazy package
 only another host's build asks for is not fetched; `bay vendor --all-hosts` fetches
 every package below the graph, lazy ones included, for a bundle any host builds from.
+
+On macOS (APFS) and on Linux with btrfs or xfs, bay unpacks a package once on a machine, in
+its data directory, and fills each project's `zig-pkg` from there with copy-on-write clones:
+many checkouts of a project share the disk blocks of their packages. The files are each
+project's own, so one may be edited there and no other project sees it. A copy that filled no
+project for 14 days is removed when bay adds another. Elsewhere Zig unpacks each, as ever.
 
 ## Commands
 

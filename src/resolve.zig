@@ -125,6 +125,22 @@ pub const Resolution = struct {
         return fetched.keys();
     }
 
+    /// The packages one build has Zig unpack into `zig-pkg`: those it fetches by hash (`reachable`),
+    /// lazy ones among them, but for each a fork stands for, which Zig reads instead.
+    pub fn unpacked(r: Resolution, build: Build) ![]const select.Place.Remote {
+        const a = r.input.a;
+        var remotes: std.ArrayList(select.Place.Remote) = .empty;
+        for (try r.reachable(build)) |key| {
+            const place = r.places.get(key) orelse continue;
+            if (place != .remote) continue;
+            const main = r.graph.mains.get(key);
+            if (main) |own| if (own.place == .directory) continue;
+            const revision = main orelse r.graph.selected.get(key).?; // safe: a placed key is main or selected
+            if ((try r.rewritesOf(revision)).len == 0) try remotes.append(a, place.remote);
+        }
+        return remotes.toOwnedSlice(a);
+    }
+
     /// The fork of one package, when its content differs from its one hash. A
     /// main module other than the root itself (a workspace member, a
     /// directory override) whose pins disagree with the selection is built from
@@ -729,6 +745,31 @@ test "a root outside the package is resolved from its own directory, and what ba
     try std.testing.expectEqual(1, forked.len);
     try std.testing.expect(std.mem.startsWith(u8, forked[0], try a.print("--fork={s}", .{try p.path("app/" ++ forks_directory)})));
     try std.testing.expectError(error.FileNotFound, p.dir().access(p.io, "elsewhere/gate/.zig-cache", .{}));
+}
+
+test "what a build has Zig unpack is what it takes by hash, lazy or not, less what a fork stands for" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: @import("packages_fixture.zig").Packages = try .init(a);
+    defer p.deinit();
+    const old = try p.pinned("c", "0.1.0", 'A', "");
+    const new = try p.pinned("c", "0.1.1", 'A', "");
+    const developed = try p.pinned("d", "0.1.0", 'A', "");
+    const nameless = "N-V-__8AAIMAbQDh5mA2AUF0Pyrm-UxpzkldsIiukdrGCem4";
+    // Behind the selection, so Zig reads a fork of it.
+    const behind = try p.pinned("behind", "0.1.0", 'A', try a.print(".dependencies = .{{ {s} .image = .{{ .url = \"https://example.invalid/image.tar.gz\", .hash = \"{s}\", .lazy = true }} }}", .{ old, nameless }));
+    try p.write("app", "app", "0.1.0", try a.print(".dependencies = .{{ {s}{s} }}, .dev_dependencies = .{{ {s} }}", .{ behind, new, developed }));
+    const r = try resolveFrom(try p.input("app"), try p.stored());
+    for ([_]Build{ .package, .development }) |build| {
+        const taken = try r.unpacked(build);
+        try std.testing.expectEqual(@as(usize, if (build == .development) 3 else 2), taken.len);
+        for (taken) |remote| {
+            const expected = std.mem.startsWith(u8, remote.hash, "c-0.1.1-") or std.mem.eql(u8, remote.hash, nameless) or
+                (build == .development and std.mem.startsWith(u8, remote.hash, "d-0.1.0-"));
+            try std.testing.expect(expected);
+        }
+    }
 }
 
 test "what a root only develops with decides nothing of an install of it" {
