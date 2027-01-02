@@ -232,15 +232,6 @@ pub const Fixture = struct {
         return a.print("file:{s}{s}", .{ if (path[0] == '/') "//" else "", path });
     }
 
-    /// Whether `file` of the package `hash` in the folder `packages`, from the fixture's root, is a
-    /// clone of the machine's one copy of the package: on macOS a clone is as old as its original to
-    /// the nanosecond, and a file unpacked again is not.
-    pub fn cloned(f: *Fixture, packages: []const u8, hash: []const u8, file: []const u8) !bool {
-        const copy = try f.tmp.dir.statFile(f.io, try std.Io.Dir.path.join(f.a, &.{ try f.dataDir(&.{"packages"}), hash, file }), .{});
-        const there = try f.tmp.dir.statFile(f.io, try std.Io.Dir.path.join(f.a, &.{ packages, hash, file }), .{});
-        return there.mtime.nanoseconds == copy.mtime.nanoseconds;
-    }
-
     pub fn run(f: *Fixture, dir: []const u8, argv: []const []const u8) !std.process.RunResult {
         return std.process.run(f.a, f.io, .{ .argv = argv, .cwd = .{ .path = try std.Io.Dir.path.join(f.a, &.{ f.root, dir }) }, .environ_map = &f.env });
     }

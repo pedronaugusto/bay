@@ -13,13 +13,6 @@ pub fn settle(io: Io, from: []const u8, to: []const u8) Io.Dir.RenameError!void 
     return airlock.renameUnsynced(io, .cwd(), from, .cwd(), to, options.busy_deadline);
 }
 
-/// `settle` where nothing may be replaced: whatever has the name `to` stays, and this is
-/// `error.PathAlreadyExists`.
-pub fn settleNew(io: Io, from: []const u8, to: []const u8) airlock.RenamePreserveUnsyncedError!void {
-    const options: airlock.RenameOptions = .{};
-    return airlock.renamePreserveUnsynced(io, .cwd(), from, .cwd(), to, options.busy_deadline);
-}
-
 /// bay's data directory, for its install records, build copies and Zig
 /// toolchains: `$XDG_DATA_HOME/bay` (`xdg`), else `~/.local/share/bay`, or
 /// `%LOCALAPPDATA%\bay\data` on Windows.

@@ -83,51 +83,8 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   rules out.
 - Refused, since Zig cannot build them as one graph: a package that is a directory in one place and pinned
   elsewhere (`.overrides` makes them one), and a `.coexist` line that would need a fork (a fork applies to every line).
-- Both builds share the project's `zig-pkg`. Before a Zig runs, bay fills it with the packages Zig would unpack there
-  from its cache (next section); Zig unpacks what bay did not. bay's own reading copies follow Zig's rule for executable
-  bits, so a fork is what Zig would unpack.
-
-## One unpacked copy per machine (`src/copies.zig`)
-
-Zig 0.17 unpacks every package into each project's own `zig-pkg`, lazy ones no build asks for too once its cache has them,
-so a machine with many clones and worktrees held each package as many times.
-
-- bay keeps one unpacked copy of each package, `packages/<hash>` in its data directory, and fills a tree's `zig-pkg` from
-  it by copy-on-write clones, through airlock: `clonefile` on macOS, run on APFS, and on Linux `FICLONE`, by which bay
-  asks the file system for one. The trees share the blocks of what none of them changed. The files are each tree's own: no
-  links and no hard links, since a person may edit what is in `zig-pkg`, and the edit must reach nothing else.
-- **A copy is made only from Zig's archive** (`p/<hash>.tar.gz`), never from a tree: Zig does not hash `zig-pkg` again, so
-  a tree's files may be anything by now. And it is never trusted for being there: each clone is hashed as Zig hashes a
-  package, in the tree, before it takes its name. Hashing reads the files once, less than the unpacking it saves. A copy
-  someone edited, or that is half gone, is so found at its next use, and made again.
-- **bay's own reading folder, `.zig-cache/bay/packages`, is filled the same way**, so a package bay reads costs no blocks
-  there either. It stays a folder of its own: selection reads revisions no build takes, and `bay outdated` and
-  `bay upgrade` read candidates, and in `zig-pkg` those would be files of a package that commits what it vendors.
-- What Zig has no archive of is left to Zig, and so is every lazy package it would have had to fetch: what a build finds in
-  `zig-pkg` is what it found before.
-- A package is put together in a folder of a random name, `.tmp-bay-<random>`, beside the one it is then given, and
-  a copy as `<hash>.partial` under its lock; each is renamed when whole. In a tree the rename replaces nothing. The random
-  name is what keeps two bays in one tree apart: the tree's lock is a file in `.zig-cache`, which a person may remove
-  while a bay works. What a killed bay left in a tree goes at a later run there, once it is a day old, whether or not a
-  package is lacking; a half made copy goes when the copy is next made.
-- **An archive that is not its package is told from a machine that fails.** A damaged archive, or one with other content,
-  is named with what is wrong with it, and the other packages are still filled. A full disk, or a folder one may not write
-  to, is said as that, and no archive is called bad for it. An archive with a link that leads out of the package is left
-  to Zig without a word, since Zig takes it.
-- **Each copy has a lock**, `<hash>.lock`, held while the copy is made, cloned from or removed: a second bay that wants it
-  waits, then finds it. A bay holds one of them at a time, and its tree's store lock before it, so two never wait for
-  each other.
-  `bay clean --global` needs `use.lock`, which every bay at work shares. Should a copy go all the same, by hand, while a
-  tree is filled from it, the clone does not hash to its name.
-- **A copy that filled no tree for 14 days goes** when bay adds another. The time of its last use is its lock file's,
-  set at each fill. Age rather than a limit on the size: a copy's blocks are mostly shared with the trees filled from
-  it, so the sizes of files say little of what a copy costs, while what piles up is releases nothing pins any more,
-  which age finds with one look at one file each. One taken away too soon costs one unpacking. The lock files stay,
-  empty: removed, two bays could each hold one of the same name. A copy that cannot be removed is named with why, and
-  stops nothing: the others still go, and the tree is filled.
-- **Where the disk makes no clones there is no copy**, as a second whole one would save nothing: a small file is cloned
-  first to learn it. There, and on Windows, FreeBSD and NetBSD, Zig unpacks as it does without bay. So it does after any
-  failure here, which bay names in one line for the whole run and which fails no command.
+- Only Zig unpacks packages, into the project's `zig-pkg`, which both builds share; bay's own reading copies follow
+  Zig's rule for executable bits, so a fork is what Zig would unpack.
 
 ## Workspaces and overrides
 
@@ -197,12 +154,11 @@ so a machine with many clones and worktrees held each package as many times.
   so the same release runs again without a build, until `bay clean --global`. A directory is built each time, as it may
   have changed.
 - `bay clean` removes what bay can make again and says how much it was: the package's `.zig-cache/bay`; with `--global`,
-  in its place, the caches of bay's data directory, the packages' unpacked copies among them; with `--zig` each
-  installed Zig but those the package, its workspace and bay itself name. Never a record of an install, a release
-  waiting for its push, a manifest, `zig-pkg` or Zig's own cache. Every bay holds a lock (`use.lock`), shared with the
-  others, on both places while it runs, builds and all, and a clean takes it alone or is refused: waiting would hang a
-  build whose own step cleans. A bay that starts meanwhile waits for the clean. A folder that is a link is refused too,
-  as what it leads to may be anyone's.
+  in its place, the caches of bay's data directory; with `--zig` each installed Zig but those the package, its workspace
+  and bay itself name. Never a record of an install, a release waiting for its push, a manifest, `zig-pkg` or
+  Zig's own cache. Every bay holds a lock (`use.lock`), shared with the others, on both places while it runs, builds and
+  all, and a clean takes it alone or is refused: waiting would hang a build whose own step cleans. A bay that starts
+  meanwhile waits for the clean. A folder that is a link is refused too, as what it leads to may be anyone's.
 
 ## What a package allows: `.policy`
 
@@ -275,7 +231,7 @@ built with in either; one from a directory is named by its path from the package
 ## Seeing and checking
 
 `bay tree` (`--why`, `--duplicates`), the package's graph and then each tool's; `--locked` refuses to change a manifest
-(reading remotes is allowed); `bay outdated` reads newer tags; `bay vendor` puts the whole graph into `zig-pkg`, which
+(reading remotes is allowed); `bay outdated` reads newer tags; `bay vendor` writes the whole graph into `zig-pkg`, which
 Zig reads before any network; `bay licenses [--dev]` lists the license each package's files state (an SPDX line, else
 the wording). `.retracted` in a package's newest release names its bad versions, alone or as a range and with why, read as Go reads `retract`: `outdated`
 reports one in use and `update` never moves to one; builds do not consult the network. With no advisory database for
@@ -459,6 +415,6 @@ checked against what the publisher signs.
 
 - bay is a toolchain package: its runtime closure is std and the packages it is built on (aegis, airlock, almanac,
   ensign, hold, strand, warp), never cloak or anything above them; what needs more (a CMS check) is a separate tool bay runs.
-- bay writes only its own package's files, its `.zig-cache/bay`, the project's `zig-pkg`, where it replaces nothing,
-  Zig's cache, bay's data directory and, for an install, its prefix; everything in the data directory is a cache, safe
-  to delete, except the record of a gated release waiting for its push and `installed.zon`, what each install put where.
+- bay writes only its own package's files, its `.zig-cache/bay`, the project's `zig-pkg` (`bay vendor`), Zig's cache,
+  bay's data directory and, for an install, its prefix; everything in the data directory is a cache, safe to delete,
+  except the record of a gated release waiting for its push and `installed.zon`, what each install put where.

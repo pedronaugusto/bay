@@ -88,7 +88,6 @@ fn bringAsked(lazy: *Lazy, stderr: []const u8) !bool {
         const asked = lazy.fetchSwapRemove(hash) orelse continue;
         const packages = asked.value.packages;
         if (asked.value.remote.prebuilt == null) try packages.bringToZig(&.{asked.value.remote}) else _ = try packages.directoryOf(asked.value.remote);
-        try packages.fill(&.{asked.value.remote});
         brought = true;
     }
     return brought;
