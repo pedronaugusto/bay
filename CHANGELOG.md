@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
 ### Added
 
 - Each package is unpacked once on a machine whose file system makes copy-on-write clones: bay keeps one copy in its data
@@ -18,6 +20,7 @@
 
 - An entry bay keeps in Zig's package store is compressed by warp, which the `zig_store` module now imports beside aegis,
   airlock and hold. The archive's bytes differ from before; the files in it and the package's hash do not.
+- Developed on preflight 0.29.0.
 
 ## [0.6.0] - 2027-01-01
 
@@ -836,7 +839,8 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/pedronaugusto/bay/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/pedronaugusto/bay/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/pedronaugusto/bay/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/pedronaugusto/bay/compare/v0.5.3...v0.5.4
