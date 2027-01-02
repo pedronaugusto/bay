@@ -26,6 +26,7 @@
 const std = @import("std");
 const strand = @import("strand");
 const aegis = @import("aegis");
+const child = @import("child.zig");
 const almanac = @import("almanac");
 const airlock = @import("airlock");
 const own = @import("own");
@@ -1019,7 +1020,7 @@ fn runBuild(c: Context, commands: []const []const []const u8) !void {
 fn listedQuietly(c: Context, args: []const []const u8) !?[]const u8 {
     const bay = c.environ.get("BAY").?; // safe: main sets BAY before any command
     const argv = try std.mem.concat(c.a, []const u8, &.{ &.{bay}, args });
-    const result = intake.run(c.a, c.io, .{ .argv = argv, .cwd = .{ .path = c.package }, .environ_map = c.environ }) catch return null;
+    const result = intake.run(c.a, c.io, .{ .argv = argv, .cwd = c.package, .environ_map = c.environ }) catch return null;
     if (result.term != .exited or result.term.exited != 0) return null;
     return result.stdout.readForParse();
 }
@@ -2843,7 +2844,7 @@ fn pinAt(c: Context, name: []const u8, source: []const u8, before_text: [:0]cons
 fn bayOut(c: Context, args: []const []const u8) ![]const u8 {
     const bay = c.environ.get("BAY").?; // safe: main sets BAY before any command
     const argv = try std.mem.concat(c.a, []const u8, &.{ &.{bay}, args });
-    const result = intake.run(c.a, c.io, .{ .argv = argv, .cwd = .{ .path = c.package }, .environ_map = c.environ }) catch |err|
+    const result = intake.run(c.a, c.io, .{ .argv = argv, .cwd = c.package, .environ_map = c.environ }) catch |err|
         try say.fail(c.io, "could not run bay {s}: {t}", .{ args[0], err });
     if (result.term != .exited or result.term.exited != 0) try say.fail(c.io, "bay {s} failed in {s}: {s}", .{ args[0], c.package, std.mem.trim(u8, result.stderr.readForParse(), " \r\n") });
     return result.stdout.readForParse();
@@ -2853,9 +2854,11 @@ fn bayOut(c: Context, args: []const []const u8) ![]const u8 {
 fn bayIn(c: Context, args: []const []const u8) !void {
     const bay = c.environ.get("BAY").?; // safe: main sets BAY before any command
     const argv = try std.mem.concat(c.a, []const u8, &.{ &.{bay}, args });
-    var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = c.package }, .environ_map = c.environ }) catch |err|
+    var program: child.Program = undefined;
+    program.start(c.a, c.io, .{ .argv = argv, .cwd = c.package, .environ_map = c.environ }) catch |err|
         try say.fail(c.io, "could not run bay {s}: {t}", .{ args[0], err });
-    switch (try child.wait(c.io)) {
+    defer program.end(c.io);
+    switch (try program.wait(c.io)) {
         .exited => |code| if (code != 0) try say.fail(c.io, "bay {s} failed in {s}", .{ args[0], c.package }),
         else => try say.fail(c.io, "bay {s} failed in {s}", .{ args[0], c.package }),
     }

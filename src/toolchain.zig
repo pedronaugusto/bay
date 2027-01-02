@@ -431,7 +431,7 @@ test {
 
 /// Zig's global cache, as `zig env` reports it.
 pub fn globalCache(io: Io, a: std.mem.Allocator, zig: []const u8) ![]const u8 {
-    const result = intake.run(a, io, .{ .argv = &.{ zig, "env" }, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
+    const result = intake.run(a, io, .{ .argv = &.{ zig, "env" }, .most = .literal("1MiB") }) catch |err|
         try say.fail(io, "could not run {s} env: {t}", .{ zig, err });
     const Env = struct { global_cache_dir: []const u8 };
     const env = strand.zon.parseLeaky(Env, a, result.stdout.readForParse(), .{ .ignore_unknown_fields = true }) catch

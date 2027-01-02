@@ -29,6 +29,7 @@ const upstream = @import("upstream.zig");
 const machines = @import("machines.zig");
 const airlock = @import("airlock");
 const aegis = @import("aegis");
+const child = @import("child.zig");
 const intake = @import("intake.zig");
 const network = @import("network.zig");
 const takes = @import("takes.zig");
@@ -358,6 +359,9 @@ pub fn main(init: std.process.Init) !void {
         const zig = try toolchain.fromHere(io, a, given);
         if (zig.ptr != given.ptr) try init.environ_map.put("ZIG", zig);
     }
+    // From here a stop sent to bay alone reaches what it runs.
+    var stops: child.Stops = .listen(io);
+    defer stops.deinit(io);
     // A reported failure has said what went wrong; it ends the run without a trace.
     const code = dispatch(io, a, init.environ_map, cli) catch |err| switch (err) {
         error.Reported => 1,
@@ -728,9 +732,11 @@ fn built(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, bef
     // The lazy packages the build asks for are known only once it is listed with the same arguments.
     if ((try bringTaken(builds, where)).count() != 0) _ = try listingOf(env, parsed, builds, where, before, after);
     const argv = try buildArgv(env, parsed, builds, where, before, after);
-    var child = std.process.spawn(env.io, .{ .argv = argv, .cwd = .{ .path = env.package }, .environ_map = try network.withoutTokens(env.a, env.environ) }) catch |err|
+    var program: child.Program = undefined;
+    program.start(env.a, env.io, .{ .argv = argv, .cwd = env.package, .environ_map = try network.withoutTokens(env.a, env.environ) }) catch |err|
         try say.fail(env.io, "could not run {s}: {t}", .{ env.zig, err });
-    return say.exited(env.io, env.zig, try child.wait(env.io));
+    defer program.end(env.io);
+    return say.exited(env.io, env.zig, try program.wait(env.io));
 }
 
 /// What a build of `where` always takes and Zig is not to fetch, its tools' among it, brought into
@@ -746,7 +752,7 @@ fn bringTaken(builds: *Builds, where: Where) !takes.Lazy {
 
 /// Zig's listing of the steps of the package's build (`.package`) or its development
 /// build: `configured` false when the build does not configure, its error in `stderr`.
-const Listing = struct { configured: bool, term: std.process.Child.Term, stdout: []const u8, stderr: []const u8 };
+const Listing = struct { configured: bool, term: child.Term, stdout: []const u8, stderr: []const u8 };
 
 fn stepsOf(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where) !Listing {
     return listingOf(env, parsed, builds, where, &.{}, &.{});
@@ -756,8 +762,13 @@ fn stepsOf(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where) !
 /// not to fetch brought first, and the lazy ones as it asks for them (`takes.configure`).
 fn listingOf(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, before: []const []const u8, after: []const []const u8) !Listing {
     var lazy = try bringTaken(builds, where);
+    return listingHere(env, parsed, builds, where, &lazy, before, after);
+}
+
+/// `listingOf`, where all but `lazy` is here already.
+fn listingHere(env: Env, parsed: manifest.Manifest, builds: *Builds, where: Where, lazy: *takes.Lazy, before: []const []const u8, after: []const []const u8) !Listing {
     const argv = try buildArgv(env, parsed, builds, where, try std.mem.concat(env.a, []const u8, &.{ before, &.{"-l"} }), after);
-    const listed = try takes.configure(env.io, env.a, env.environ, argv, env.package, &lazy);
+    const listed = try takes.configure(env.io, env.a, env.environ, argv, env.package, lazy);
     return .{ .configured = listed.term == .exited and listed.term.exited == 0, .term = listed.term, .stdout = listed.stdout.readForParse(), .stderr = listed.stderr.readForParse() };
 }
 
@@ -1115,9 +1126,19 @@ fn step(env: Env, name: []const u8, args: []const []const u8) !u8 {
     const listed = try stepsOf(env, parsed, &builds, .package);
     if (!listed.configured) return unconfigured(env, listed);
     if (steps.listed(listed.stdout, name)) return built(env, parsed, &builds, .package, &.{name}, args);
-    if (!parsed.developed()) try say.fail(env.io, "the package has no step '{s}', no dev dependencies and no tools", .{name});
-    return built(env, parsed, &builds, .development, &.{name}, args);
+    if (!parsed.developed()) try say.fail(env.io, no_step, .{ name, "", steps.Names.init(listed.stdout) });
+    const code = try built(env, parsed, &builds, .development, &.{name}, args);
+    // Asked only once the build has failed, so that a step that is there waits for no listing.
+    if (code != 0) {
+        var lazy: takes.Lazy = .empty;
+        const developed = try listingHere(env, parsed, &builds, .development, &lazy, &.{}, &.{});
+        if (developed.configured and !steps.listed(developed.stdout, name)) try say.note(env.io, no_step, .{ name, " in development", steps.Names.init(developed.stdout) });
+    }
+    return code;
 }
+
+/// What is said of a word that is neither a command nor a step.
+const no_step = "there is no step '{s}', nor is it a command (bay --help names those); the package's steps{s} are {f}";
 
 /// How many passes `bay fix` makes before it calls the fixes unsettled: a fix that exposes
 /// another settles in a few, and two that undo each other never do.
@@ -1639,8 +1660,10 @@ fn prepare(io: Io, a: std.mem.Allocator, zig: []const u8, path: []const u8) !u8 
     defer dir.close(io);
     if (dir.access(io, "build.zig.zon", .{})) |_| {} else |missing| {
         if (missing != error.FileNotFound) return missing;
-        var child = std.process.spawn(io, .{ .argv = &.{ zig, "init" }, .cwd = .{ .path = path } }) catch |err| try say.fail(io, "could not run {s}: {t}", .{ zig, err });
-        const code = try say.exited(io, zig, try child.wait(io));
+        var program: child.Program = undefined;
+        program.start(a, io, .{ .argv = &.{ zig, "init" }, .cwd = path }) catch |err| try say.fail(io, "could not run {s}: {t}", .{ zig, err });
+        defer program.end(io);
+        const code = try say.exited(io, zig, try program.wait(io));
         if (code != 0) return code;
     }
     const text = (try intake.readFile(io, dir, "build.zig.zon", a, .fromRaw(1 << 20))).readForParse();

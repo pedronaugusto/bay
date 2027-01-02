@@ -4,6 +4,7 @@ const gantry = @import("gantry");
 pub const layers: []const gantry.rules.Layer = &.{
     .{ .name = "formats and words", .patterns = &.{
         "src/changelog.zig",
+        "src/child.zig",
         "src/intake.zig",
         "src/minisign.zig",
         "src/openpgp.zig",
@@ -14,6 +15,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/say.zig",
         "src/spdx.zig",
         "src/steps.zig",
+        "src/system.zig",
         "src/zon.zig",
     } },
     .{ .name = "places on disk and settings", .patterns = &.{
@@ -86,10 +88,13 @@ pub const references: []const gantry.rules.ReferenceRule = &.{
         "airlock.testing",
         "almanac",
         "builtin",
+        "conduit",
+        "conduit.tty",
         "ensign",
         "hold",
         "link",
         "own",
+        "reactor",
         "shakedown",
         "std",
         "strand",

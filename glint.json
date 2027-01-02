@@ -12,6 +12,13 @@
         "A009"
       ],
       "reason": "where bytes from outside enter bay: the files it reads whole, the readers it makes, what the programs it runs print, and standard input, a file's bytes and a program's output marked untrusted for the parsers that refine them"
+    },
+    {
+      "file": "src/system.zig",
+      "rules": [
+        "P007"
+      ],
+      "reason": "the two system calls std has no checked form of, each behind a function of its own: bay's process group, and an exit code of 32 bits on Windows"
     }
   ]
 }

@@ -13,6 +13,7 @@ const std = @import("std");
 const strand = @import("strand");
 const Io = std.Io;
 const aegis = @import("aegis");
+const child = @import("child.zig");
 const intake = @import("intake.zig");
 const dirs = @import("dirs.zig");
 const say = @import("say.zig");
@@ -84,7 +85,7 @@ pub const Terminal = aegis.BlockingGuarded(struct {
 /// machine's), and the gate's log, whole, where a red gate's output is read after.
 pub const Output = struct {
     name: ?[]const u8,
-    log: aegis.own.OwnedIo(Io.File, closeFile),
+    log: aegis.own.File,
     terminal: *Terminal,
 };
 
@@ -109,22 +110,22 @@ pub fn local(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.M
     // `PREFLIGHT_PORTABLE=elsewhere` it inherited would leave them to no one.
     var gate_environ = try environ.clone(a);
     _ = gate_environ.swapRemove("PREFLIGHT_PORTABLE");
-    var child = try std.process.spawn(io, .{ .argv = &.{ bay, "gate" }, .cwd = .{ .path = package }, .environ_map = &gate_environ, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe });
-    const streams = [_]Io.File{ child.stdout.?, child.stderr.? }; // safe: spawned with pipes
-    child.stdout = null;
-    child.stderr = null;
-    try relayAll(io, &child, &streams, null, output);
-    const term = try child.wait(io);
+    var program: child.Program = undefined;
+    try program.start(a, io, .{ .argv = &.{ bay, "gate" }, .cwd = package, .environ_map = &gate_environ, .streams = .{ .stdin = .ignore, .stdout = .pipe, .stderr = .pipe } });
+    defer program.end(io);
+    var streams = [_]aegis.own.File{ program.child.takeStdout().?, program.child.takeStderr().? }; // safe: started with pipes
+    try relayAll(io, &program, &streams, null, output);
+    const term = try program.wait(io);
     return term == .exited and term.exited == 0;
 }
 
 /// Both streams relayed at once, until they end: either alone could fill its pipe and
-/// stop the child. `fed`, given, writes the child's stdin meanwhile.
-fn relayAll(io: Io, child: *std.process.Child, streams: []const Io.File, fed: ?*Feed, output: *Output) !void {
+/// stop the program. `fed`, given, writes the program's stdin meanwhile.
+fn relayAll(io: Io, program: *child.Program, streams: []aegis.own.File, fed: ?*Feed, output: *Output) !void {
     var group: Io.Group = .init;
     startAll(io, &group, streams, fed, output) catch |err| {
-        // The tasks that started end once the child does.
-        child.kill(io);
+        // The tasks that started end once the program does.
+        program.stop(io);
         try group.await(io);
         return err;
     };
@@ -133,14 +134,14 @@ fn relayAll(io: Io, child: *std.process.Child, streams: []const Io.File, fed: ?*
 
 /// The tasks of `relayAll` started in `group`, each closing its own file as it ends. Where one
 /// cannot start, the files of those that did not are closed here and the rest are left to theirs.
-fn startAll(io: Io, group: *Io.Group, streams: []const Io.File, fed: ?*Feed, output: *Output) Io.ConcurrentError!void {
+fn startAll(io: Io, group: *Io.Group, streams: []aegis.own.File, fed: ?*Feed, output: *Output) Io.ConcurrentError!void {
     var relayed: usize = 0;
-    errdefer for (streams[relayed..]) |stream| stream.close(io);
+    errdefer for (streams[relayed..]) |*stream| stream.deinit(io);
     if (fed) |feed| group.concurrent(io, Feed.run, .{feed}) catch |err| {
         feed.file.deinit(io);
         return err;
     };
-    for (streams) |stream| {
+    for (streams) |*stream| {
         try group.concurrent(io, relay, .{ io, stream, output });
         relayed += 1;
     }
@@ -165,7 +166,7 @@ test "a machine's bundle is written and its file closed once, though nothing can
     const io: Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const streams = [_]Io.File{ try tmp.dir.createFile(io, "out", .{}), try tmp.dir.createFile(io, "err", .{}) };
+    var streams = [_]aegis.own.File{ .init(try tmp.dir.createFile(io, "out", .{})), .init(try tmp.dir.createFile(io, "err", .{})) };
     var fed: Feed = .{ .io = io, .file = .init(try tmp.dir.createFile(io, "bundle", .{})), .bytes = "a bundle" };
     var group: Io.Group = .init;
     // No line comes, so where one would go is not read.
@@ -185,17 +186,16 @@ pub fn gate(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
     // The machine's paths are its own: joined with `/`, which Windows takes too.
     const copy = try a.print("{s}/{s}", .{ std.mem.trimEnd(u8, machine.directory, "/\\"), request.repository });
     const argv = try std.mem.concat(a, []const u8, &.{ machine.bay, &.{ "release", "--gate-bundle", copy, "--package", request.package } });
-    var child = std.process.spawn(io, .{ .argv = argv, .environ_map = environ, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe }) catch |err| {
+    var program: child.Program = undefined;
+    program.start(a, io, .{ .argv = argv, .environ_map = environ, .streams = .{ .stdin = .pipe, .stdout = .pipe, .stderr = .pipe } }) catch |err| {
         line(io, output, try a.print("could not run {s}: {t}", .{ machine.bay[0], err }));
         return false;
     };
-    var fed: Feed = .{ .io = io, .file = .init(child.stdin.?), .bytes = bundle }; // safe: spawned with a pipe
-    const streams = [_]Io.File{ child.stdout.?, child.stderr.? }; // safe: spawned with pipes
-    child.stdin = null;
-    child.stdout = null;
-    child.stderr = null;
-    try relayAll(io, &child, &streams, &fed, output);
-    const term = try child.wait(io);
+    defer program.end(io);
+    var fed: Feed = .{ .io = io, .file = program.child.takeStdin().?, .bytes = bundle }; // safe: started with a pipe
+    var streams = [_]aegis.own.File{ program.child.takeStdout().?, program.child.takeStderr().? }; // safe: started with pipes
+    try relayAll(io, &program, &streams, &fed, output);
+    const term = try program.wait(io);
     if (fed.failed) |err| line(io, output, try a.print("the release commit did not reach it: {t}", .{err}));
     return term == .exited and term.exited == 0 and fed.failed == null;
 }
@@ -203,7 +203,7 @@ pub fn gate(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
 /// The bundle written to the machine's stdin, which then closes.
 const Feed = struct {
     io: Io,
-    file: aegis.own.OwnedIo(Io.File, closeFile),
+    file: aegis.own.File,
     bytes: []const u8,
     failed: ?Io.File.Writer.Error = null,
 
@@ -215,15 +215,11 @@ const Feed = struct {
     }
 };
 
-fn closeFile(file: *Io.File, io: Io) void {
-    file.close(io);
-}
-
 /// Each line `file` gives, to `output`, until it ends.
-fn relay(io: Io, file: Io.File, output: *Output) void {
-    defer file.close(io);
+fn relay(io: Io, file: *aegis.own.File, output: *Output) void {
+    defer file.deinit(io);
     var buffer: [16 << 10]u8 = undefined;
-    var reader = intake.readerStreaming(file, io, &buffer);
+    var reader = intake.readerStreaming(file.borrow().*, io, &buffer);
     while (true) {
         const text = (reader.interface.takeDelimiter('\n') catch |err| switch (err) {
             // A line longer than the buffer goes in parts.
@@ -302,9 +298,11 @@ pub fn receive(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ
     // source checks, the compiles of named targets); a machine beside it leaves them.
     var gate_environ = try environ.clone(a);
     try gate_environ.put("PREFLIGHT_PORTABLE", "elsewhere");
-    var child = std.process.spawn(io, .{ .argv = &.{ bay, "gate" }, .cwd = .{ .path = try std.Io.Dir.path.join(a, &.{ directory, package }) }, .environ_map = &gate_environ }) catch |err|
+    var program: child.Program = undefined;
+    program.start(a, io, .{ .argv = &.{ bay, "gate" }, .cwd = try std.Io.Dir.path.join(a, &.{ directory, package }), .environ_map = &gate_environ }) catch |err|
         try say.fail(io, "could not run bay gate: {t}", .{err});
-    return say.exited(io, "bay gate", try child.wait(io));
+    defer program.end(io);
+    return say.exited(io, "bay gate", try program.wait(io));
 }
 
 fn git(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, cwd: ?[]const u8, args: []const []const u8) !void {
@@ -313,7 +311,7 @@ fn git(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, cw
 
 fn gitOutput(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, cwd: ?[]const u8, args: []const []const u8) ![]const u8 {
     const argv = try std.mem.concat(a, []const u8, &.{ &.{"git"}, args });
-    const result = intake.run(a, io, .{ .argv = argv, .cwd = if (cwd) |path| .{ .path = path } else .inherit, .environ_map = try git_source.environment(a, environ) }) catch |err|
+    const result = intake.run(a, io, .{ .argv = argv, .cwd = cwd, .environ_map = try git_source.environment(a, environ) }) catch |err|
         try say.fail(io, "could not run git: {t}", .{err});
     if (result.term != .exited or result.term.exited != 0) try say.fail(io, "git {s}: {s}", .{ args[0], std.mem.trim(u8, result.stderr.readForParse(), " \r\n") });
     return std.mem.trim(u8, result.stdout.readForParse(), " \r\n");

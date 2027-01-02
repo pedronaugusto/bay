@@ -6,6 +6,7 @@
 //! an install came from: its branch, or the line of its release.
 const std = @import("std");
 const aegis = @import("aegis");
+const child = @import("child.zig");
 const strand = @import("strand");
 const intake = @import("intake.zig");
 const airlock = @import("airlock");
@@ -245,9 +246,11 @@ pub fn build(c: Context, directory: []const u8, work: []const u8, stage: []const
     try Io.Dir.cwd().deleteTree(c.io, stage);
     try resolve.copyTree(c.io, c.a, directory, work);
     const argv = try buildCommand(c, directory, work, stage, cache);
-    var child = std.process.spawn(c.io, .{ .argv = argv, .cwd = .{ .path = work }, .environ_map = try network.withoutTokens(c.a, c.environ) }) catch |err|
+    var program: child.Program = undefined;
+    program.start(c.a, c.io, .{ .argv = argv, .cwd = work, .environ_map = try network.withoutTokens(c.a, c.environ) }) catch |err|
         try say.fail(c.io, "could not run {s}: {t}", .{ argv[0], err });
-    return say.exited(c.io, argv[0], try child.wait(c.io));
+    defer program.end(c.io);
+    return say.exited(c.io, argv[0], try program.wait(c.io));
 }
 
 /// Installs one package from `source`, a URL (`take` says at which revision) or a directory,

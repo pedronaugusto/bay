@@ -46,6 +46,14 @@
             .url = "git+https://github.com/pedronaugusto/almanac?ref=v0.3.0#44fc6705ffa231f9c34e620ff33d97ce3de4406f",
             .hash = "almanac-0.3.0-sQeSOQQSDgDo1Sytcorq5W5BgOzXflphQotTlVasPEXB",
         },
+        .conduit = .{
+            .url = "git+https://github.com/pedronaugusto/conduit?ref=v0.16.1#06079acb50790f94b79ab5f7013032d299ba72d4",
+            .hash = "conduit-0.16.1-4rIA7yB_IAA2kmHqWuXl0AYwlNKsdvUbeioNUZqYkQhj",
+        },
+        .reactor = .{
+            .url = "git+https://github.com/pedronaugusto/reactor?ref=v0.14.0#e4ca380c95ab2fac5ed0f88f65cf1a6b543f82ab",
+            .hash = "reactor-0.14.0-MjQ-WJf4JABnMpYxRzcRzkmFR8OEN2qfjZ-prSU6eh_x",
+        },
     },
     .dev_dependencies = .{
         .shakedown = .{

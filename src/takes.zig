@@ -70,7 +70,7 @@ fn selected(resolution: resolve.Resolution, hash: []const u8) bool {
 pub fn configure(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, argv: []const []const u8, directory: []const u8, lazy: *Lazy) !intake.Ran {
     const given = try (try network.Settings.read(io, environ)).forZig(a, environ);
     while (true) {
-        const listed = intake.run(a, io, .{ .argv = argv, .cwd = .{ .path = directory }, .environ_map = given, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) }) catch |err|
+        const listed = intake.run(a, io, .{ .argv = argv, .cwd = directory, .environ_map = given, .most = .literal("1MiB") }) catch |err|
             try say.fail(io, "could not run {s}: {t}", .{ argv[0], err });
         // Each turn takes one from `lazy` or is the last.
         if (!try bringAsked(lazy, listed.stderr.readForParse())) return listed;

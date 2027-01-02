@@ -2,14 +2,31 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **For who comes from 0.7.0:** bay no longer keeps a copy of each package on the machine, nor fills a project's `zig-pkg`
+  with clones of it. Zig unpacks each project's packages again, as up to 0.6.0, since a project's first build took longer
+  with the clones. The copies 0.7.0 kept, in `packages` in bay's data directory, are still there: nothing reads them or
+  removes them by itself. `bay clean --global` takes them away and says how much they held. Projects need no change, nor
+  do programs that use bay's modules.
+
+### Fixed
+
+- A stop sent to bay alone (SIGTERM, SIGHUP or SIGINT) reaches the build it runs and what that started; bay waits for them
+  and ends as they did, by the same signal or with the exit code of a program that answered it. A signal bay was started
+  to ignore stays ignored. On Windows what bay runs ends with bay. Should the system take this from bay while it runs, bay
+  says "a stop sent to bay no longer reaches what it runs", and why.
+- A word that is neither a command nor a step is answered with the package's steps.
+
 ## [0.7.0] - 2027-01-02
 
 ### Added
 
-- Each package is unpacked once on a machine, where its file system makes copy-on-write clones (APFS; btrfs and xfs on
-  Linux): bay keeps one copy in its data directory, made from Zig's archive of the package, and fills every project's
-  `zig-pkg` with clones of it, each hashed before Zig reads it. The files are the project's own to edit, and what is in a
-  `zig-pkg` already is left as it is. Elsewhere, and where that fails, Zig unpacks as before.
+- Each package is unpacked once on a machine whose file system makes copy-on-write clones: bay keeps one copy in its data
+  directory, made from Zig's archive of the package, and fills every project's `zig-pkg`, and the folder bay reads
+  packages from, with clones of it, each hashed before anything reads it. The files are the project's own to edit, and
+  what is in a `zig-pkg` already is left as it is. The clones were run on macOS, on APFS. On Linux bay asks the file
+  system for one, and where it gets none, there or elsewhere, each package is unpacked in the project as before.
 - A package's copy that filled no project for 14 days is removed when bay adds another, and `bay clean --global` removes
   them all, named with their size.
 - `bay new` writes a `.gitignore` with `.zig-cache/`, `zig-out/` and `zig-pkg/`, so a first `git add` takes none of them,

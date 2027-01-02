@@ -50,10 +50,11 @@ fn dist(b: *std.Build) void {
 
 /// The end-to-end tests `test-ci` runs, and `test-release`'s.
 const ci_roots = [_][]const u8{ "test/resolution.zig", "test/tools.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig", "test/pin_tags.zig", "test/print.zig" };
-const release_roots = [_][]const u8{ "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/workspace.zig", "test/install.zig", "test/prebuilt.zig" };
+const release_roots = [_][]const u8{ "test/release.zig", "test/train.zig", "test/train_plan.zig", "test/workspace.zig", "test/install.zig", "test/prebuilt.zig", "test/stop.zig" };
 
 /// The roots whose tests start no thread, in the test or in the bay it starts, but for those that
-/// hold one of `thread_words`: the thread check leaves them out. Every other root's run in it whole,
+/// hold one of `thread_words`, and but the one every bay hears a stop on, which is in the check by
+/// test/stop.zig: the thread check leaves them out. Every other root's run in it whole,
 /// a new root's among them.
 const quiet_roots = [_][]const u8{ "test/resolution.zig", "test/tools.zig", "test/vendor.zig", "test/upgrade.zig", "test/fix.zig", "test/print.zig", "test/workspace.zig", "test/install.zig" };
 
@@ -189,7 +190,8 @@ pub fn dev(b: *std.Build, tools: type) void {
 }
 
 /// bay's root module from `package`'s sources, built in `b`, with aegis, airlock, ensign, hold
-/// and warp, which read the archives it unpacks, strand, which reads and writes its JSON and ZON, and almanac, its dates.
+/// and warp, which read the archives it unpacks, strand, which reads and writes its JSON and ZON, almanac, its dates,
+/// conduit, which starts and stops what it runs, and reactor, which hears a stop sent to it.
 fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, optimize: ?std.lang.Optimize) *std.Build.Module {
     const aegis = package.dependency("aegis", .{ .target = target, .optimize = optimize }).module("aegis");
     const airlock = package.dependency("airlock", .{ .target = target, .optimize = optimize }).module("airlock");
@@ -198,6 +200,8 @@ fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget,
     const warp = package.dependency("warp", .{ .target = target, .optimize = optimize }).module("warp");
     const strand = package.dependency("strand", .{ .target = target, .optimize = optimize }).module("strand");
     const almanac = package.dependency("almanac", .{ .target = target, .optimize = optimize }).module("almanac");
+    const conduit = package.dependency("conduit", .{ .target = target, .optimize = optimize });
+    const reactor = package.dependency("reactor", .{ .target = target, .optimize = optimize }).module("reactor");
     const own = b.addOptions();
     own.addOption([]const u8, "version", zon.version);
     own.addOption([]const u8, "date", released(zon.version));
@@ -209,6 +213,9 @@ fn program(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget,
         .{ .name = "warp", .module = warp },
         .{ .name = "strand", .module = strand },
         .{ .name = "almanac", .module = almanac },
+        .{ .name = "conduit", .module = conduit.module("conduit") },
+        .{ .name = "conduit.tty", .module = conduit.module("conduit.tty") },
+        .{ .name = "reactor", .module = reactor },
         .{ .name = "own", .module = own.createModule() },
     } });
 }
@@ -318,6 +325,7 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
         for ([_]Run{
             .{ .root = "test/install.zig", .into = release_parts.installs, .filters = &.{} },
             .{ .root = "test/prebuilt.zig", .into = release_parts.installs, .filters = &.{} },
+            .{ .root = "test/stop.zig", .into = release_parts.installs, .filters = &.{} },
             .{ .root = "test/workspace.zig", .into = release_parts.installs, .filters = &.{} },
             .{ .root = "test/release.zig", .into = release_parts.releases, .filters = &.{} },
             .{ .root = "test/train.zig", .into = release_parts.releases, .filters = stops[0] },

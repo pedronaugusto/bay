@@ -400,10 +400,9 @@ fn attempt(state: *Run, member: *const Member, a: std.mem.Allocator) Attempt {
     const argv = member.argv orelse (std.mem.concat(a, []const u8, &.{ &.{state.bay}, state.command }) catch return .{ .ended = failed, .stderr = "bay: out of memory\n" });
     const result = intake.run(a, io, .{
         .argv = argv,
-        .cwd = .{ .path = member.directory },
+        .cwd = member.directory,
         .environ_map = member.environ orelse state.environ,
-        .stdout_limit = .limited(64 << 20),
-        .stderr_limit = .limited(64 << 20),
+        .most = .literal("64MiB"),
     }) catch |err| return .{ .ended = failed, .stderr = a.print("bay: could not run bay: {t}\n", .{err}) catch "bay: could not run bay\n" };
     const ok = result.term == .exited and result.term.exited == 0;
     return .{ .ended = if (ok) .{ .outcome = .ok } else failed, .stdout = result.stdout.readForParse(), .stderr = result.stderr.readForParse() };

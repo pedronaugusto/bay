@@ -464,7 +464,7 @@ fn unpack(r: resolve.Resolution, dependencies: []const u8, mode: []const u8, nam
     // Relative to the scratch build, as the store's fetch passes it: Zig 0.17 refuses the
     // path dependencies of a package unpacked under an absolute --pkg-dir.
     const relative = try std.Io.Dir.path.join(a, &.{ "..", "..", "..", "zig-pkg" });
-    const result = intake.run(a, io, .{ .argv = &.{ r.input.zig, "build", mode, "--pkg-dir", relative }, .cwd = .{ .path = scratch }, .environ_map = try r.store.network.forZig(a, r.input.environ), .stderr_limit = .limited(1 << 20) }) catch |err|
+    const result = intake.run(a, io, .{ .argv = &.{ r.input.zig, "build", mode, "--pkg-dir", relative }, .cwd = scratch, .environ_map = try r.store.network.forZig(a, r.input.environ), .most = .literal("1MiB") }) catch |err|
         try say.fail(io, "could not run {s}: {t}", .{ r.input.zig, err });
     if (result.term != .exited or result.term.exited != 0) {
         // Windows makes a symbolic link only for an account holding the privilege. Zig

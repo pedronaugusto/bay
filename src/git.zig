@@ -10,6 +10,7 @@
 //! (zig_store.zig), where every build then finds it and never fetches it.
 const std = @import("std");
 const aegis = @import("aegis");
+const child = @import("child.zig");
 const intake = @import("intake.zig");
 const network = @import("network.zig");
 const download = @import("download.zig");
@@ -252,7 +253,7 @@ fn runTried(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Ma
     const Ask = struct {
         a: std.mem.Allocator,
         io: Io,
-        options: std.process.RunOptions,
+        options: intake.Options,
         /// Whether it changes the remote.
         pushes: bool,
         /// Where git writes what comes of the remote, and how long it may be nothing (`listens`).
@@ -309,10 +310,9 @@ fn runTried(a: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Ma
     } else null;
     var ask: Ask = .{ .a = a, .io = io, .pushes = command == .push, .heard = heard, .timeout = settings.timeout, .waiting = if (command != null) .{ .what = what, .remote = remote, .timeout = settings.timeout } else null, .options = .{
         .argv = argv,
-        .cwd = if (cwd) |path| .{ .path = path } else .inherit,
+        .cwd = cwd,
         .environ_map = plain,
-        .stdout_limit = .limited(256 << 20),
-        .stderr_limit = .limited(1 << 20),
+        .most = .literal("256MiB"),
     } };
     const asked = download.retriedOn(io, retry, &ask, Ask.again);
     if (heard) |it| try unheard(io, it.file);
@@ -664,7 +664,7 @@ pub fn bringNamed(io: Io, a: std.mem.Allocator, given: *const std.process.Enviro
 
 /// Whether a git is here to run.
 fn present(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map) !bool {
-    const ran = intake.run(a, io, .{ .argv = &.{ "git", "--version" }, .environ_map = environ, .stdout_limit = .limited(4096), .stderr_limit = .limited(4096) }) catch |err| switch (err) {
+    const ran = intake.run(a, io, .{ .argv = &.{ "git", "--version" }, .environ_map = environ, .most = .literal("4KiB") }) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => |e| return e,
         else => return false,
     };
@@ -796,7 +796,7 @@ fn checkout(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Ma
     var reader = try Objects.open(io, a, environ, repository);
     // A tree that fails to write ends git with it; one written lets git end as asked.
     write(io, a, listing, out, reader) catch |err| {
-        reader.child.deinit(io);
+        reader.git.end(io);
         return err;
     };
     try reader.finish();
@@ -895,8 +895,8 @@ const blob_limit: aegis.bounded.Limit(usize) = .init(1 << 30);
 const Objects = struct {
     io: Io,
     a: std.mem.Allocator,
-    /// git, which its owner kills unless `finish` ends it as asked.
-    child: aegis.own.OwnedIo(std.process.Child, kill),
+    /// git, which its owner ends unless `finish` lets it end as asked.
+    git: child.Program = undefined,
     in_buffer: [256]u8 = undefined,
     out_buffer: [64 * 1024]u8 = undefined,
     in: Io.File.Writer = undefined,
@@ -904,20 +904,15 @@ const Objects = struct {
 
     fn open(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, repository: []const u8) !*Objects {
         const objects = try a.create(Objects);
-        objects.* = .{ .io = io, .a = a, .child = .init(try std.process.spawn(io, .{
+        objects.* = .{ .io = io, .a = a };
+        try objects.git.start(a, io, .{
             .argv = &.{ "git", "-C", repository, itself, "cat-file", "--batch" },
             .environ_map = try environment(a, environ),
-            .stdin = .pipe,
-            .stdout = .pipe,
-        })) };
-        const child = objects.child.borrow();
-        objects.in = child.stdin.?.writerStreaming(io, &objects.in_buffer); // safe: stdin is piped
-        objects.out = intake.readerStreaming(child.stdout.?, io, &objects.out_buffer); // safe: stdout is piped
+            .streams = .{ .stdin = .pipe, .stdout = .pipe },
+        });
+        objects.in = objects.git.child.stdinWriter(io, &objects.in_buffer).?; // safe: stdin is piped
+        objects.out = intake.readerStreaming(objects.git.child.stdoutFile().?, io, &objects.out_buffer); // safe: stdout is piped
         return objects;
-    }
-
-    fn kill(child: *std.process.Child, io: Io) void {
-        child.kill(io);
     }
 
     fn blob(objects: *Objects, object: []const u8) ![]const u8 {
@@ -938,11 +933,9 @@ const Objects = struct {
 
     /// Ends git once every blob is read: it must have ended as asked.
     fn finish(objects: *Objects) !void {
-        var child: std.process.Child = undefined;
-        objects.child.take(&child);
-        child.stdin.?.close(objects.io); // safe: stdin is piped
-        child.stdin = null;
-        const term = try child.wait(objects.io);
+        defer objects.git.end(objects.io);
+        objects.git.child.closeStdin(objects.io);
+        const term = try objects.git.wait(objects.io);
         if (term != .exited or term.exited != 0) return error.GitFailed;
     }
 };
@@ -1079,7 +1072,7 @@ const itself = "--git-dir=.";
 
 /// Runs git in `directory`, a repository of bay's own, and returns how it exited and what it
 /// said on stderr: for a question git answers by its exit code.
-fn status(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: []const u8, args: []const []const u8) !struct { code: u8, stderr: []const u8 } {
+fn status(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.Map, directory: []const u8, args: []const []const u8) !struct { code: u32, stderr: []const u8 } {
     const argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-C", directory, itself }, args });
     // A fetch reaches a remote, for a package: run as every git that may (`run`), asked again so.
     const result = runTried(a, io, environ, null, argv, download.package_retry) catch |err| switch (err) {

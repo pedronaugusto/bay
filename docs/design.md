@@ -153,6 +153,18 @@ Zig follows exact pins, so bay hands Zig a graph in which each package appears o
   installed and nothing recorded. What it built is kept by what it was built from (a package's hash, the program's Zig),
   so the same release runs again without a build, until `bay clean --global`. A directory is built each time, as it may
   have changed.
+- **A stop sent to bay is for what it runs** (`src/child.zig`). Every program bay starts is started there, on conduit,
+  and is in one list until it has ended. bay hears SIGINT, SIGTERM and SIGHUP (reactor's `Signals`) and sends what it
+  heard to each program in the list and to what that started, as Zig's own build starts compilers and steps that no
+  signal to Zig alone would reach. Then bay starts nothing more, and the last program to end ends bay: with its exit code
+  where it wrote where bay does and exited by itself, else by the signal, so a supervisor or a shell reads what it would
+  have read of the program. An interrupt typed in bay's own terminal has reached the whole foreground group already and
+  is not sent again, as many a program takes a second one as an order to end untidied. A signal bay was started to ignore
+  (`nohup`, a script's job in the background) stays ignored, by what it starts as well. On Windows the programs are in a
+  job of bay's, which the system ends with bay, and the console's Ctrl-C reaches them by itself.
+- `bay <step>` asks for the package's listing, and, where the step is not in it, runs the development build without
+  asking that build for one: only a run that failed is asked, so a word nobody knows is answered with the steps there
+  are and a step that is there waits for nothing.
 - `bay clean` removes what bay can make again and says how much it was: the package's `.zig-cache/bay`; with `--global`,
   in its place, the caches of bay's data directory; with `--zig` each installed Zig but those the package, its workspace
   and bay itself name. Never a record of an install, a release waiting for its push, a manifest, `zig-pkg` or

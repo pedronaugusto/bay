@@ -3,6 +3,7 @@
 //! `bay: `. A write that fails is returned, never dropped. A URL on stderr has lost the
 //! user and the password before its host.
 const std = @import("std");
+const Term = @import("conduit").Child.Term;
 const Io = std.Io;
 
 /// A failure reported in a sentence: the run ends with code 1 and no trace.
@@ -28,9 +29,10 @@ pub fn out(io: Io, comptime format: []const u8, args: anytype) Io.Writer.Error!v
 /// The exit code of a program bay ran and waited for. A program that ended any other way
 /// (a signal, a stop) has no code of its own and may have said nothing, so how it ended is
 /// reported, naming the signal, and the run ends with 1: a run never fails without a sentence.
-pub fn exited(io: Io, program: []const u8, term: std.process.Child.Term) Failure!u8 {
+pub fn exited(io: Io, program: []const u8, term: Term) Failure!u8 {
     return switch (term) {
-        .exited => |code| code,
+        // Windows has codes of 32 bits, whose large ones are the system's for how a program broke.
+        .exited => |code| std.math.cast(u8, code) orelse try fail(io, "{s} exited with code {d} (0x{x})", .{ program, code, code }),
         .signal => |signal| try fail(io, "{s} was ended by signal {f} before it exited: a kill from outside it (the system short of memory, a supervisor, a crash), not a failure it reported", .{ program, Signal{ .signal = signal } }),
         .stopped => |signal| try fail(io, "{s} was stopped by signal {f} before it exited", .{ program, Signal{ .signal = signal } }),
         .unknown => |status| try fail(io, "{s} ended with wait status {d}, which is neither an exit nor a signal", .{ program, status }),

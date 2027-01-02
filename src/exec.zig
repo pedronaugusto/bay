@@ -5,6 +5,7 @@
 //! `bay clean --global`. A directory may have changed since, so it is built each time.
 const std = @import("std");
 const aegis = @import("aegis");
+const child = @import("child.zig");
 const builtin = @import("builtin");
 const ensign = @import("ensign");
 const Io = std.Io;
@@ -41,7 +42,8 @@ pub fn command(c: install.Context, args: Args) !u8 {
     // What an install would build it with, so either Zig's program is its own.
     const key = try keyOf(a, found.name, found.hash orelse found.directory, try toolchain.forPackage(io, a, c.environ, found.directory));
     const kept = try std.Io.Dir.path.join(a, &.{ data, "programs", key });
-    var child = started: {
+    var running: child.Program = undefined;
+    {
         // Held until the program runs, so no other bay replaces it in between.
         var building = try lock.wait(io, a, c.environ, .install, kept, install.poll);
         defer building.release(io);
@@ -51,10 +53,11 @@ pub fn command(c: install.Context, args: Args) !u8 {
         }
         const program = try std.Io.Dir.path.join(a, &.{ kept, "bin", try programOf(io, a, kept, found.name, args.program) });
         const argv = try std.mem.concat(a, []const u8, &.{ &.{program}, args.args });
-        break :started std.process.spawn(io, .{ .argv = argv, .environ_map = try network.withoutTokens(a, c.environ) }) catch |err|
+        running.start(a, io, .{ .argv = argv, .environ_map = try network.withoutTokens(a, c.environ) }) catch |err|
             try say.fail(io, "could not run {s}: {t}", .{ program, err });
-    };
-    return say.exited(io, found.name, try child.wait(io));
+    }
+    defer running.end(io);
+    return say.exited(io, found.name, try running.wait(io));
 }
 
 /// Builds what is at `found` into `kept`, whole or not at all.

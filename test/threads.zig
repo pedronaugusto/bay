@@ -64,6 +64,8 @@ test "a thread in a helper, and a helper's file no one reads, are each named" {
 /// Each file of bay's that starts a thread outside its tests, with how many lines do, and what a
 /// test of a quiet root holds when its bay comes there (`thread_words`).
 const starts = [_]struct { file: []const u8, lines: usize }{
+    // The one every bay hears a stop on: test/stop.zig, whose bays the check runs.
+    .{ .file = "child.zig", .lines = 1 },
     // A download, given until its deadline and watched for silence: a test's own server, or a `FakeGitHub`, answers it.
     .{ .file = "download.zig", .lines = 4 },
     // A workspace's members, and the builds of a train's plan: `--workspace`.
@@ -72,6 +74,8 @@ const starts = [_]struct { file: []const u8, lines: usize }{
     .{ .file = "git.zig", .lines = 1 },
     // No thread of bay's: the servers its unit tests ask.
     .{ .file = "github.zig", .lines = 2 },
+    // A program watched until its remote is heard: its own unit tests, and git.zig's.
+    .{ .file = "intake.zig", .lines = 1 },
     // A gate's streams: `release`.
     .{ .file = "machines.zig", .lines = 2 },
     // A release's gates: `release`.

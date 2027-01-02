@@ -407,6 +407,35 @@ test "an install replaces a program that is running, and names what still runs f
     try std.testing.expect(std.mem.find(u8, third.stderr, "app.exe.old still runs from an earlier install") != null);
 }
 
+test "a word that is no command and no step is answered with the steps there are" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    try f.application("app", "", &.{}, "pub fn main() void {}\n");
+    const mistyped = try f.bay("app", &.{"instal"});
+    try std.testing.expect(refused(mistyped));
+    try std.testing.expect(std.mem.find(u8, mistyped.stderr, "there is no step 'instal', nor is it a command (bay --help names those); the package's steps are install, uninstall, run\n") != null);
+    // A package with a development build is answered with that build's, which has its own steps as well.
+    try f.package("c", "c", "0.1.0", "", &.{}, "");
+    const build = try f.tmp.dir.readFileAlloc(f.io, "app/build.zig", f.a, .limited(1 << 16));
+    try f.write("app", "build.zig", try f.a.print("{s}\npub fn dev(b: *std.Build, tools: type) void {{\n    _ = tools;\n    b.step(\"lint\", \"Read it\").dependOn(&b.addFail(\"a finding\").step);\n}}\n", .{build}));
+    try f.write("app", "build.zig.zon", try f.a.print(".{{ .name = .app, .version = \"0.1.0\", .fingerprint = 0x{x}, .minimum_zig_version = \"" ++ fixture.zig_version ++ "\", .paths = .{{\"\"}}, .dependencies = .{{}}, .dev_dependencies = .{{ {s} }} }}\n", .{ fingerprint("app"), try f.pin("c", "c") }));
+    const developed = try f.bay("app", &.{"lnt"});
+    try std.testing.expect(!succeeded(developed));
+    const answer = "the package's steps in development are ";
+    const at = std.mem.find(u8, developed.stderr, answer) orelse {
+        std.debug.print("bay said:\n{s}\n", .{developed.stderr});
+        return error.Unanswered;
+    };
+    try std.testing.expect(std.mem.find(u8, developed.stderr[at..], "lint") != null);
+    // A step that is there and fails is not taken for one that is not.
+    const failed = try f.bay("app", &.{"lint"});
+    try std.testing.expect(!succeeded(failed));
+    try std.testing.expect(std.mem.find(u8, failed.stderr, "a finding") != null);
+    try std.testing.expect(std.mem.find(u8, failed.stderr, answer) == null);
+}
+
 test "bay names its version, the one its manifest gives" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

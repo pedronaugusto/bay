@@ -117,7 +117,7 @@ fn savedByZig(io: Io, a: std.mem.Allocator, environ: *const std.process.Environ.
     try settings.reach(io, url);
     try settings.leave(io, a, url);
     const tries = settings.tries();
-    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = .{ .path = scratch }, .environ_map = try network.withoutTokens(a, environ), .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 20) }, &tries) catch |err| switch (err) {
+    const fetched = intake.runTries(a, io, .{ .argv = &.{ zig, "fetch", save, try asZigReads(a, url) }, .cwd = scratch, .environ_map = try network.withoutTokens(a, environ), .most = .literal("1MiB") }, &tries) catch |err| switch (err) {
         error.Timeout => try say.fail(io, "{s} fetch {s} did not finish within {f}, the last of {d} tries", .{ zig, url, tries[tries.len - 1], tries.len }),
         else => try say.fail(io, "could not run {s}: {t}", .{ zig, err }),
     };
