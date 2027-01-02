@@ -3,7 +3,8 @@
     "macos": 1,
     "windows": 2,
     "windows_arm": 1,
-    "riscv64": 1
+    "riscv64": 1,
+    "tsan": 2
   },
   "jobs": [
     {
@@ -89,7 +90,7 @@
       "macos": 3
     },
     "nightly": {
-      "jobs": 19,
+      "jobs": 20,
       "macos": 3
     }
   }

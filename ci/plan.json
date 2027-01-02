@@ -102,7 +102,7 @@
       "name": "nightly",
       "dispatch": true,
       "at_once": {
-        "jobs": 19,
+        "jobs": 20,
         "macos": 3
       },
       "jobs": [
@@ -157,9 +157,14 @@
           "work": "f1843705fe36faba3a2046107c25b2dea7d41fec424f55c5c905528cc34986f1"
         },
         {
-          "name": "hardened-tsan",
+          "name": "hardened-tsan shard 1/2",
           "os": "ubuntu-latest",
-          "work": "8b30f5093fdefe068ca4871522294d2fdb55fd8a4d20c74e97bab43edbbff63f"
+          "work": "b78e2d2f2a6f27344ba8ed3bf80a6264ea4f17f9479407a6ab1ccab5f5ba3925"
+        },
+        {
+          "name": "hardened-tsan shard 2/2",
+          "os": "ubuntu-latest",
+          "work": "aad59eb41d8c0175b53a84a7ae1b83a4d164110f30cfd587e4a10a7977c7bc7d"
         },
         {
           "name": "hardened-fuzz",
