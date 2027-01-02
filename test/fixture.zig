@@ -133,7 +133,10 @@ pub const Fixture = struct {
         for ([_][]const u8{ "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME" }) |name| try env.put(name, "bay test");
         for ([_][]const u8{ "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL" }) |name| try env.put(name, "test@example.org");
         // Each bay under ThreadSanitizer, one another bay starts too, writes its reports here (`raced`).
-        if (@import("builtin").sanitize_thread) try env.put("TSAN_OPTIONS", try a.print("log_path={s}/" ++ race_report, .{root}));
+        // It holds a program that exits with a thread still there, a second where nothing is said, so
+        // that a race of that thread's is still seen. Every bay has such a thread, on which it hears a
+        // stop, and a train's test starts dozens.
+        if (@import("builtin").sanitize_thread) try env.put("TSAN_OPTIONS", try a.print("log_path={s}/" ++ race_report ++ ":atexit_sleep_ms=50", .{root}));
         return .{ .a = a, .io = std.testing.io, .bay_path = try Io.Dir.cwd().realPathFileAlloc(std.testing.io, options.bay, a), .tmp = tmp, .root = root, .env = env };
     }
 

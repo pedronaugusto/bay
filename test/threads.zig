@@ -54,6 +54,45 @@ test "a root the thread check leaves out starts its threads, and a bay that has 
     };
 }
 
+/// How many of `named`, each `<root>: <test>`, run the test `name` of `root`: a program runs every
+/// test whose name holds one it is given.
+fn programsOf(named: []const []const u8, root: []const u8, name: []const u8) usize {
+    var count: usize = 0;
+    for (named) |one| {
+        const its = std.mem.cutPrefix(u8, std.mem.cutPrefix(u8, one, root) orelse continue, ": ") orelse continue;
+        count += @intFromBool(std.mem.find(u8, name, its) != null);
+    }
+    return count;
+}
+
+test "each test of a root the thread check runs whole is in one of its programs" {
+    inline for (options.roots) |root| {
+        const quiet = comptime for (options.quiet_roots) |one| {
+            if (std.mem.eql(u8, one, root)) break true;
+        } else false;
+        if (quiet) continue;
+        var lines = std.mem.splitScalar(u8, @embedFile(root["test/".len..]), '\n');
+        while (lines.next()) |line| {
+            const rest = std.mem.cutPrefix(u8, line, "test \"") orelse continue;
+            const name = std.mem.cutSuffix(u8, rest, "\" {") orelse {
+                std.log.err("{s}: `{s}`: a test's name and its brace stand on one line, by which build.zig finds it", .{ root, line });
+                return error.UncheckedThread;
+            };
+            const count = programsOf(options.thread_names, root, name);
+            if (count == 1) continue;
+            std.log.err("{s}: {d} programs of the thread check run \"{s}\", where one does (build.zig, threadPrograms)", .{ root, count, name });
+            return error.UncheckedThread;
+        }
+    }
+}
+
+test "a test no program runs, and one that two run, are told from one that is in one" {
+    const named: []const []const u8 = &.{ "test/a.zig: a stop", "test/a.zig: a stop is heard", "test/b.zig: a push" };
+    try std.testing.expectEqual(1, programsOf(named, "test/a.zig", "a stop"));
+    try std.testing.expectEqual(2, programsOf(named, "test/a.zig", "a stop is heard"));
+    try std.testing.expectEqual(0, programsOf(named, "test/a.zig", "a push"));
+}
+
 test "a thread in a helper, and a helper's file no one reads, are each named" {
     try std.testing.expectEqual(null, unseen("test \"a\" {\n    _ = try f.bay(\".\", &.{\"--workspace\"});\n}\n// --workspace, said\n"));
     try std.testing.expectEqualStrings("    f.bay(\"--workspace\");", unseen("test \"a\" {\n}\nfn all() void {\n    f.bay(\"--workspace\");\n}\n").?);

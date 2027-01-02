@@ -113,15 +113,42 @@ fn testsHolding(b: *std.Build, text: []const u8, words: ?[]const []const u8) []c
     return names.items;
 }
 
+/// The programs the tests of trains are dealt to.
+const TrainPart = enum {
+    stops,
+    long,
+    builds,
+    others,
+
+    /// The one `name` is in: that of the list that has it, or the others.
+    fn of(name: []const u8) TrainPart {
+        return if (lists(&train_stops, name)) .stops else if (lists(&train_long, name)) .long else if (lists(&train_builds, name)) .builds else .others;
+    }
+};
+
 /// The tests in `text` of one program of trains: those `train_stops`, `train_long` or
 /// `train_builds` names, or the others.
-fn trainTests(b: *std.Build, text: []const u8, run: enum { stops, long, builds, others }) []const []const u8 {
+fn trainTests(b: *std.Build, text: []const u8, part: TrainPart) []const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
-    for (testsHolding(b, text, null)) |name| {
-        const its: @TypeOf(run) = if (lists(&train_stops, name)) .stops else if (lists(&train_long, name)) .long else if (lists(&train_builds, name)) .builds else .others;
-        if (its == run) names.append(b.allocator, name) catch @panic("OOM");
-    }
+    for (testsHolding(b, text, null)) |name| if (TrainPart.of(name) == part) names.append(b.allocator, name) catch @panic("OOM");
     return names.items;
+}
+
+/// The programs the thread check runs `names` of `root` in. A program's tests run one after
+/// another, and Zig's build runner may start one on the thread that hands out the others, which
+/// then wait for its end: so the roots that take longest are dealt to several, the trains' as
+/// `release_parts` deals them, and the releases' by turns. test/threads.zig holds that each test is in one.
+fn threadPrograms(b: *std.Build, root: []const u8, names: []const []const u8) []const []const []const u8 {
+    const is_release = std.mem.eql(u8, root, "test/release.zig");
+    const is_train = std.mem.eql(u8, root, "test/train.zig");
+    var dealt: [@typeInfo(TrainPart).@"enum".field_names.len]std.ArrayList([]const u8) = @splat(.empty);
+    for (names, 0..) |name, i| {
+        const program_index = if (is_release) i % 2 else if (is_train) @backingInt(TrainPart.of(name)) else 0;
+        dealt[program_index].append(b.allocator, name) catch @panic("OOM");
+    }
+    var programs: std.ArrayList([]const []const u8) = .empty;
+    for (dealt) |its| if (its.items.len != 0) programs.append(b.allocator, its.items) catch @panic("OOM");
+    return programs.items;
 }
 
 fn lists(names: []const []const u8, name: []const u8) bool {
@@ -337,6 +364,8 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
         }) |one| runs.append(b.allocator, one) catch @panic("OOM");
         runs.append(b.allocator, .{ .root = "test/release.zig", .into = step, .filters = &.{"a release cuts the section, gates that commit, and pushes the branch and its tag at once"} }) catch @panic("OOM");
     }
+    // Each test of a root the thread check runs whole, by its root, as often as a program names it.
+    var thread_names: std.ArrayList([]const u8) = .empty;
     inline for (ci_roots ++ release_roots) |root| {
         const quiet = for (quiet_roots) |one| {
             if (std.mem.eql(u8, one, root)) break true;
@@ -347,7 +376,11 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
                 if (std.mem.find(u8, name, filter) == null) break;
             } else named.append(b.allocator, name) catch @panic("OOM");
         }
-        if (named.items.len != 0) runs.append(b.allocator, .{ .root = root, .into = threads, .filters = named.items }) catch @panic("OOM");
+        for (threadPrograms(b, root, named.items)) |names| runs.append(b.allocator, .{ .root = root, .into = threads, .filters = names }) catch @panic("OOM");
+        // Whatever tests are asked for by hand, the list holds them all.
+        if (!quiet) for (threadPrograms(b, root, testsHolding(b, @embedFile(root), null))) |names| {
+            for (names) |name| thread_names.append(b.allocator, b.fmt("{s}: {s}", .{ root, name })) catch @panic("OOM");
+        };
     }
     for (runs.items) |run| {
         const compiled = b.addTest(.{
@@ -378,6 +411,8 @@ fn tests(b: *std.Build, package: *std.Build, target: std.Build.ResolvedTarget, o
     const threads_options = b.addOptions();
     threads_options.addOption([]const []const u8, "quiet_roots", &quiet_roots);
     threads_options.addOption([]const []const u8, "thread_words", &thread_words);
+    threads_options.addOption([]const []const u8, "roots", &(ci_roots ++ release_roots));
+    threads_options.addOption([]const []const u8, "thread_names", thread_names.items);
     threads_options.addOptionPathUntracked("sources", package.path("src"));
     const threads_test = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = package.path("test/threads.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "options", .module = threads_options.createModule() }} }), .filters = filters });
     check.dependOn(&threads_test.step);
