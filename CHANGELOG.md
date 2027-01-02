@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-02
+
 ### Changed
 
 - **For who comes from 0.7.0:** bay no longer keeps a copy of each package on the machine, nor fills a project's `zig-pkg`
@@ -855,7 +857,8 @@
 - `zig build dist`: the release programs for Linux, macOS and Windows on x86_64 and aarch64.
 - Paths in a manifest bay writes use `/` on every host; on Windows links to directories are made as such, and a running program is moved aside before an install replaces it.
 
-[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/pedronaugusto/bay/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/pedronaugusto/bay/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/pedronaugusto/bay/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/pedronaugusto/bay/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/pedronaugusto/bay/compare/v0.5.4...v0.5.5
